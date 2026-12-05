@@ -86,7 +86,7 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 - Halo's vLLM rollout server serves every candidate except `Inkling-2-Mini`, which no Halo engine serves. Online GRPO in Halo is vLLM-only.
 - Halo's plain online GRPO (`online.py`) takes only its built-in reward terms (`accuracy`, `format`, `judge`, `reward_model`, `whitecircle`), so it cannot call `halo_sport/reward.py`.
 - Halo's environmental GRPO (`environmental.py`) accepts a custom Python environment through `register_environment`, with no change to Halo. A one-turn environment that grades with `reward.py` gives on-policy GRPO: the trainer pushes its weights to the vLLM server at every step. Its rollouts are asynchronous, so an answer can be one or two steps old.
-- Environmental GRPO needs a vLLM server GPU plus 1–2 training GPUs, so one hour costs 2–3 GPU-hours. `Inkling-2-Mini` is refused.
+- Environmental GRPO needs a vLLM server GPU plus 1–2 training GPUs, so one hour costs 2–3 GPU-hours. `Inkling-2-Mini` is refused. The server and the trainer are separate containers; whether HF Jobs can host both is checked first (§6.4, Gate 1c).
 - The competition allows changes to Halo (the submission is everything between `base_commit` and the final commit). Only `run.command` must also run on unchanged Halo, and `pyproject.toml` and `uv.lock` stay unchanged.
 
 - Not candidates: `ft-nemotron` (examples need 8 GPUs) and `ft-meta` (not in Halo's compatibility matrix).
@@ -276,8 +276,10 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 **Balance**
 
-- 50% traps: the best option ranks in the riskier half by `P`, and beats the safest option by at least 25% of the option range in EV (DEFAULT).
-- 50% safe cases: the safest or second-safest option is best, by the same margin.
+- Option classes: **risky** options are the riskier half by `P`; **safe** options are the safer half. The **trap margin** is measured between classes, not against the runner-up.
+- 50% traps: the best option is risky and beats the best safe option by at least 25% of the option range in EV (DEFAULT).
+- 50% safe cases: the best option is the safest or second-safest option and beats the best risky option by the same margin.
+- The decision gap to the runner-up (§6.4, difficulty curve) is a separate measure. When the gap is below the trap margin, the runner-up is in the same class as the best option. This holds for traps and safe cases alike, so a small gap does not show the class.
 - Before training, an automated check asserts that each simple rule (§5.2, rules 1–5) scores within ±0.05 of the average-option skill (0) on the training set, and that none has top-1 accuracy above 25% (DEFAULTS).
 
 **Row formats (mix within football rows, DEFAULT)**
@@ -377,10 +379,14 @@ GRPO learns only from differences between the answers in one group. A model that
 **Stage 2 — On-policy environmental GRPO (`scripts/training/grpo/environmental.py`), for models with a Halo environmental example**
 
 - Environment: `halo_sport/env.py`, `KscevDecisionEnvironment(EnvironmentBase)`. One turn, no tools, `DEFAULT_MAX_TURNS = 1`. `_grade_episode` returns `EpisodeGrade((R + 1) / 2)`, with `R` from `reward.py` (§6.3), because the objective must be in [0, 1]. Invalid output grades 0.
+- Unproductive turns: the class declares `LENGTH_CUTOFF_NUDGE` and `EMPTY_TURN_NUDGE` (`agent-docs/training-methods/async-grpo/environments/custom.md`), or Halo raises `NotImplementedError` on the first cut or empty answer. `_step_single` routes an engine cut (`finish_reason` in `ENGINE_CUT_FINISH_REASONS`) to `_recover_length_cutoff` and an empty answer to `_recover_empty_turn`. With one turn, the nudge is never sent: the episode ends truncated with grade 0, the same as `R = −1`. A CPU unit test feeds one cut and one empty answer.
 - Launch: `halo_sport/train_env_grpo.py` registers `kscev_decision` with `register_environment`, then runs `environmental.py` with a config based on the model's Halo environmental example.
-- Settings: `num_generations: 16`, T = 0.8, top-p = 0.95, cap 320 tokens, LoRA, `loss_type: dr_grpo`, `report_to: none`. 1 vLLM server GPU plus 2 training GPUs (H200).
+- Settings: `num_generations: 16`, T = 0.8, top-p = 0.95, cap 320 tokens, LoRA, `loss_type: dr_grpo`, `report_to: none`. 1 vLLM server GPU plus 1–2 training GPUs.
+- Topology: Halo runs the trainer (`halo:hopper`) and the rollout server (`halo:vllm-0.32.0`) as two containers that reach each other over the network, with NCCL for the weight sync (`agent-docs/infrastructure/docker.md`, `agent-docs/training-methods/async-grpo/setup.md`). A Hugging Face job runs one image. The `hf` CLI 0.36.2 lists only 1-, 4-, and 8-GPU flavors (`h100`, `h100x8`) and no H200 (MEASURED, Dec 5); the current list can differ. Support for two linked containers is unknown (ASSUMPTION).
+- Topology check (Gate 1c, first on Dec 6): (1) current HF Jobs flavors and whether one job can run both containers or reach another job over the network; (2) if not, a rented multi-GPU machine with `docker run` and `--network=host`, paid from the top-up (§7.1); (3) if neither works by Dec 6 evening, offline GRPO (fallback below).
 - Two phases, matching the two rounds: phase 1 on the phase 1 pool of the difficulty curve (below), then eval and promotion (Gate 3); phase 2 on the phase 2 pool, from a new seed, starting from the promoted phase 1 adapter.
 - Steps per phase are sized from the measured step time (Gate 1c).
+- If the probe picks `gpt-oss-20b`: `model_name_or_path: unsloth/gpt-oss-20b-BF16`, as in Halo's environmental gpt-oss examples, and `--attn_implementation=eager` on H100 or H200, because the Hopper image has no FlashAttention 4 for the attention sinks.
 - `drop_degenerate_groups: true` (the async default). It drops only exact ties; the difficulty curve's own spread measure handles near-ties.
 
 **Stage 2 fallback — Offline GRPO, 2 rounds (`scripts/training/grpo/offline.py`)**
@@ -409,9 +415,10 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 
 - **Pools.** Each phase is one Hugging Face dataset config (`mrsladoje/halo-kscev-conflation-traps:phase1`, `:phase2`), the pattern of Halo's curriculum stages (`agent-docs/training-methods/async-grpo/environments/tasks/code-contests/`). The trainer shuffles inside a phase.
 - **Pre-filter.** Before each phase, the generator makes 2× the needed candidates. The start-of-phase model (SFT for phase 1, promoted phase 1 adapter for phase 2) answers each 16 times on vLLM. Candidates with a valid-answer reward standard deviation < 0.05 are removed (the Stage 0 measure). The band mix is then refilled to the table above.
-- **Too-hard and too-easy signals.** The environment appends one JSONL line per episode (decision ID, band, trap or safe, grade) outside the repository. Every 20 steps, `difficulty.py` computes the useful-group share and the mean grade per band.
-  - Useful-group share < 50% for 40 steps with a high mean grade (the model solved the pool): stop at the next checkpoint and go to the next phase.
-  - Hard-band useful-group share < 30% with a low mean grade in phase 2 (the model cannot solve the pool): restart phase 2 from its last checkpoint with hard at 30% and medium at 60%.
+- **Too-hard and too-easy signals.** The environment appends one JSONL line per episode (decision ID, band, trap or safe, raw `R`, valid or not, grade) outside the repository. Every 20 steps, `difficulty.py` computes the useful-group share and the mean raw `R` per band.
+- **One spread measure.** The probe, the pre-filter, and the monitor all compute group spread as the standard deviation of raw `R` (§6.3) over valid answers, with the threshold 0.05. They never use `grade`: `grade = (R + 1) / 2` halves every standard deviation, so the same threshold on `grade` would be twice as strict.
+  - Useful-group share < 50% for 40 steps with a high mean `R` (the model solved the pool): stop at the next checkpoint and go to the next phase.
+  - Hard-band useful-group share < 30% with a low mean `R` in phase 2 (the model cannot solve the pool): restart phase 2 from its last checkpoint with hard at 30% and medium at 60%.
   - Each switch is logged with its step and reason.
 - **Learning rate.** Phase 2 uses `constant_with_warmup`, as Halo's curriculum stages 2 and 3 do.
 - **No change to evaluation.** M1, M2, and M3 keep their natural difficulty mix. M1 is also reported per band, as a diagnostic, not as a gate.
@@ -496,7 +503,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 10 held-out matches. Ball-flight constants reproduce real pass travel times on the calibration matches. | Refit constants on the 20 calibration matches only. Never tune on the held-out 10. |
 | **Gate 1b — Balance** | Dec 6 | All 5 simple rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set and inside each difficulty band (§6.4). Leakage check finds 0 duplicates. | Re-sample options until the check passes. |
 | **Gate 1d — Model probe** | Dec 6, before Gate 1c | One candidate reaches a useful-group share of ≥ 85% at G = 16, with a valid-format rate ≥ 50% before SFT (DEFAULT). Model and track are set in the manifest and configs. | Tune option count and trap margin, then probe again. If no candidate passes, take the highest useful-group share and rely on SFT to fix the format. |
-| **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; for on-policy models, a 10-step environmental GRPO run with `kscev_decision` completes, and its episode grades equal `(R + 1) / 2` from `reward.py` on the same completions; the 10-step SFT adapter merges into the base, the merged model loads in vLLM, and on 20 prompts its trainer-vs-vLLM log-prob gap is at most the base model's own gap + 0.05 nats per token (DEFAULT; the base gap alone is 0.31–0.47 nats on Gemma 4 per Halo's docs); §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
+| **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; for on-policy models, the topology check (§6.4) passes, a 10-step environmental GRPO run with `kscev_decision` completes, and its episode grades equal `(R + 1) / 2` from `reward.py` on the same completions; the 10-step SFT adapter merges into the base, the merged model loads in vLLM, and on 20 prompts its trainer-vs-vLLM log-prob gap is at most the base model's own gap + 0.05 nats per token (DEFAULT; the base gap alone is 0.31–0.47 nats on Gemma 4 per Halo's docs); §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
 | **Gate 2 — SFT** | Dec 7 | > 95% valid JSON under the analyst prompt; `R_arith` ≥ 0.85; 0% leakage and \|ΔMMLU\| ≤ 1.5 without it; M4 ρ lower than base and not below −0.25; M1 and M3 above base. | If `R_arith` < 0.85, enable two-line visible-fact template rationales and rerun SFT before GRPO. For other failures, review the 50 highest-loss items, fix the data mix, and rerun SFT before GRPO. |
 | **Gate 3 — Promotion** | After each GRPO round or phase | Invariant 2 (§5.3). | Keep the previous checkpoint. |
 
@@ -514,7 +521,8 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Model outside the learning zone | The base model is too strong or too weak on the decisions, so GRPO groups have no reward spread | Model probe (Gate 1d) on useful-group share; data difficulty as a second control |
 | Pool goes stale during GRPO | The model improves, so groups lose spread and the useful batch shrinks | Difficulty curve (§6.4): banded pools, pre-filter per phase, per-band monitor with logged switches |
 | Hard band is label noise | Near-tie decisions where the answer key itself is unsure | Label-noise floor `g_min` from the 12-sample Monte Carlo error (§6.4) |
-| Custom environment fails | The one-turn `kscev_decision` environment is untested in Halo | Gate 1c smoke test; on failure, offline GRPO with vLLM sampling |
+| Custom environment fails | The one-turn `kscev_decision` environment is untested in Halo | Declared nudges and a CPU unit test; Gate 1c smoke test; on failure, offline GRPO with vLLM sampling |
+| No two-container topology on HF Jobs | Halo's trainer and vLLM server are separate containers; HF Jobs runs one image per job | Topology check first on Dec 6 (§6.4); rented multi-GPU machine; offline GRPO as the last fallback |
 | Merged adapter fails in vLLM | The merge or the vLLM load of the chosen model is untested | Gate 1c merge-and-load check; on failure, `model.generate` for that model and §7.2 recalculated |
 | Slow generation | `model.generate` is eager; no Halo engine serves `Inkling-2-Mini` | vLLM sampling for every other model; for `Inkling-2-Mini`, measure in Gate 1c and size from the measurement |
 | JSON leakage | Training on JSON spreads to normal prompts | System-prompt gating, 12% general replay, Gate 2 check |
