@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Halo PRD Mind Map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm study map, same family as the Codolis Frontend Playbook.
+   IDEA: one mind map of the PRD; every cloud teaches one concept.
+   PICTURE: each cloud draws its own subject (pitch, xT grid, reward bar, ladder).
+   COLOUR and TYPE: six soft group colours, IBM Plex.
+   LAYOUT: map on top, details in a side panel; a list on phones. */
+:root {
+  --bg: #f2f3f0; --paper: #fbfbf9; --ink: #1d2422; --muted: #5d6965; --rule: #b9c2bd;
+  --prob: #fde4d1; --prob-l: #b8530f;
+  --phys: #dce8f7; --phys-l: #2f66a3;
+  --data: #ebe3f6; --data-l: #6d4aa8;
+  --train: #dbefe2; --train-l: #2f7a4c;
+  --proof: #d8eeed; --proof-l: #22706d;
+  --words: #f6ecc9; --words-l: #8a6a0c;
+  --good: #2f8a4c; --warn: #c88a12; --bad: #c2412c;
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", sans-serif;
+  --body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #141918; --paper: #1b2120; --ink: #e7ece9; --muted: #9ca8a3; --rule: #44504c;
+  --prob: #3b2415; --prob-l: #f29b5c; --phys: #1b2b40; --phys-l: #7fb0e6; --data: #2a2240; --data-l: #b79ae6;
+  --train: #18301f; --train-l: #79c795; --proof: #15302f; --proof-l: #6fc6c1; --words: #2f2812; --words-l: #e3c25e;
+  --good: #6fcf8f; --warn: #e8b64a; --bad: #f07b66; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #141918; --paper: #1b2120; --ink: #e7ece9; --muted: #9ca8a3; --rule: #44504c;
+  --prob: #3b2415; --prob-l: #f29b5c; --phys: #1b2b40; --phys-l: #7fb0e6; --data: #2a2240; --data-l: #b79ae6;
+  --train: #18301f; --train-l: #79c795; --proof: #15302f; --proof-l: #6fc6c1; --words: #2f2812; --words-l: #e3c25e;
+  --good: #6fcf8f; --warn: #e8b64a; --bad: #f07b66; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body); }
+.wrap { max-width: 1480px; margin: 0 auto; padding-block: calc(20px + env(safe-area-inset-top, 0px)) 36px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 12px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 24px; }
+header h1 { margin: 0; font: 700 24px/1.1 var(--display); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 14px; height: 14px; border-radius: 50%; display: inline-block; border: 2px solid; }
+.hint { font-size: 13px; color: var(--muted); margin-left: auto; }
+.lede { margin: 0; max-width: 90ch; color: var(--muted); font-size: 14.5px; }
+.lede b { color: var(--ink); }
+.mapbox { overflow-x: auto; }
+#map { display: block; width: 100%; min-width: 1060px; height: auto; }
+#map text { fill: var(--ink); font-family: var(--body); }
+#map .ttl { font: 700 21px var(--display); }
+#map .sub { fill: var(--muted); font-size: 13px; }
+#map .lbl { font-size: 12px; }
+#map .sm { font-size: 11px; fill: var(--muted); }
+#map .num { font: 500 12px var(--mono); }
+#map .code { font: 500 11px var(--mono); }
+#map .big { font: 700 24px var(--display); }
+#map .node { cursor: pointer; }
+#map .node .shape { stroke-width: 2; transition: stroke-width .12s; }
+#map .node:hover .shape, #map .node:focus-visible .shape { stroke-width: 3.5; }
+#map .node:focus { outline: none; }
+.link { fill: none; stroke-linecap: round; opacity: .75; }
+.list { display: none; }
+aside { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100%); background: var(--paper); border-left: 1px solid var(--rule);
+  box-shadow: -12px 0 40px rgb(0 0 0 / .14); z-index: 40; display: grid; grid-template-rows: auto 1fr; transform: translateX(105%); transition: transform .22s ease; }
+aside.open { transform: none; }
+.ph { padding: calc(18px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) 14px 22px; border-bottom: 1px solid var(--rule); display: grid; gap: 4px; position: relative; }
+.ph .grp { font: 600 11px var(--body); text-transform: uppercase; letter-spacing: .08em; }
+.ph h2 { margin: 0; font: 700 24px/1.15 var(--display); padding-right: 40px; }
+.ph p { margin: 0; color: var(--muted); }
+.close { position: absolute; top: calc(14px + env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--rule); background: var(--bg); color: var(--ink); font-size: 18px; cursor: pointer; }
+.pb { overflow-y: auto; padding: 14px max(20px, env(safe-area-inset-right, 0px)) calc(28px + env(safe-area-inset-bottom, 0px)) 22px; display: grid; gap: 8px; align-content: start; }
+details { border: 1px solid var(--rule); border-radius: 10px; background: var(--bg); }
+summary { cursor: pointer; padding: 10px 14px; font-weight: 600; list-style: none; display: flex; gap: 10px; align-items: baseline; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "+"; font: 600 15px var(--mono); color: var(--muted); width: 12px; flex: none; }
+details[open] summary::before { content: "\2212"; }
+details > div { padding: 0 14px 12px 36px; font-size: 13.5px; }
+details > div p { margin: 0; }
+.src { font-size: 12.5px; color: var(--muted); }
+.src a { color: inherit; }
+:focus-visible { outline: 2px solid var(--phys-l); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .mapbox { display: none; }
+  .hint { margin-left: 0; }
+  .list { display: grid; gap: 10px; }
+  .list button { display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: center; text-align: left; padding: 14px 16px; border-radius: 18px; border: 2px solid var(--l); background: var(--f); color: var(--ink); font: inherit; cursor: pointer; }
+  .list button b { font: 700 18px/1.2 var(--display); display: block; }
+  .list button span { color: var(--muted); font-size: 13px; }
+  .list svg { width: 28px; height: 28px; }
+  aside { top: auto; height: 82vh; width: 100%; border-left: 0; border-top: 1px solid var(--rule); border-radius: 16px 16px 0 0; transform: translateY(105%); }
+}
+@media (prefers-reduced-motion: reduce) { aside { transition: none; } }
+</style></head><body>
+<div class="wrap">
+  <header>
+    <h1>Halo PRD Mind Map</h1>
+    <div class="legend" id="legend"></div>
+    <span class="hint">Click a cloud to open its lesson.</span>
+  </header>
+  <p class="lede"><b>The idea in one line:</b> large language models think a safe choice is also a valuable choice. We use football physics to teach a small open model (Inkling-2-Mini) to keep those two questions apart, then prove the skill works on new problems.</p>
+  <div class="mapbox"><svg id="map" viewBox="0 0 1440 1380" role="group" aria-label="Mind map of the Halo PRD"></svg></div>
+  <div class="list" id="list"></div>
+</div>
+
+<aside id="panel" aria-hidden="true" aria-labelledby="p-title">
+  <div class="ph">
+    <span class="grp" id="p-grp"></span>
+    <h2 id="p-title"></h2>
+    <p id="p-sub"></p>
+    <button class="close" id="p-close" aria-label="Close details">&#x2715;</button>
+  </div>
+  <div class="pb" id="p-body"></div>
+</aside>
+
+<script>
+{
+const UI = {
+  scale: '<path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  sigma: '<path d="M18 7V5a1 1 0 0 0-1-1H6.5a.5.5 0 0 0-.4.8l4.5 6a2 2 0 0 1 0 2.4l-4.5 6a.5.5 0 0 0 .4.8H17a1 1 0 0 0 1-1v-2"/>',
+  route: '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
+  grid: '<path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/>',
+  flask: '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  file: '<path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m3 15 2 2 4-4"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+  checks: '<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
+  layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  calendar: '<path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h5"/><path d="M17.5 17.5 16 16.3V14"/><circle cx="16" cy="16" r="6"/>',
+  book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  star: '<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>',
+};
+const GROUPS = {
+  prob:  { name: 'Problem',  f: '--prob',  l: '--prob-l' },
+  phys:  { name: 'Physics',  f: '--phys',  l: '--phys-l' },
+  data:  { name: 'Data',     f: '--data',  l: '--data-l' },
+  train: { name: 'Training', f: '--train', l: '--train-l' },
+  proof: { name: 'Proof',    f: '--proof', l: '--proof-l' },
+  words: { name: 'Words',    f: '--words', l: '--words-l' },
+};
+const v = (n) => `var(${n})`;
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const icon = (name, x, y, s, c) => `<g transform="translate(${x},${y}) scale(${s / 24})" fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${UI[name]}</g>`;
+const tw = (t, px) => t.length * px * 0.56;
+function chip(t, x, y, o = {}) {
+  const px = o.px || 11.5, w = tw(t, px) + 24, h = px + 12;
+  return { w, svg: `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="${o.fill || 'var(--paper)'}" stroke="${o.stroke || 'var(--rule)'}"/><text x="${x + 9}" y="${y + h / 2 + px * .36}" style="font-size:${px}px">${esc(t)}</text>` };
+}
+
+/* ---------- mini drawings; (x, y) = top-left of the drawing area ---------- */
+const D = {
+  bias(x, y, w, h, L) {
+    const pw = (w - 24) / 2, ph = h - 40;
+    const panel = (px, title, slope, rho, col) => {
+      let s = `<rect x="${px}" y="${y}" width="${pw}" height="${ph}" rx="6" fill="var(--paper)" stroke="var(--rule)"/>`;
+      s += `<text class="lbl" x="${px + 8}" y="${y + 16}" font-weight="600">${title}</text>`;
+      const pts = [[.1, .3], [.2, .55], [.32, .2], [.42, .6], [.5, .4], [.6, .75], [.7, .5], [.78, .82], [.88, .62], [.92, .9]];
+      pts.forEach(([a, b], i) => {
+        const yy = slope > 0 ? b : [.5, .7, .3, .6, .45, .4, .65, .35, .5, .42][i];
+        s += `<circle cx="${px + 12 + a * (pw - 24)}" cy="${y + ph - 10 - yy * (ph - 34)}" r="3.5" fill="${col}" opacity=".8"/>`;
+      });
+      const y1 = slope > 0 ? .25 : .55, y2 = slope > 0 ? .85 : .47;
+      s += `<line x1="${px + 12}" y1="${y + ph - 10 - y1 * (ph - 34)}" x2="${px + pw - 12}" y2="${y + ph - 10 - y2 * (ph - 34)}" stroke="${col}" stroke-width="2.5" stroke-linecap="round"/>`;
+      s += `<text class="num" x="${px}" y="${y + ph + 18}" style="fill:${col}">ρ ${rho}</text>`;
+      return s;
+    };
+    let s = panel(x, 'What models believe', 1, '+0.30 to +0.52', 'var(--bad)') + panel(x + pw + 24, 'What is true', 0, '−0.08', 'var(--good)');
+    s += `<text class="sm" x="${x}" y="${y + h}">x: how safe a pass is · y: how valuable it seems</text>`;
+    return s;
+  },
+  sportd(x, y, w, h, L) {
+    const rows = [['Our target', .42, 1], ['GPT 5.6, risk prompt', .37], ['Real players', .335], ['GPT 5.6', .27], ['Opus 4.8', .21], ['Llama 4, risk prompt', .04]];
+    const rh = h / rows.length - 2, bx = x + 128, bw = w - 172;
+    let s = '';
+    rows.forEach(([t, val, us], i) => {
+      const yy = y + i * (rh + 2);
+      s += `<text class="lbl" x="${x}" y="${yy + 13}" ${us ? 'font-weight="600"' : ''}>${t}</text>`;
+      s += `<rect x="${bx}" y="${yy + 3}" width="${Math.max(3, bw * val / .45)}" height="${rh - 8}" rx="3" fill="${us ? L : 'var(--rule)'}" ${us ? 'stroke-dasharray="4 3" fill-opacity=".45" stroke="' + L + '"' : ''}/>`;
+      s += `<text class="num" x="${bx + bw * val / .45 + 6}" y="${yy + 13}">${val.toFixed(val === .335 ? 3 : 2)}</text>`;
+    });
+    return s;
+  },
+  ev(x, y, w, h, L) {
+    let s = `<text x="${x}" y="${y + 20}" style="font:700 22px var(--display);fill:${L}">EV = P·V − (1−P)·C</text>`;
+    const rows = [['Pass A, safe', .95, '0.88', .88], ['Pass B, risky', .55, '2.85', 2.85]];
+    const bx = x + 110, bw = w - 170;
+    s += `<text class="sm" x="${bx}" y="${y + 46}">chance it arrives (P)</text>`;
+    rows.forEach(([t, p, evt, ev], i) => {
+      const yy = y + 54 + i * 50;
+      s += `<text class="lbl" x="${x}" y="${yy + 12}" font-weight="600">${t}</text>`;
+      s += `<rect x="${bx}" y="${yy + 2}" width="${bw * p}" height="10" rx="3" fill="var(--rule)"/><text class="num" x="${bx + bw * p + 6}" y="${yy + 12}">${p.toFixed(2)}</text>`;
+      s += `<rect x="${bx}" y="${yy + 18}" width="${bw * ev / 3}" height="10" rx="3" fill="${L}"/><text class="num" x="${bx + bw * ev / 3 + 6}" y="${yy + 28}" style="fill:${L}">EV ${evt}</text>`;
+    });
+    s += `<text class="sm" x="${x}" y="${y + h}">B is less safe but worth 3× more</text>`;
+    return s;
+  },
+  kscev(x, y, w, h, L) {
+    const pw = w, ph = h - 22;
+    let s = `<rect x="${x}" y="${y}" width="${pw}" height="${ph}" rx="4" fill="var(--good)" fill-opacity=".14" stroke="var(--good)" stroke-opacity=".5"/>`;
+    s += `<line x1="${x + pw / 2}" y1="${y}" x2="${x + pw / 2}" y2="${y + ph}" stroke="var(--good)" stroke-opacity=".5"/><circle cx="${x + pw / 2}" cy="${y + ph / 2}" r="${ph / 5}" fill="none" stroke="var(--good)" stroke-opacity=".5"/>`;
+    s += `<rect x="${x + pw - 3}" y="${y + ph / 2 - 14}" width="6" height="28" fill="var(--ink)"/>`;
+    const P = [x + pw * .22, y + ph * .62], R = [x + pw * .74, y + ph * .3], Dd = [x + pw * .52, y + ph * .4];
+    s += `<circle cx="${Dd[0]}" cy="${Dd[1]}" r="${ph * .2}" fill="var(--bad)" fill-opacity=".14" stroke="var(--bad)" stroke-dasharray="3 3"/>`;
+    s += `<path d="M${P[0]},${P[1]} L${R[0] + 12},${R[1] - 4}" stroke="${L}" stroke-width="2.5" stroke-dasharray="6 4"/>`;
+    s += `<path d="M${R[0]},${R[1]} l18,-6" stroke="var(--ink)" stroke-width="2" marker-end="url(#arr)"/>`;
+    s += `<circle cx="${P[0]}" cy="${P[1]}" r="7" fill="${L}"/><circle cx="${R[0]}" cy="${R[1]}" r="7" fill="${L}"/><circle cx="${Dd[0]}" cy="${Dd[1]}" r="7" fill="var(--bad)"/>`;
+    s += `<text class="sm" x="${P[0] - 16}" y="${P[1] + 22}" style="fill:var(--ink)">passer</text><text class="sm" x="${R[0] - 20}" y="${R[1] + 22}" style="fill:var(--ink)">receiver</text><text class="sm" x="${Dd[0] - 36}" y="${Dd[1] - ph * .2 - 5}" style="fill:var(--bad)">defender reach</text>`;
+    s += `<text class="sm" x="${x}" y="${y + h - 4}">who gets to the ball first decides P</text>`;
+    return s;
+  },
+  xt(x, y, w, h, L) {
+    const cols = 12, rows = 6, cw = w / cols, ch = (h - 22) / rows;
+    let s = '';
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const centre = 1 - Math.abs(r - 2.5) / 3, heat = Math.pow(c / (cols - 1), 2.4) * (.45 + .55 * centre);
+      s += `<rect x="${x + c * cw + 1}" y="${y + r * ch + 1}" width="${cw - 2}" height="${ch - 2}" rx="2" fill="${L}" fill-opacity="${(.06 + heat * .9).toFixed(2)}"/>`;
+    }
+    s += `<text class="sm" x="${x}" y="${y + h - 4}">own goal ←  chance this zone leads to a goal  → their goal</text>`;
+    return s;
+  },
+  traps(x, y, w, h, L) {
+    const sets = [['Trap · 50%', [.92, .85, .7, .55, .4, .3], 4], ['Safe-best · 50%', [.92, .8, .7, .5, .4, .3], 0]];
+    const gw = (w - 20) / 2, bh = h - 40;
+    let s = '';
+    sets.forEach(([t, ps, best], g) => {
+      const gx = x + g * (gw + 20), bw = gw / ps.length;
+      s += `<text class="lbl" x="${gx}" y="${y + 12}" font-weight="600">${t}</text>`;
+      ps.forEach((p, i) => {
+        const hh = p * (bh - 30), bx = gx + i * bw + 3, by = y + bh - hh + 8;
+        s += `<rect x="${bx}" y="${by}" width="${bw - 6}" height="${hh}" rx="3" fill="${i === best ? L : 'var(--rule)'}"/>`;
+        if (i === best) s += icon('star', bx + (bw - 6) / 2 - 8, by - 20, 16, L);
+      });
+    });
+    s += `<text class="sm" x="${x}" y="${y + h - 4}">bar = how safe · star = best EV</text>`;
+    return s;
+  },
+  views(x, y, w, h, L) {
+    const mix = [[45, 'static + camera'], [20, 'static + full'], [20, 'speed + camera'], [15, 'speed + full']];
+    let s = '', cx = x;
+    mix.forEach(([p, t], i) => {
+      const ww = w * p / 100;
+      s += `<rect x="${cx}" y="${y}" width="${ww - 3}" height="30" rx="4" fill="${L}" fill-opacity="${(.95 - i * .22).toFixed(2)}"/>`;
+      s += `<text class="num" x="${cx + 6}" y="${y + 20}" style="fill:var(--paper)">${p}%</text>`;
+      s += `<text class="sm" x="${cx}" y="${y + 46}" style="fill:var(--ink)">${t.split(' + ')[0]}</text><text class="sm" x="${cx}" y="${y + 60}">+ ${t.split(' + ')[1]}</text>`;
+      cx += ww;
+    });
+    cx = x; const yy = y + 78;
+    ['Driblab 10', 'SkillCorner 20', 'Synthetic'].forEach((t) => { const c = chip(t, cx, yy, { stroke: L }); s += c.svg; cx += c.w + 6; });
+    s += `<text class="lbl" x="${x}" y="${y + h - 4}" style="fill:var(--bad)" font-weight="600">0 World Cup · 0 StatsBomb rows</text>`;
+    return s;
+  },
+  output(x, y, w, h, L) {
+    const lines = ['<decision>', '{"candidates": [', ' {"id":"A","p_complete":0.86,', '  "value_if_complete":4.00,', '  "cost_if_fail":2.00,"ev":3.16},', ' ...], "choice": "C"}', '</decision>'];
+    let s = `<rect x="${x}" y="${y}" width="${w}" height="${h - 22}" rx="6" fill="var(--paper)" stroke="var(--rule)"/>`;
+    lines.forEach((t, i) => { s += `<text class="code" x="${x + 10}" y="${y + 18 + i * 15}" ${i === 0 || i === 6 ? `style="fill:${L}"` : ''}>${esc(t)}</text>`; });
+    s += `<text class="sm" x="${x}" y="${y + h - 4}">only after the analyst system prompt</text>`;
+    return s;
+  },
+  pipeline(x, y, w, h, L) {
+    const st = [['Base', 'var(--rule)'], ['SFT', L], ['GRPO 1', L], ['GRPO 2', L]];
+    const step = w / st.length, cy = y + 30;
+    let s = '';
+    st.forEach(([t, c], i) => {
+      const cx = x + step * i + step / 2;
+      if (i) s += `<line x1="${cx - step + 24}" y1="${cy}" x2="${cx - 26}" y2="${cy}" stroke="${L}" stroke-width="2" marker-end="url(#arr)"/>`;
+      s += `<circle cx="${cx}" cy="${cy}" r="22" fill="${i ? c : 'var(--paper)'}" stroke="${i ? c : 'var(--rule)'}" stroke-width="2"/>`;
+      s += `<text class="lbl" text-anchor="middle" x="${cx}" y="${cy + 40}" font-weight="600">${t}</text>`;
+    });
+    const gx = x + step * 2;
+    s += `<rect x="${gx - 9}" y="${cy - 9}" width="18" height="18" transform="rotate(45 ${gx} ${cy})" fill="var(--warn)"/><text class="sm" text-anchor="middle" x="${gx}" y="${cy - 18}" style="fill:var(--warn)">Gate 2</text>`;
+    s += `<text class="sm" x="${x}" y="${y + h - 22}">LoRA adapter · 1× H200 · Halo 1.3.0</text>`;
+    s += `<text class="sm" x="${x}" y="${y + h - 6}">copy good answers → reward the best of 8</text>`;
+    return s;
+  },
+  reward(x, y, w, h, L) {
+    const parts = [[45, 'choice'], [25, 'calibration'], [15, 'V and C'], [10, 'arithmetic'], [5, 'rank']];
+    let s = '', cx = x;
+    parts.forEach(([p, t], i) => {
+      const ww = w * p / 100;
+      s += `<rect x="${cx}" y="${y}" width="${ww - 3}" height="30" rx="4" fill="${L}" fill-opacity="${(1 - i * .17).toFixed(2)}"/>`;
+      if (p >= 10) s += `<text class="num" x="${cx + 5}" y="${y + 20}" style="fill:var(--paper)">${p}</text>`;
+      cx += ww;
+    });
+    parts.forEach(([p, t], i) => {
+      const lx = x + (i % 2) * (w / 2), ly = y + 52 + Math.floor(i / 2) * 18;
+      s += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" rx="2" fill="${L}" fill-opacity="${(1 - i * .17).toFixed(2)}"/><text class="sm" x="${lx + 16}" y="${ly}" style="fill:var(--ink)">${p}% ${t}</text>`;
+    });
+    s += `<text class="lbl" x="${x}" y="${y + h - 4}" style="fill:var(--bad)" font-weight="600">broken JSON = −1</text>`;
+    return s;
+  },
+  metrics(x, y, w, h, L) {
+    const rows = [['M1 SportD skill', 'beat all · stretch 0.42'], ['M2 belief ρ', '−0.16 to 0.00'], ['M3 fresh traps', 'Brier −50%'], ['M5 200 gambles', 'beat all'], ['M6 MMLU', 'within 1.5 pp'], ['JSON leakage', '0%']];
+    const rh = h / rows.length;
+    let s = '';
+    rows.forEach(([a, b], i) => {
+      const yy = y + i * rh + 12;
+      s += icon('checks', x, yy - 12, 15, L).replace(UI.checks, '<path d="M20 6 9 17l-5-5"/>');
+      s += `<text class="lbl" x="${x + 22}" y="${yy}" font-weight="600">${a}</text><text class="num" text-anchor="end" x="${x + w}" y="${yy}" style="fill:${L}">${b}</text>`;
+    });
+    return s;
+  },
+  baselines(x, y, w, h, L) {
+    const st = ['3 simple rules', 'Base model', 'Risk prompt', 'Format only', 'Frontier × 2', 'Ours'];
+    const sh = h / st.length, sw = w / st.length;
+    let s = '';
+    st.forEach((t, i) => {
+      const yy = y + h - (i + 1) * sh, xx = x + i * sw * .55, us = i === st.length - 1;
+      s += `<rect x="${xx}" y="${yy + 2}" width="${w - i * sw * .55}" height="${sh - 4}" rx="4" fill="${us ? L : 'var(--paper)'}" stroke="${us ? L : 'var(--rule)'}"/>`;
+      s += `<text class="lbl" x="${xx + 8}" y="${yy + sh / 2 + 4}" style="${us ? 'fill:var(--paper);' : ''}font-weight:${us ? 700 : 400}">${t}</text>`;
+    });
+    return s;
+  },
+  plan(x, y, w, h, L) {
+    const days = [['3', 'G0', 1], ['4', 'G1', 1], ['5', 'G2', 1], ['6', 'GRPO'], ['7', 'GRPO'], ['8', 'Freeze'], ['9', 'Write'], ['10', 'Ship']];
+    const step = (w - 20) / (days.length - 1), cy = y + 26;
+    let s = `<line x1="${x + 10}" y1="${cy}" x2="${x + w - 10}" y2="${cy}" stroke="${L}" stroke-width="3" stroke-linecap="round"/>`;
+    days.forEach(([d, t, gate], i) => {
+      const cx = x + 10 + i * step;
+      s += gate ? `<rect x="${cx - 7}" y="${cy - 7}" width="14" height="14" transform="rotate(45 ${cx} ${cy})" fill="var(--warn)"/>` : `<circle cx="${cx}" cy="${cy}" r="7" fill="${i === 7 ? 'var(--bad)' : 'var(--paper)'}" stroke="${L}" stroke-width="2"/>`;
+      s += `<text class="num" text-anchor="middle" x="${cx}" y="${cy - 14}">${d}</text><text class="sm" text-anchor="middle" x="${cx}" y="${cy + 24}" style="fill:var(--ink)">${t}</text>`;
+    });
+    s += `<text class="big" x="${x}" y="${y + h - 6}" style="fill:${L}">$150</text><text class="sub" x="${x + 58}" y="${y + h - 9}">GPU · ◆ G = gate</text>`;
+    return s;
+  },
+  words(x, y, w, h, L) {
+    const names = ['Spearman ρ', 'Brier', 'AUC', 'Held-out', 'Bootstrap CI', 'Zero-shot', 'MMLU', 'Reward hacking'];
+    let s = '', cx = x, cy = y;
+    names.forEach((t) => { const c = chip(t, 0, 0); if (cx + c.w > x + w) { cx = x; cy += 30; } s += chip(t, cx, cy, { stroke: L }).svg; cx += c.w + 6; });
+    return s;
+  },
+};
+
+/* ---------- nodes: size = weight of the idea ---------- */
+const NODES = [
+  { id: 'core', x: 720, y: 600, w: 310, h: 180 },
+  { id: 'bias', g: 'prob', x: 230, y: 175, w: 380, h: 260, icon: 'scale', t: 'The bias', s: 'safe gets mistaken for valuable', dy: 86, dh: 140 },
+  { id: 'sportd', g: 'prob', x: 625, y: 175, w: 360, h: 260, icon: 'target', t: 'SportD test', s: '1,421 World Cup decisions', dy: 88, dh: 144 },
+  { id: 'ev', g: 'phys', x: 1015, y: 175, w: 360, h: 260, icon: 'sigma', t: 'Expected value', s: 'the one formula', dy: 84, dh: 150 },
+  { id: 'kscev', g: 'phys', x: 1265, y: 460, w: 320, h: 260, icon: 'route', t: 'K-SCEV engine', s: 'physics gives the truth', dy: 86, dh: 146 },
+  { id: 'xt', g: 'phys', x: 1250, y: 765, w: 320, h: 230, icon: 'grid', t: 'Threat and value', s: 'xT and pitch control', dy: 86, dh: 116 },
+  { id: 'traps', g: 'data', x: 215, y: 485, w: 370, h: 260, icon: 'flask', t: 'Conflation traps', s: 'scenes with no shortcut', dy: 86, dh: 146 },
+  { id: 'views', g: 'data', x: 210, y: 830, w: 360, h: 260, icon: 'eye', t: 'What the model sees', s: 'text tables like the test', dy: 86, dh: 146 },
+  { id: 'output', g: 'train', x: 560, y: 860, w: 300, h: 220, icon: 'file', t: 'Output format', s: 'P, V, C, EV per option', dy: 84, dh: 128 },
+  { id: 'pipeline', g: 'train', x: 905, y: 960, w: 360, h: 230, icon: 'refresh', t: 'Training', s: 'SFT, then offline GRPO', dy: 84, dh: 122 },
+  { id: 'reward', g: 'train', x: 1255, y: 1015, w: 320, h: 230, icon: 'gauge', t: 'Reward', s: 'score for each answer', dy: 86, dh: 118 },
+  { id: 'metrics', g: 'proof', x: 225, y: 1175, w: 370, h: 250, icon: 'checks', t: 'How we win', s: 'targets on held-out tests', dy: 84, dh: 138 },
+  { id: 'baselines', g: 'proof', x: 600, y: 1190, w: 330, h: 240, icon: 'layers', t: 'Baselines', s: 'what we must beat', dy: 84, dh: 128 },
+  { id: 'plan', g: 'proof', x: 950, y: 1235, w: 340, h: 220, icon: 'calendar', t: '7-day plan', s: 'Dec 3 to Dec 10, three gates', dy: 86, dh: 106 },
+  { id: 'words', g: 'words', x: 1285, y: 1265, w: 290, h: 200, icon: 'book', t: 'Word list', s: 'terms used in this map', dy: 84, dh: 90 },
+];
+const EDGES = [['core', 'bias'], ['core', 'sportd'], ['core', 'ev'], ['core', 'traps'], ['core', 'output'], ['core', 'pipeline'], ['core', 'metrics'], ['core', 'words'],
+  ['ev', 'kscev'], ['kscev', 'xt'], ['traps', 'views'], ['pipeline', 'reward'], ['metrics', 'baselines'], ['baselines', 'plan']];
+
+/* ---------- lessons in the side panel ---------- */
+const INFO = {
+  bias: { sub: 'Frontier models mix up two questions: will this pass arrive, and is it worth it?', items: [
+    ['Two questions, not one', 'Completion probability (P) asks if the pass arrives. Value asks how much it helps the team score. A very safe pass can be worth almost nothing.'],
+    ['What models believe', 'Models rate safer passes as more valuable. The rank correlation (Spearman ρ) between their P and their value is +0.30 to +0.52.'],
+    ['What is true', 'On the same real decisions the correlation is −0.08. Safer passes are slightly less valuable on average.'],
+    ['What it costs', 'Models find the safest pass 72–85% of the time, but the most valuable pass only 50–58% of the time. Their passes do not move the ball forward.'],
+    ['Why a prompt does not fix it', 'A "take more risk" prompt lifted GPT 5.6 Sol from 0.27 to 0.37. It dropped Llama 4 Maverick to 0.04, near random. The prompt adds risk appetite. It does not separate P from value.'],
+    ['Why football', 'Physics gives an exact answer for every possible pass. So the training data has no limit and no contamination. The skill should then transfer to other choices under risk.'] ] },
+  sportd: { sub: 'The public test: 1,421 real pass decisions from the 2022 men\'s and 2023 women\'s World Cups.', items: [
+    ['What an item is', 'A frozen moment of a match with several pass options. The model picks one option.'],
+    ['How skill works', '0.00 means a random pick. 1.00 means the best option every time. Real players score 0.335.'],
+    ['VAEP, the ruler of SportD', 'VAEP gives each action a value from decision trees trained on event logs. It has three weak points: it models average players, it never sees passes not played, and it ignores speed.'],
+    ['Our goal', 'Beat every model and simple rule with 3.4B active parameters and zero World Cup frames in training. Stretch target: 0.42.'] ] },
+  ev: { sub: 'One formula carries the whole project.', items: [
+    ['The formula', 'EV = P × V − (1 − P) × C. P is the chance the pass arrives. V is the value if it arrives. C is the cost if the ball is lost.'],
+    ['Worked example', 'Pass A: P 0.95, V 1.0, C 1.5, so EV = 0.95 − 0.08 = 0.88. Pass B: P 0.55, V 6.0, C 1.0, so EV = 3.30 − 0.45 = 2.85. B is riskier but worth three times more.'],
+    ['Units', 'All values are goals per 100 possessions. EV 2.85 means about 2.85 extra goals if a team played that pass 100 times.'],
+    ['Why the model writes P, V and C', 'If the model writes each part, the reward can check each part. A model that only names a choice can be right by luck. This is "Move 2" in the PRD.'] ] },
+  kscev: { sub: 'Kinematic Skill-Conditioned Expected Value: our physics engine that gives the true P, V and C for every option.', items: [
+    ['Time to intercept', 'For each player, the engine computes when they can reach each point on the ball path: 0.7 s to react, then 5 m/s top speed (the Spearman 2018 model).'],
+    ['Completion chance P', 'Along 20 steps of the ball flight, a logistic curve turns "who arrives first, and by how much" into control chances. Ball speed grows with distance, up to 22 m/s.'],
+    ['Passer skill', 'An elite passer places the ball with less spread (0.35 m per 10 m) than an average passer (0.85 m). So P depends on who passes.'],
+    ['A fair test', 'Constants are fitted on the 20 oldest tracking matches and tested on the 10 newest. K-SCEV must beat a simple logistic "xPass" model on AUC and Brier score.'],
+    ['Build rules', 'Pure NumPy, no new packages, under 3 ms per frame, unit tests for range and NaN values.'] ] },
+  xt: { sub: 'Where the V and C numbers come from.', items: [
+    ['Expected threat (xT)', 'A grid over the pitch. Each cell holds the chance that the ball there leads to a goal soon. Cells near the goal are hot.'],
+    ['Pitch control', 'The share of a point that the attacking team controls, from who can get there first.'],
+    ['Value if complete (V)', 'V = 100 × xT at the target × attacking pitch control at the target.'],
+    ['Cost if lost (C)', 'C = 100 × the threat the opponent gets where the ball is lost. It rises when defenders are out of position. That factor is fitted on real turnovers, not set by hand.'],
+    ['No hand-set bonus', 'An earlier "line-break bonus" was removed. It decided the answer by itself, so the traps were circular.'] ] },
+  traps: { sub: 'Training scenes are built so that no lazy rule can win.', items: [
+    ['Conflation trap (50%)', 'The best-EV pass sits in the riskier half of the options. It beats the safest pass by at least 25% of the scene\'s EV range.'],
+    ['Safe-best scene (50%)', 'The safest pass really is the best, by the same margin. This stops the model from learning "always take the risk".'],
+    ['Four shortcut checks', '"Always safest", "always riskiest", "always most forward" and "always highest xT" must each score within ±0.05 of random. If not, we resample the scenes.'],
+    ['Option count', 'The number of options per scene copies the SportD distribution.'] ] },
+  views: { sub: 'Text tables only, shaped to look like the test.', items: [
+    ['Text, not pictures', 'Halo\'s offline GRPO accepts text only. Each scene is a compact table under 550 tokens: ball, passer, visible players and the options.'],
+    ['Why we hide facts', 'SportD gives no player speeds and shows only players the camera sees. Training must include that view, or the test looks like a new world.'],
+    ['The mix', '45% still frame with camera view (the SportD view). 20% still frame, full pitch. 20% with speeds, camera view. 15% with speeds, full pitch.'],
+    ['Data sources', 'Open tracking data from Driblab (10 matches) and SkillCorner (20 matches), plus synthetic scenes. The published dataset is Apache 2.0.'],
+    ['No leakage', 'Zero World Cup and zero StatsBomb rows. A filter removes any scene within 1.5 m of a SportD frame. The StatsBomb licence forbids sharing its raw data.'] ] },
+  output: { sub: 'What the model writes when it acts as the risk analyst.', items: [
+    ['One trigger', 'Only one system prompt ("You are a calibrated strategic risk analyst…") turns on the JSON. Normal chat stays normal.'],
+    ['The shape', 'Short reasoning (up to 140 tokens), then a <decision> block with P, V, C and EV per option and one choice. Up to 320 tokens in total.'],
+    ['Why gate it', 'If JSON leaks into normal answers, Halo\'s general checks and MMLU scores drop. The target is 0% leakage.'],
+    ['General replay', '800 general instruction rows (12% of SFT data) without the analyst prompt teach the model when not to use JSON.'] ] },
+  pipeline: { sub: 'Two training stages inside the Halo 1.3.0 framework, on one H200 GPU.', items: [
+    ['The model', 'Inkling-2-Mini is a looped mixture-of-experts (MoE) model: 26.4B parameters in total, but only 3.4B work on each token.'],
+    ['LoRA', 'We do not change the main weights. We train small low-rank adapters (rank 16) on the attention layers. Only the adapter is published.'],
+    ['Stage 1: SFT', 'Supervised fine-tuning teaches the model to copy correct answers: 6,000 trap scenes with template reasoning plus 800 general rows. Templates cite only facts the prompt shows.'],
+    ['Gate 2', 'Before any RL: valid JSON over 95%, 0% leakage on MMLU, belief ρ lower than base but not below −0.25.'],
+    ['Stage 2: GRPO', 'Group Relative Policy Optimization. The model writes 8 answers per prompt. Answers that score above the group average get more likely. The others get less likely.'],
+    ['Why "offline"', 'Halo refuses online GRPO for this model. So we sample the answers first, score them with our script, then train on the scored file. We do two rounds.'],
+    ['dr_grpo', 'A GRPO variant that removes a length bias from the loss. A KL penalty of 0.02 keeps the model close to where it started.'] ] },
+  reward: { sub: 'One score per answer, 0 to 1. Broken JSON gets −1.', items: [
+    ['45%: choice', 'How good the chosen pass is, from the worst EV in the scene (0) to the best (1).'],
+    ['25%: calibration', '1 minus the Brier error of the P values. The Brier error is the mean squared gap between the predicted P and the true P.'],
+    ['15%: V and C', 'How close V and C are to the physics values. This stops the model from inventing numbers that only fit the arithmetic.'],
+    ['10%: arithmetic', '1 if every EV equals P × V − (1 − P) × C within tolerance and the choice is the top EV. Otherwise 0.'],
+    ['5%: ranking', 'Rank correlation between the model\'s EV order and the true EV order.'] ] },
+  metrics: { sub: 'What counts as a win. Three seeds, paired 95% bootstrap confidence intervals.', items: [
+    ['M1: SportD skill', 'Beat the 3 simple rules, the base model, the risk prompt and two frontier models. Stretch target: 0.42.'],
+    ['M2: belief ρ', 'Ask for the model\'s beliefs without our JSON. Move ρ into −0.16 to 0.00, near the true −0.08, without going below −0.25.'],
+    ['M3: no reward hacking', 'Gains must also show on an independent xT score and on 500 fresh physics traps. The Brier error must fall by half.'],
+    ['M4: physics check', 'K-SCEV beats xPass on the 10 held-out matches. Cases where K-SCEV and VAEP disagree get their own report.'],
+    ['M5: transfer', '200 non-football gambles with exact EV, framed as budgets, triage and incidents. No such rows in training.'],
+    ['M6 and M7: no damage, no overspend', 'MMLU within 1.5 points of the base model. 0% JSON leakage. Total GPU spend of $150 or less.'],
+    ['Honest floor', 'If 0.42 is out of reach, publish the scaling curves and an error list. Never round in our favour.'] ] },
+  baselines: { sub: 'Every result is compared with this ladder.', items: [
+    ['3 simple rules', '"Always safest", "always most forward", "always highest xT". If one scores 0.38 or more, the headline moves to belief repair and transfer.'],
+    ['Base model', 'Inkling-2-Mini with a neutral prompt.'],
+    ['Risk prompt', 'The SportD "take more risk" wording on the base model.'],
+    ['Format only', 'Our P, V, C format with no training. It shows how much the format alone helps.'],
+    ['Frontier × 2', 'Two OpenRouter models, with neutral and risk prompts, paid from $15 of credit.'] ] },
+  plan: { sub: 'Seven days, three gates, $150 of GPU.', items: [
+    ['Gate 0 (Dec 3)', 'Confirm the competition rules and push the first commit. Email the organizers about run.command. Get live GPU prices. Score the simple rules.'],
+    ['Gate 1 (Dec 3–4)', 'K-SCEV beats xPass on held-out matches. All shortcuts score near random. Measure real speeds, then resize every budget line.'],
+    ['Gate 2 (Dec 5)', 'SFT must pass before any GRPO starts.'],
+    ['Dec 5–7', 'GRPO rounds 1 and 2. Stretch work (expert LoRA, DPO) only if the core passes every gate.'],
+    ['Dec 8–10', 'Freeze the model and test from a clean clone. Publish the adapter, dataset and writeup. Final push on Dec 10 at 17:00 CET, 7 hours before cutoff.'],
+    ['Budget', '30 GPU-hours at an assumed $5 per hour is $150. 7.5 of those hours are a buffer.'] ] },
+  words: { sub: 'Short definitions of the terms in this map.', items: [
+    ['Spearman ρ', 'Rank correlation from −1 to +1. +1 means two lists rise together. 0 means no link.'],
+    ['Brier score', 'Mean squared gap between a predicted probability and what happened. Lower is better.'],
+    ['AUC', 'The chance that a model ranks a completed pass above a failed one. 0.5 is random. 1.0 is perfect.'],
+    ['Held-out', 'Data kept away from training and used only to test.'],
+    ['Bootstrap CI', 'Resample the results 2,000 times to see how far a score can move by chance.'],
+    ['Zero-shot', 'Tested on a task with no examples of that task in training.'],
+    ['MMLU', 'A broad multiple-choice test of general knowledge. It shows if training damaged the model.'],
+    ['Reward hacking', 'The model finds a way to get a high score without learning the real skill.'] ] },
+};
+const SRC = { sportd: [['SportD paper', 'https://arxiv.org/abs/2607.14616']], bias: [['SportD paper', 'https://arxiv.org/abs/2607.14616']] };
+
+/* ---------- drawing ---------- */
+function rnd(seed) { let s = seed; return () => { s = (s * 9301 + 49297) % 233280; return s / 233280; }; }
+function cloud(x0, y0, w, h, seed) {
+  const r = rnd(seed), m = 6, x1 = x0 + w - m, y1 = y0 + h - m, xs = x0 + m, ys = y0 + m;
+  const nT = Math.max(3, Math.round((x1 - xs) / 52)), nS = Math.max(2, Math.round((y1 - ys) / 52));
+  const sT = (x1 - xs) / nT, sS = (y1 - ys) / nS, rad = (st) => (st * (0.54 + r() * 0.2)).toFixed(1);
+  let d = `M${xs},${ys}`;
+  for (let i = 0; i < nT; i++) { const a = rad(sT); d += ` a${a},${a} 0 0 1 ${sT.toFixed(1)},0`; }
+  for (let i = 0; i < nS; i++) { const a = rad(sS); d += ` a${a},${a} 0 0 1 0,${sS.toFixed(1)}`; }
+  for (let i = 0; i < nT; i++) { const a = rad(sT); d += ` a${a},${a} 0 0 1 ${(-sT).toFixed(1)},0`; }
+  for (let i = 0; i < nS; i++) { const a = rad(sS); d += ` a${a},${a} 0 0 1 0,${(-sS).toFixed(1)}`; }
+  return d + ' Z';
+}
+const byId = Object.fromEntries(NODES.map((n) => [n.id, n]));
+function edgePath(a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy), k = len * 0.12;
+  return `M${a.x},${a.y} Q${(a.x + b.x) / 2 - dy / len * k},${(a.y + b.y) / 2 + dx / len * k} ${b.x},${b.y}`;
+}
+function render() {
+  const svg = document.getElementById('map');
+  let s = `<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L9,5 L0,9" fill="none" stroke="var(--muted)" stroke-width="1.8"/></marker></defs>`;
+  EDGES.forEach(([a, b]) => { const g = GROUPS[byId[b].g]; s += `<path class="link" d="${edgePath(byId[a], byId[b])}" stroke="${v(g.l)}" stroke-width="${a === 'core' ? 4 : 2.5}"/>`; });
+  NODES.forEach((n, i) => {
+    const x0 = n.x - n.w / 2, y0 = n.y - n.h / 2;
+    if (n.id === 'core') {
+      s += `<g><path d="${cloud(x0, y0, n.w, n.h, 7)}" fill="var(--ink)"/>` +
+        `<text text-anchor="middle" x="${n.x}" y="${n.y - 18}" style="fill:var(--bg);font:700 30px var(--display)">Safe ≠ worth it</text>` +
+        `<text text-anchor="middle" x="${n.x}" y="${n.y + 8}" style="fill:var(--bg);opacity:.85;font-size:13px">Teach Inkling-2-Mini to split</text>` +
+        `<text text-anchor="middle" x="${n.x}" y="${n.y + 26}" style="fill:var(--bg);opacity:.85;font-size:13px">"will it work" from "is it worth it"</text>` +
+        `<text text-anchor="middle" x="${n.x}" y="${n.y + 50}" style="fill:var(--bg);opacity:.65;font-size:12px">Halo competition · ft-inkling track</text></g>`;
+      return;
+    }
+    const g = GROUPS[n.g], F = v(g.f), L = v(g.l);
+    s += `<g class="node" tabindex="0" role="button" data-id="${n.id}" aria-label="${esc(n.t)}: open lesson">` +
+      `<path class="shape" d="${cloud(x0, y0, n.w, n.h, 11 + i * 37)}" fill="${F}" stroke="${L}"/>` + icon(n.icon, x0 + 30, y0 + 32, 26, L) +
+      `<text class="ttl" x="${x0 + 66}" y="${y0 + 52}">${esc(n.t)}</text>` +
+      `<text class="sub" x="${x0 + 66}" y="${y0 + 70}">${esc(n.s)}</text>` +
+      D[n.id](x0 + 32, y0 + n.dy, n.w - 64, n.dh, L) +
+      `<circle cx="${x0 + n.w - 40}" cy="${y0 + 44}" r="13" fill="var(--paper)" stroke="${L}" stroke-width="1.5"/><path d="M${x0 + n.w - 46},${y0 + 44} h12 M${x0 + n.w - 40},${y0 + 38} v12" stroke="${L}" stroke-width="2" stroke-linecap="round"/></g>`;
+  });
+  svg.innerHTML = s;
+  svg.querySelectorAll('.node').forEach((el) => {
+    el.addEventListener('click', () => open(el.dataset.id, el));
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(el.dataset.id, el); } });
+  });
+  document.getElementById('legend').innerHTML = Object.values(GROUPS).map((g) => `<span><i style="background:${v(g.f)};border-color:${v(g.l)}"></i>${g.name}</span>`).join('');
+  const list = document.getElementById('list');
+  list.innerHTML = NODES.filter((n) => n.g).map((n) => {
+    const g = GROUPS[n.g];
+    return `<button style="--f:${v(g.f)};--l:${v(g.l)}" data-id="${n.id}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon(n.icon, 0, 0, 24, v(g.l))}</svg><div><b>${esc(n.t)}</b><span>${esc(n.s)}</span></div><span>+</span></button>`;
+  }).join('');
+  list.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => open(b.dataset.id, b)));
+}
+
+const panel = document.getElementById('panel');
+let opener = null;
+function open(id, from) {
+  const n = byId[id], g = GROUPS[n.g], info = INFO[id];
+  opener = from;
+  const grp = document.getElementById('p-grp');
+  grp.textContent = g.name; grp.style.color = v(g.l);
+  document.getElementById('p-title').textContent = n.t;
+  document.getElementById('p-sub').textContent = info.sub;
+  document.getElementById('p-body').innerHTML = info.items.map(([h, b], i) => `<details${i < 2 ? ' open' : ''}><summary>${esc(h)}</summary><div><p>${esc(b)}</p></div></details>`).join('') +
+    (SRC[id] ? `<p class="src">Source: ${SRC[id].map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)}</a>`).join(' · ')}</p>` : '');
+  panel.classList.add('open'); panel.setAttribute('aria-hidden', 'false');
+  document.getElementById('p-close').focus();
+}
+function close() { panel.classList.remove('open'); panel.setAttribute('aria-hidden', 'true'); if (opener && opener.focus) opener.focus(); }
+document.getElementById('p-close').addEventListener('click', close);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.classList.contains('open')) close(); });
+render();
+}
+</script>
+</body></html>
