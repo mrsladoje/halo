@@ -238,6 +238,9 @@ For each aim point and type, the engine picks the launch values in the range tha
 - Calibration matches (21): the 7 IDSSE matches plus the 14 earliest SkillCorner matches by date. Held-out matches (6): the 6 latest SkillCorner matches.
 - All constants are fitted on the calibration matches only.
 - On every pass in the 6 held-out matches (pass and outcome from SkillCorner's event file), the engine's `P` must beat a logistic `xPass` (distance, angle, nearest-defender distance; fitted on the calibration matches) on AUC and Brier.
+- The same run writes a reliability diagram (10 bins of predicted `P` vs. real completion rate) for the writeup.
+- Expert review: `@mrsladoje`, a football player, reviews 50 held-out scenes drawn on a pitch (25 random, 25 with the largest engine vs. `xPass` disagreement). Each scene gets "agree" or "disagree" with the engine's best option and a short note. The writeup reports the agreement count. Each disagreement is checked as a possible engine bug.
+- Limit: real data shows only the pass that was played. Engine labels for options not played have no real outcome. Ball-flight and reach-time physics are the same for every option, so the checks above support them, but do not prove them. The writeup states this.
 
 **Tests (`tests/cpu/test_kscev.py`)**
 
@@ -512,7 +515,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Gate | When | Pass criterion | On failure |
 | --- | --- | --- | --- |
 | **Gate 0 — Setup** | Done | Acknowledgment and `track: ft-inkling` pushed (MEASURED). SportD men's option counts and "always shoot" measured (MEASURED). `run.command` rule resolved from the manifest text (§2.3). | — |
-| **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 6 held-out matches. Ball-flight constants reproduce real pass travel times on the IDSSE ball tracks. | Refit constants on the calibration matches only. Never tune on the held-out 6. |
+| **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 6 held-out matches. Ball-flight constants reproduce real pass travel times on the IDSSE ball tracks. Expert review of 50 held-out scenes is done and every disagreement is checked. | Refit constants on the calibration matches only. Never tune on the held-out 6. |
 | **Gate 1b — Balance** | Dec 6 | All 5 simple rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set and inside each difficulty band (§6.4). Leakage check finds 0 duplicates. | Re-sample options until the check passes. |
 | **Gate 1d — Model probe** | Dec 6, before Gate 1c | One candidate reaches a useful-group share of ≥ 85% at G = 16, with a valid-format rate ≥ 50% before SFT (DEFAULT). Model and track are set in the manifest and configs. | Tune option count and trap margin, then probe again. If no candidate passes, take the highest useful-group share and rely on SFT to fix the format. |
 | **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; for on-policy models, the topology check (§6.4) passes, a 10-step environmental GRPO run with `kscev_decision` completes, and its episode grades equal `(R + 1) / 2` from `reward.py` on the same completions; the 10-step SFT adapter merges into the base, the merged model loads in vLLM, and on 20 prompts its trainer-vs-vLLM log-prob gap is at most the base model's own gap + 0.05 nats per token (DEFAULT; the base gap alone is 0.31–0.47 nats on Gemma 4 per Halo's docs); §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
