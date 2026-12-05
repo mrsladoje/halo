@@ -177,7 +177,7 @@ Pure Python standard library and NumPy. No SciPy, no scikit-learn.
 
 **Player kinematics**
 
-- Per player, measured from the 7 IDSSE matches (optical, every player visible, 25 fps): top speed, maximum acceleration, maximum deceleration (95th percentile of smoothed values). Players from other matches and synthetic players use position-group averages from the same data.
+- Per player, measured from the 7 IDSSE matches (optical, every player visible, 25 fps): top speed, maximum acceleration, maximum deceleration (95th percentile of smoothed values). SkillCorner players use position-group averages from the same data.
 - Reaction delay τ, fitted on the 7 IDSSE matches (start value 0.25 s, DEFAULT).
 - Time to reach a point: after τ, the player keeps his current velocity, then brakes with at most his maximum deceleration and accelerates toward the point with at most his maximum acceleration, capped at his top speed. Simulated at 0.05 s steps, or a closed form if a unit test shows less than 0.1 s difference from the simulation.
 - A field player can play a ball at height `z ≤ 2.0 m`. A goalkeeper in his own penalty area can play it at `z ≤ 2.6 m` (DEFAULTS).
@@ -258,7 +258,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 - Speeds and accelerations are derived from positions with a Savitzky–Golay filter (window 0.5 s, DEFAULT).
 - A SkillCorner frame is used as a decision moment only if the passer and every player within 20 m of the ball are detected (DEFAULT). The share of extrapolated players in the prompt is logged per row.
-- Synthetic states sampled from the spacing and speed distributions of the 21 calibration matches.
+- Every decision state is a real tracking frame from the 21 calibration matches. A left–right mirror (`y → 68 − y`) of each frame is a valid second state, because the physics is symmetric.
 - The dataset card credits DFL (IDSSE) and SkillCorner, as both sources ask.
 - No StatsBomb, World Cup, SportD, or eval-gamble data.
 

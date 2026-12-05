@@ -247,7 +247,7 @@ const D = {
       cx += ww;
     });
     cx = x; const yy = y + 78;
-    ['IDSSE 7', 'SkillCorner 20', 'Synthetic'].forEach((t) => { const c = chip(t, cx, yy, { stroke: L }); s += c.svg; cx += c.w + 6; });
+    ['IDSSE 7', 'SkillCorner 20'].forEach((t) => { const c = chip(t, cx, yy, { stroke: L }); s += c.svg; cx += c.w + 6; });
     s += `<text class="lbl" x="${x}" y="${y + h - 4}" style="fill:var(--bad)" font-weight="600">0 World Cup · 0 StatsBomb rows</text>`;
     return s;
   },
@@ -393,7 +393,7 @@ const INFO = {
     ['Text, not pictures', 'Halo\'s offline GRPO accepts text only. Each scene is a compact table under 550 tokens: ball, passer, visible players and the options.'],
     ['Why we hide facts', 'SportD gives no player speeds and shows only players the camera sees. Training must include that view, or the test looks like a new world.'],
     ['The mix', '45% still frame with camera view (the SportD view). 20% still frame, full pitch. 20% with speeds, camera view. 15% with speeds, full pitch.'],
-    ['Data sources', 'Open tracking data from IDSSE (7 Bundesliga matches, optical) and SkillCorner (20 A-League matches, broadcast), plus synthetic scenes. The published dataset is Apache 2.0.'],
+    ['Data sources', 'Open tracking data from IDSSE (7 Bundesliga matches, optical) and SkillCorner (20 A-League matches, broadcast). Every decision state is a real tracking frame. The published dataset is Apache 2.0.'],
     ['No leakage', 'Zero World Cup and zero StatsBomb rows. A filter removes any scene within 1.5 m of a SportD frame. The StatsBomb licence forbids sharing its raw data.'] ] },
   output: { sub: 'What the model writes when it acts as the risk analyst.', items: [
     ['One trigger', 'Only one system prompt ("You are a calibrated strategic risk analyst…") turns on the JSON. Normal chat stays normal.'],
