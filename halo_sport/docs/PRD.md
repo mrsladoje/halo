@@ -133,8 +133,8 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
 
 | ID | Metric | Baselines | Target |
 | --- | --- | --- | --- |
-| **M1** | **Own benchmark skill:** 1,000 fresh decisions generated from the 10 held-out tracking matches, with an unseen generator seed. Skill, top-1 accuracy, Brier of `P`, MAE of `V` and `C`. | 5 simple rules, base, risk-steered, factored prompt only, 2 frontier models | Beat all of them, p < 0.05 |
-| **M2** | **Real-outcome calibration:** on every real pass in the 10 held-out matches, the model's `P` for the pass that was played vs. real completion (Brier and AUC), and its `V` (goals per 100 possessions) vs. a real shot within 10 seconds (AUC only). | Base, logistic `xPass` (for `P`), frontier models | Beat base and `xPass` on `P` (Brier and AUC); beat base on `V` (AUC) |
+| **M1** | **Own benchmark skill:** 1,000 fresh decisions generated from the 6 held-out tracking matches, with an unseen generator seed. Skill, top-1 accuracy, Brier of `P`, MAE of `V` and `C`. | 5 simple rules, base, risk-steered, factored prompt only, 2 frontier models | Beat all of them, p < 0.05 |
+| **M2** | **Real-outcome calibration:** on every real pass in the 6 held-out matches (about 5,000 passes, ESTIMATE), the model's `P` for the pass that was played vs. real completion (Brier and AUC), and its `V` (goals per 100 possessions) vs. a real shot within 10 seconds (AUC only). | Base, logistic `xPass` (for `P`), frontier models | Beat base and `xPass` on `P` (Brier and AUC); beat base on `V` (AUC) |
 | **M3** | **SportD skill (outside check):** 1,421 decisions converted to text (§6.5). | "Always shoot" 0.48 (MEASURED, men's), players 0.335, GPT 5.6 Sol risk-steered 0.37, text-format OpenRouter frontier baselines, other simple rules, base, risk-steered | Beat base, risk-steered, text-format and published frontier models, real players, and "always shoot" (0.48), p < 0.05. Report men's and women's separately. |
 | **M4** | **Belief repair:** SportD standalone belief prompt, Spearman ρ between perceived `P` and perceived EV. | Frontier +0.30 to +0.52, ground truth −0.08, base | ρ in [−0.16, 0.00] (DEFAULT band) |
 | **M5** | **Non-football transfer:** 200 exact-EV decisions (capital allocation, clinical triage, incident response), half traps. Zero non-football training rows. | Base, risk-steered, factored prompt only, 2 frontier models | Beat all of them, p < 0.05 |
@@ -155,7 +155,7 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
 
 ### 5.3 Invariants
 
-1. **No leakage.** No World Cup, StatsBomb, SportD, or eval-gamble item enters training. The 10 held-out tracking matches never enter training or calibration. An automated exact and near-duplicate check (coordinate distance < 1.5 m) runs before every dataset upload, between training and eval sets and between the SFT corpus and the GRPO pools.
+1. **No leakage.** No World Cup, StatsBomb, SportD, or eval-gamble item enters training. The 6 held-out tracking matches never enter training or calibration. An automated exact and near-duplicate check (coordinate distance < 1.5 m) runs before every dataset upload, between training and eval sets and between the SFT corpus and the GRPO pools.
 2. **Promotion rule.** A checkpoint is promoted only if it beats every simple rule (including "always shoot"), base, and the risk-steered prompt on M1, beats base on M2, and beats base, risk-steered, and real players on M3, all over 3 seeds at p < 0.05, while keeping M4 ρ ≥ −0.25. On SportD (M3), where near-goal sampling makes shots optimal in 55% of men's decisions, trailing "always shoot" (0.48) does not block promotion when M1 beats "always shoot" decisively; both numbers are reported together.
 3. **No capability loss.** M6 holds at every promoted checkpoint.
 4. **Halo compliance.** All training uses `scripts/training/sft.py`, `scripts/training/grpo/environmental.py` (through `halo_sport/train_env_grpo.py`) or `scripts/training/grpo/offline.py`, and `dpo.py` in Tier 2. Text-only inputs. No refused flags for the chosen model (on `Inkling-2-Mini`: `online.py`, `environmental.py`, CP/TP/PP/MTP, `gradient_checkpointing_plan: auto`, `loss_type: bnpo`, `moe_balancing: aux_loss`, `padding_free: true`). On RTX 6000 PRO, check the attention flag in `README.md`. No package changes. No file over 10 MB, total change under 100 MB, no symlinks, submodules, or secrets. `ruff check .` and `pytest -m cpu tests/cpu/conventions` pass.
@@ -177,8 +177,8 @@ Pure Python standard library and NumPy. No SciPy, no scikit-learn.
 
 **Player kinematics**
 
-- Per player, measured from the 20 calibration matches at 10 fps: top speed, maximum acceleration, maximum deceleration (95th percentile of smoothed values). Synthetic players use position-group averages from the same data.
-- Reaction delay τ, fitted on the 20 calibration matches (start value 0.25 s, DEFAULT).
+- Per player, measured from the 7 IDSSE matches (optical, every player visible, 25 fps): top speed, maximum acceleration, maximum deceleration (95th percentile of smoothed values). Players from other matches and synthetic players use position-group averages from the same data.
+- Reaction delay τ, fitted on the 7 IDSSE matches (start value 0.25 s, DEFAULT).
 - Time to reach a point: after τ, the player keeps his current velocity, then brakes with at most his maximum deceleration and accelerates toward the point with at most his maximum acceleration, capped at his top speed. Simulated at 0.05 s steps, or a closed form if a unit test shows less than 0.1 s difference from the simulation.
 - A field player can play a ball at height `z ≤ 2.0 m`. A goalkeeper in his own penalty area can play it at `z ≤ 2.6 m` (DEFAULTS).
 
@@ -191,7 +191,7 @@ Numerical integration at 0.01 s steps, vectorized in NumPy across options, launc
 - On the ground: rolling deceleration `μ_roll · g`, with `μ_roll = 0.06`.
 - Bounce: vertical restitution 0.6, horizontal speed kept at 0.75 per bounce.
 - Spin: at most 50% of a professional maximum, so at most 5 rev/s (ASSUMPTION: professional maximum about 10 rev/s).
-- All constants are DEFAULTS and are checked against the 20 calibration matches (pass travel times and distances).
+- All constants are DEFAULTS and are checked against the IDSSE ball tracks (pass travel times, distances, and heights).
 
 **Ball types and launch values**
 
@@ -217,9 +217,9 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 `P = P(no interception) × P(receiver arrives first) × P(receiver controls)`
 
-- **No interception:** for each defender and each point on the ball path where the ball is playable, compare the defender's reach time with the ball time. The arrival chance is a logistic function of the time difference (scale σ_t, fitted on the 20 calibration matches, start value 0.45 s). Interception chances combine along the path.
+- **No interception:** for each defender and each point on the ball path where the ball is playable, compare the defender's reach time with the ball time. The arrival chance is a logistic function of the time difference (scale σ_t, fitted on the 21 calibration matches, start value 0.45 s). Interception chances combine along the path.
 - **Receiver arrives first:** the best-placed teammate reaches the arrival point before every defender, with the same logistic function.
-- **Control:** a function of ball type, arrival speed, arrival height, and the receiver's own speed. Start values: ground 0.97, driven 0.92, lofted 0.85, falling for higher arrival speeds and heights. If the tracking data contains first-touch outcomes, the function is fitted on the 20 calibration matches; if not, the start values stay and the writeup states this.
+- **Control:** a function of ball type, arrival speed, arrival height, and the receiver's own speed. Start values: ground 0.97, driven 0.92, lofted 0.85, falling for higher arrival speeds and heights. No source labels first-touch outcomes separately from other pass failures, so the start values stay and the writeup states this.
 
 **Success probability of a shot**
 
@@ -228,15 +228,15 @@ For each aim point and type, the engine picks the launch values in the range tha
 **Value and cost** (unit: goals per 100 possessions; a goal = 100)
 
 - `V` (value if it works): `100 × xT(arrival point) × PitchControl_att(arrival point)` for a pass; 100 for a goal.
-- `C` (cost if it fails): `100 × Σ_k w_def(k) × xT_opp(interception point k) × (1 + β · DefendersOutOfPosition)`, with β fitted on turnover-to-opponent-shot-within-10 s on the 20 calibration matches (start 0.25). A missed or saved shot uses the opponent's threat at the goal kick or rebound.
+- `C` (cost if it fails): `100 × Σ_k w_def(k) × xT_opp(interception point k) × (1 + β · DefendersOutOfPosition)`, with β fitted on turnover-to-opponent-shot-within-10 s on the 21 calibration matches (start 0.25). A missed or saved shot uses the opponent's threat at the goal kick or rebound.
 - `EV = P · V − (1 − P) · C`.
 - No hand-set bonuses.
 
 **Validation (Gate 1a)**
 
-- The 30 public tracking matches (Driblab 10, SkillCorner 20) are split by date: the earliest 20 for calibration, the latest 10 held out.
-- All constants are fitted on the 20 calibration matches only.
-- On every pass in the 10 held-out matches, the engine's `P` must beat a logistic `xPass` (distance, angle, nearest-defender distance; fitted on the same 20 matches) on AUC and Brier.
+- Calibration matches (21): the 7 IDSSE matches plus the 14 earliest SkillCorner matches by date. Held-out matches (6): the 6 latest SkillCorner matches.
+- All constants are fitted on the calibration matches only.
+- On every pass in the 6 held-out matches (pass and outcome from SkillCorner's event file), the engine's `P` must beat a logistic `xPass` (distance, angle, nearest-defender distance; fitted on the calibration matches) on AUC and Brier.
 
 **Tests (`tests/cpu/test_kscev.py`)**
 
@@ -251,8 +251,15 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 **Sources**
 
-- Driblab Open Data (10 matches) and SkillCorner Open Data (20 matches), at 10 fps with speeds. Only the 20 calibration matches feed training.
-- Synthetic states sampled from the spacing and speed distributions of the 20 calibration matches.
+| Source | Matches | Tracking | Events | License | Use |
+| --- | --- | --- | --- | --- | --- |
+| IDSSE (DFL Bundesliga 2022/23, Bassek et al. 2025, `pysport/idsse-data`) | 7 | Optical (TRACAB), every player and the ball, 25 fps, positions only | Passes with receiver and outcome | CC BY 4.0 | Player kinematics, ball-flight check, calibration, training states |
+| SkillCorner Open Data (A-League 2024/25, `SkillCorner/opendata`) | 20 | Broadcast video, 10 fps, positions only; off-camera players are extrapolated (`is_detected = false`) | Passes with target, reception, and outcome; passing options with SkillCorner xPass, xThreat, and EPV | MIT | Calibration and training states (14 earliest), held-out evaluation (6 latest) |
+
+- Speeds and accelerations are derived from positions with a Savitzky–Golay filter (window 0.5 s, DEFAULT).
+- A SkillCorner frame is used as a decision moment only if the passer and every player within 20 m of the ball are detected (DEFAULT). The share of extrapolated players in the prompt is logged per row.
+- Synthetic states sampled from the spacing and speed distributions of the 21 calibration matches.
+- The dataset card credits DFL (IDSSE) and SkillCorner, as both sources ask.
 - No StatsBomb, World Cup, SportD, or eval-gamble data.
 
 **Decision moments**
@@ -310,11 +317,12 @@ OPTIONS   aim_x  aim_y  type          dist_m
 
 - `halo_sport/check_leakage.py`: no exact or near duplicate (< 1.5 m) of any SportD state.
 - Manual review of 50 random rows; a simple probe model flags the 50 highest-loss rows for review (flipped axes, wrong team labels, speed spikes, degenerate options).
+- External engine check: on SkillCorner passing options in the calibration matches, the engine's `P` and `V` are compared with SkillCorner's xPass and xThreat. The 50 options with the largest disagreement go to manual review. SkillCorner values never become labels.
 - Unit test `test_no_hidden_fact_leakage`: no prompt field depends on information outside the decision-maker's perception.
 
 **Publication**
 
-- Public Apache-2.0 dataset `mrsladoje/halo-kscev-conflation-traps`, with a card that names the White Circle Halo Competition. Datasets are never committed to git.
+- Public Apache-2.0 dataset `mrsladoje/halo-kscev-conflation-traps`, with a card that names the White Circle Halo Competition and credits DFL and SkillCorner. Datasets are never committed to git.
 
 ### 6.3 Output contract and reward (`halo_sport/reward.py`)
 
@@ -436,7 +444,7 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 
 - **`finetune.eval_command`:** `python halo_sport/evaluate.py --model <base_or_adapter> --seeds 42,43,44 --out_dir /tmp/halo_eval`. Stock image, no tokens, public downloads only, outputs outside the repository.
 - **Engine:** `halo_sport/evaluate.py --engine vllm|hf`. Our own runs (baselines, Gate 2, per-round, and final evals) use the vLLM server for every model it serves. `finetune.eval_command` uses `--engine hf` (`model.generate`), because the verifier runs the stock image with no extra packages. A 100-item check confirms that both engines give the same scores within seed noise.
-- **Own benchmark (M1, M2):** generated at eval time from the 10 held-out matches with a fixed unseen seed, plus the real-pass calibration set from the same matches.
+- **Own benchmark (M1, M2):** generated at eval time from the 6 held-out matches with a fixed unseen seed, plus the real-pass calibration set from the same matches.
 - **SportD (M3, M4):** downloaded at eval time, never stored in the repository. Each decision is converted to the SportD-style text format: positions of visible players from `player_map.csv`, no speeds, options = pass to each visible teammate or SHOOT. Scored with SportD's own options table and skill formula. The standalone belief prompt is run without our system prompt.
 - **Non-football set (M5):** 200 Apache-2.0 decisions with exact analytical `(P, V, C, EV)`, half traps.
 - **MMLU and leakage (M6):** 500 stratified questions, 3 seeds.
@@ -489,8 +497,8 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 
 | Date | Work |
 | --- | --- |
-| **Dec 5** | PRD. `hf jobs hardware`. Ball flight and player kinematics in `kscev.py`, with unit tests. Download the 30 tracking matches and the SportD women's set; measure SportD women's option counts and all simple rules on both sets. |
-| **Dec 6** | Calibrate on 20 matches; Gate 1a on the 10 held-out matches. Perception model and generator; Gate 1b balance check; leakage check; manual review. Model probe and model choice at G = 16 (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and OpenRouter). |
+| **Dec 5** | PRD. `hf jobs hardware`. Ball flight and player kinematics in `kscev.py`, with unit tests. Download the 27 tracking matches (IDSSE 7, SkillCorner 20) and the SportD women's set; measure SportD women's option counts and all simple rules on both sets. |
+| **Dec 6** | Calibrate on the 21 calibration matches; Gate 1a on the 6 held-out matches. Perception model and generator; Gate 1b balance check; leakage check; manual review. Model probe and model choice at G = 16 (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and OpenRouter). |
 | **Dec 7** | SFT warm-start and Gate 2. Phase 1 pre-filter. GRPO Round 1 sampling and update. |
 | **Dec 8** | GRPO Round 1 eval. GRPO Round 2. Tier 2 only with spare budget. |
 | **Dec 9** | Freeze the adapter. Final 3-seed eval. Clean-clone check of `run.command` and `eval_command`. |
@@ -503,7 +511,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Gate | When | Pass criterion | On failure |
 | --- | --- | --- | --- |
 | **Gate 0 — Setup** | Done | Acknowledgment and `track: ft-inkling` pushed (MEASURED). SportD men's option counts and "always shoot" measured (MEASURED). `run.command` rule resolved from the manifest text (§2.3). | — |
-| **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 10 held-out matches. Ball-flight constants reproduce real pass travel times on the calibration matches. | Refit constants on the 20 calibration matches only. Never tune on the held-out 10. |
+| **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 6 held-out matches. Ball-flight constants reproduce real pass travel times on the IDSSE ball tracks. | Refit constants on the calibration matches only. Never tune on the held-out 6. |
 | **Gate 1b — Balance** | Dec 6 | All 5 simple rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set and inside each difficulty band (§6.4). Leakage check finds 0 duplicates. | Re-sample options until the check passes. |
 | **Gate 1d — Model probe** | Dec 6, before Gate 1c | One candidate reaches a useful-group share of ≥ 85% at G = 16, with a valid-format rate ≥ 50% before SFT (DEFAULT). Model and track are set in the manifest and configs. | Tune option count and trap margin, then probe again. If no candidate passes, take the highest useful-group share and rely on SFT to fix the format. |
 | **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; for on-policy models, the topology check (§6.4) passes, a 10-step environmental GRPO run with `kscev_decision` completes, and its episode grades equal `(R + 1) / 2` from `reward.py` on the same completions; the 10-step SFT adapter merges into the base, the merged model loads in vLLM, and on 20 prompts its trainer-vs-vLLM log-prob gap is at most the base model's own gap + 0.05 nats per token (DEFAULT; the base gap alone is 0.31–0.47 nats on Gemma 4 per Halo's docs); §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
@@ -519,7 +527,8 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Train/test format gap on SportD | SportD has one frozen frame, visible players only, no speeds | 40% SportD-style rows; option counts matched to SportD; Gate 2 checks M3 before GRPO |
 | Shortcut learning | The model learns "pick riskiest", "go forward", or "shoot" | Balanced traps; 5-rule check (Gate 1b); `R_vc` supervises `V` and `C` directly |
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; promotion needs all three |
-| Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit and check on the 20 calibration matches (Gate 1a) |
+| Broadcast tracking noise | SkillCorner positions come from video; off-camera players are extrapolated | Kinematics fitted on optical IDSSE only; decision moments need detected players near the ball (§6.2) |
+| Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit on the calibration matches, check on the held-out matches (Gate 1a) |
 | Missing head direction | View direction is inferred from motion | Stated as an assumption; perception radii are DEFAULTS and are tested for effect in Gate 2 |
 | Model outside the learning zone | The base model is too strong or too weak on the decisions, so GRPO groups have no reward spread | Model probe (Gate 1d) on useful-group share; data difficulty as a second control |
 | Pool goes stale during GRPO | The model improves, so groups lose spread and the useful batch shrinks | Difficulty curve (§6.4): banded pools, pre-filter per phase, per-band monitor with logged switches |
@@ -539,7 +548,6 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | ID | Question | Owner | Default |
 | --- | --- | --- | --- |
 | OQ-1 | Live H200 and RTX 6000 PRO prices | Agent, Dec 5 | Recalculate §7.2 |
-| OQ-2 | Do the tracking datasets include pass events and first-touch outcomes? | Agent, Dec 5 | Detect passes from ball possession changes; control function keeps its start values |
 | OQ-3 | Does the White Circle check pass the 100-rollout cost test? | Agent, Dec 6 | Drop `white-circle` |
 | OQ-4 | Are Modal and Baseten credits active? | `@mrsladoje`, Dec 8 | Tier 1 on HF Jobs only |
 | OQ-5 | Approve the DEFAULT constants (speed clamp, perception radii, uncertainty sample count, ball-physics constants, control start values, trap margin, balance band, row-format mix, reward weights) | `@mrsladoje` | Use them; change any that Gate 1 shows to be wrong |

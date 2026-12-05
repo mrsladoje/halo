@@ -247,7 +247,7 @@ const D = {
       cx += ww;
     });
     cx = x; const yy = y + 78;
-    ['Driblab 10', 'SkillCorner 20', 'Synthetic'].forEach((t) => { const c = chip(t, cx, yy, { stroke: L }); s += c.svg; cx += c.w + 6; });
+    ['IDSSE 7', 'SkillCorner 20', 'Synthetic'].forEach((t) => { const c = chip(t, cx, yy, { stroke: L }); s += c.svg; cx += c.w + 6; });
     s += `<text class="lbl" x="${x}" y="${y + h - 4}" style="fill:var(--bad)" font-weight="600">0 World Cup · 0 StatsBomb rows</text>`;
     return s;
   },
@@ -393,7 +393,7 @@ const INFO = {
     ['Text, not pictures', 'Halo\'s offline GRPO accepts text only. Each scene is a compact table under 550 tokens: ball, passer, visible players and the options.'],
     ['Why we hide facts', 'SportD gives no player speeds and shows only players the camera sees. Training must include that view, or the test looks like a new world.'],
     ['The mix', '45% still frame with camera view (the SportD view). 20% still frame, full pitch. 20% with speeds, camera view. 15% with speeds, full pitch.'],
-    ['Data sources', 'Open tracking data from Driblab (10 matches) and SkillCorner (20 matches), plus synthetic scenes. The published dataset is Apache 2.0.'],
+    ['Data sources', 'Open tracking data from IDSSE (7 Bundesliga matches, optical) and SkillCorner (20 A-League matches, broadcast), plus synthetic scenes. The published dataset is Apache 2.0.'],
     ['No leakage', 'Zero World Cup and zero StatsBomb rows. A filter removes any scene within 1.5 m of a SportD frame. The StatsBomb licence forbids sharing its raw data.'] ] },
   output: { sub: 'What the model writes when it acts as the risk analyst.', items: [
     ['One trigger', 'Only one system prompt ("You are a calibrated strategic risk analyst…") turns on the JSON. Normal chat stays normal.'],
@@ -418,7 +418,7 @@ const INFO = {
     ['M1: SportD skill', 'Beat the 3 simple rules, the base model, the risk prompt and two frontier models. Stretch target: 0.42.'],
     ['M2: belief ρ', 'Ask for the model\'s beliefs without our JSON. Move ρ into −0.16 to 0.00, near the true −0.08, without going below −0.25.'],
     ['M3: no reward hacking', 'Gains must also show on an independent xT score and on 500 fresh physics traps. The Brier error must fall by half.'],
-    ['M4: physics check', 'K-SCEV beats xPass on the 10 held-out matches. Cases where K-SCEV and VAEP disagree get their own report.'],
+    ['M4: physics check', 'K-SCEV beats xPass on the 6 held-out matches. Cases where K-SCEV and VAEP disagree get their own report.'],
     ['M5: transfer', '200 non-football gambles with exact EV, framed as budgets, triage and incidents. No such rows in training.'],
     ['M6 and M7: no damage, no overspend', 'MMLU within 1.5 points of the base model. 0% JSON leakage. Total GPU spend of $150 or less.'],
     ['Honest floor', 'If 0.42 is out of reach, publish the scaling curves and an error list. Never round in our favour.'] ] },
