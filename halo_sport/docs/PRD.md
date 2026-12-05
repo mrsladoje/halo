@@ -1,12 +1,12 @@
-# PRD: Separating "Will It Work" From "Is It Worth It" in `Inkling-2-Mini`
+# PRD: Separating "Will It Work" From "Is It Worth It" in a Small Open Model
 
 | Field | Value |
 | --- | --- |
-| **Project** | Post-train `thinkingmachines/Inkling-2-Mini` on physics-exact football decisions so it estimates success probability and value separately and chooses by expected value |
+| **Project** | Post-train one open model, chosen by the model probe (§6.4), on physics-exact football decisions so it estimates success probability and value separately and chooses by expected value |
 | **Competition** | White Circle Halo Post-Training Competition, Dec 1–10, 2026 |
-| **Track** | `ft-inkling` |
+| **Track** | The `ft-*` track of the model the probe chooses (§2.3). DEFAULT: `ft-inkling` |
 | **Partner tracks** | Only platforms with real, load-bearing use: `openrouter` (frontier baselines); `white-circle` only if completions contain written reasoning and pass the cost test (§6.3); `modal` / `baseten` only if activated and used |
-| **Model** | `thinkingmachines/Inkling-2-Mini` (26.4B total / 3.4B active parameters, looped MoE, Apache 2.0) |
+| **Model** | Chosen by the model probe (§6.4, Gate 1d) from the candidates in §2.3. DEFAULT: `thinkingmachines/Inkling-2-Mini` (26.4B total / 3.4B active parameters, looped MoE, Apache 2.0) |
 | **Framework** | `whitehalo==1.3.0`, stock Halo Docker image |
 | **Repositories** | Work: `mrsladoje/halo-private` (branch `work`). Submission: public fork `mrsladoje/halo` |
 | **Base commit** | `2ffbfc15639dc288163214618e17a2e76d63c1fa` |
@@ -21,9 +21,9 @@ Status labels in this document: **MEASURED** = executed, with a log or a reprodu
 
 ### 1.1 The claim
 
-> A model with 3.4B active parameters learns only from physics-generated football decisions. It learns to separate "will this pass work" from "is this pass worth it". It beats frontier models, real professional players, and every simple rule on full-pitch football decisions it never saw, beats frontier models, real players, and "always shoot" on held-out World Cup decisions, and transfers the same skill to non-football expected-value decisions with exact answers. General ability (MMLU) stays the same.
+> A small open model learns only from physics-generated football decisions. It learns to separate "will this pass work" from "is this pass worth it". It beats frontier models, real professional players, and every simple rule on full-pitch football decisions it never saw, beats frontier models, real players, and "always shoot" on held-out World Cup decisions, and transfers the same skill to non-football expected-value decisions with exact answers. General ability (MMLU) stays the same.
 
-Frontier models conflate success probability with value. On SportD (arXiv 2607.14616), their perceived probability and perceived value correlate at ρ = +0.30 to +0.52. In the ground truth, the correlation is −0.08. We cure this with a realistic, physics-exact decision generator and Halo post-training (SFT, then Offline GRPO).
+Frontier models conflate success probability with value. On SportD (arXiv 2607.14616), their perceived probability and perceived value correlate at ρ = +0.30 to +0.52. In the ground truth, the correlation is −0.08. We cure this with a realistic, physics-exact decision generator and Halo post-training (SFT, then GRPO).
 
 ### 1.2 What makes the data realistic
 
@@ -36,7 +36,7 @@ Frontier models conflate success probability with value. On SportD (arXiv 2607.1
 
 | Tier | Scope | Rule |
 | --- | --- | --- |
-| **Tier 1 — Core** | 1. Physics engine `kscev.py` (§6.1).<br>2. Decision generator with perception model and balanced traps (§6.2).<br>3. Own benchmark: fresh held-out decisions plus real-outcome calibration (§6.5).<br>4. SportD outside check in text form (§6.5).<br>5. Baselines: 5 simple rules, base model, risk-steered prompt, factored prompt only, 2 frontier models.<br>6. Halo SFT warm-start, then 2 rounds of Offline GRPO (`dr_grpo`).<br>7. Non-football exact-EV transfer set, MMLU retention, JSON-leakage check.<br>8. Public dataset, adapter, Hugging Face Space writeup, X post, complete manifest. | No GPU hours on Tier 2 until every Tier 1 gate passes. |
+| **Tier 1 — Core** | 1. Physics engine `kscev.py` (§6.1).<br>2. Decision generator with perception model and balanced traps (§6.2).<br>3. Own benchmark: fresh held-out decisions plus real-outcome calibration (§6.5).<br>4. SportD outside check in text form (§6.5).<br>5. Baselines: 5 simple rules, base model, risk-steered prompt, factored prompt only, 2 frontier models.<br>6. Model probe: chooses the model and the GRPO group size (§6.4).<br>7. Halo SFT warm-start, then 2 rounds of GRPO (`dr_grpo`).<br>8. Non-football exact-EV transfer set, MMLU retention, JSON-leakage check.<br>9. Public dataset, adapter, Hugging Face Space writeup, X post, complete manifest. | No GPU hours on Tier 2 until every Tier 1 gate passes. |
 | **Tier 2 — Stretch (in this order)** | 1. Attention-only vs. attention + expert LoRA ablation.<br>2. DPO control on Round 1 pairs.<br>3. Interactive replay widget in the Space.<br>4. GRPO Round 3. | Only with spare budget after Round 2 passes. |
 | **Out of scope** | Image or video inputs, live 11v11 simulation, Online or Environmental GRPO, prediction-market benchmarks, CS2, features made only to enter a partner track. | — |
 
@@ -71,6 +71,19 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 ### 2.3 Halo constraints
 
 - `scripts/training/grpo/offline.py` is text-only. Halo 1.3.0 refuses Online and Environmental GRPO on `Inkling-2-Mini`.
+- Each `ft-*` track names one model family. The model candidates, from the Halo 1.3.0 model docs and GRPO examples:
+
+| Track | Candidate | Offline GRPO | Online GRPO |
+| --- | --- | :-: | :-: |
+| `ft-inkling` | `Inkling-2-Mini` | Yes, 1 GPU | No (refused) |
+| `ft-gpt-oss` | `gpt-oss-20b` | Yes | Yes |
+| `ft-gemma` | `Gemma 4 26B-A4B` | Yes | Yes |
+| `ft-mistral` | `Ministral 3 8B` | Yes | No example |
+| `ft-hf` | `Qwen3.6-35B-A3B`, `Qwen3-8B` | Yes (35B) | Yes |
+
+- Not candidates: `ft-nemotron` (examples need 8 GPUs) and `ft-meta` (not in Halo's compatibility matrix).
+- Offline GRPO samples all answers of a round once, from the start-of-round model. Online GRPO samples new answers at each step from the current model.
+- Halo's online GRPO examples need a vLLM server GPU plus 1–2 training GPUs. So one online hour costs 2–3 GPU-hours.
 - The training dataset must be public on Hugging Face. StatsBomb data, which SportD uses, cannot be redistributed, so it never enters our dataset or repository.
 - The verifier reruns in the stock image with no tokens and no extra packages, checks for train/eval duplicates, tests on fresh items, and checks for general regressions.
 - `run.command` runs on `base_commit` and on the submission, at least twice each, inside 30 minutes apart from retraining and evaluating. `finetune.eval_command` is a separate command that scores the base model and ours over 3 seeds. So `run.command` is a short stock-Halo training run on our public dataset (§6.5), and the full evaluation is `finetune.eval_command`.
@@ -81,7 +94,7 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 
 ### 3.1 Goals
 
-- **G1:** Ship one reproducible `ft-inkling` submission with complete baselines and honest partner disclosure.
+- **G1:** Ship one reproducible submission on the chosen model's track with complete baselines and honest partner disclosure.
 - **G2:** Build a pure-NumPy, physics-exact decision engine with realistic perception, ball flight, and player kinematics, validated against real pass outcomes in held-out matches.
 - **G3:** Teach the model to estimate `P`, `V`, and `C` separately and choose by expected value, with direct supervision of every number.
 - **G4:** Beat every simple rule (including "always shoot"), the base model, the risk-steered prompt, and frontier models on our full-pitch benchmark (M1); beat base, risk-steered, frontier models (both text-format and published), real players, and "always shoot" (0.48) on SportD (M3).
@@ -90,7 +103,7 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 
 ### 3.2 Non-goals
 
-- No image or video inputs. No Online or Environmental GRPO. No StatsBomb or World Cup data in training. No changes to `pyproject.toml` or `uv.lock`. No feature built only to qualify for a partner track. No lowering of targets when a baseline is strong: a strong baseline raises the bar.
+- No image or video inputs. No Environmental GRPO. No Online GRPO on a model where Halo refuses it. No StatsBomb or World Cup data in training. No changes to `pyproject.toml` or `uv.lock`. No feature built only to qualify for a partner track. No lowering of targets when a baseline is strong: a strong baseline raises the bar.
 
 ---
 
@@ -99,7 +112,7 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 | Stakeholder | Need |
 | --- | --- |
 | Halo verifier and judges | A manifest that parses, a `run.command` that runs on both sides, an `eval_command` over 3 seeds, no train/eval overlap, a short writeup with no filler. |
-| Thinking Machines (`ft-inkling`) | Clear evidence that `Inkling-2-Mini` became measurably better at something useful, through Halo. |
+| Partner of the chosen track (DEFAULT: Thinking Machines, `ft-inkling`) | Clear evidence that the chosen model became measurably better at something useful, through Halo. |
 | ML researchers | A reusable Apache-2.0 decision generator and benchmark, and clean ablations. |
 | Project lead `@mrsladoje` | A solo, 5-day plan with kill gates and a fixed budget. |
 
@@ -128,7 +141,7 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
 3. Always most forward.
 4. Always highest xT at the target.
 5. Always shoot (when SHOOT is offered).
-6. Base `Inkling-2-Mini`, neutral prompt.
+6. Base model (the probe's choice), neutral prompt.
 7. Base, risk-steered prompt (SportD wording).
 8. Base, factored `(P, V, C)` prompt only.
 9. Two frontier models through OpenRouter, neutral and risk-steered, evaluated on M1, M2, M3 (same text format), and M5. On SportD, the published image-input frontier results are reported alongside.
@@ -138,7 +151,7 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
 1. **No leakage.** No World Cup, StatsBomb, SportD, or eval-gamble item enters training. The 10 held-out tracking matches never enter training or calibration. An automated exact and near-duplicate check (coordinate distance < 1.5 m) runs before every dataset upload.
 2. **Promotion rule.** A checkpoint is promoted only if it beats every simple rule (including "always shoot"), base, and the risk-steered prompt on M1, beats base on M2, and beats base, risk-steered, and real players on M3, all over 3 seeds at p < 0.05, while keeping M4 ρ ≥ −0.25. On SportD (M3), where near-goal sampling makes shots optimal in 55% of men's decisions, trailing "always shoot" (0.48) does not block promotion when M1 beats "always shoot" decisively; both numbers are reported together.
 3. **No capability loss.** M6 holds at every promoted checkpoint.
-4. **Halo compliance.** All training uses `scripts/training/sft.py` and `scripts/training/grpo/offline.py` (and `dpo.py` in Tier 2). Text-only inputs. No refused flags (`online.py`, `environmental.py`, CP/TP/PP/MTP, `gradient_checkpointing_plan: auto`, `loss_type: bnpo`, `moe_balancing: aux_loss`, `padding_free: true`). On RTX 6000 PRO, check the attention flag in `README.md`. No package changes. No file over 10 MB, total change under 100 MB, no symlinks, submodules, or secrets. `ruff check .` and `pytest -m cpu tests/cpu/conventions` pass.
+4. **Halo compliance.** All training uses `scripts/training/sft.py` and `scripts/training/grpo/offline.py` or `online.py` (online only where Halo supports it for the chosen model), and `dpo.py` in Tier 2. Text-only inputs. No refused flags for the chosen model (on `Inkling-2-Mini`: `online.py`, `environmental.py`, CP/TP/PP/MTP, `gradient_checkpointing_plan: auto`, `loss_type: bnpo`, `moe_balancing: aux_loss`, `padding_free: true`). On RTX 6000 PRO, check the attention flag in `README.md`. No package changes. No file over 10 MB, total change under 100 MB, no symlinks, submodules, or secrets. `ruff check .` and `pytest -m cpu tests/cpu/conventions` pass.
 5. **Honest numbers.** Every number in the manifest and the writeup comes from an archived log listed in `artifacts`. No rounding in our favor, no unmeasured value, no gate marked passed without a log.
 
 ---
@@ -324,25 +337,41 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e�
 
 **Offline GRPO rows**
 
-- `prompt`, `completions`, `rewards` per `agent-docs/training-methods/grpo/offline.md`, 8 completions per prompt, groups with all-equal rewards removed.
+- `prompt`, `completions`, `rewards` per `agent-docs/training-methods/grpo/offline.md`, G completions per prompt (G from the model probe, §6.4), groups with all-equal rewards removed.
 
 **White Circle policy check (optional)**
 
 - Applies only when completions contain written reasoning (GRPO free-text rollouts or when the Gate 2 reasoning fallback is active). If rollouts are decision-only, drop White Circle and omit `white-circle` from `partner_tracks`.
 - Policies: `reasoning_contradicts_choice` and `ignores_downside_risk`. Tested on 100 rollouts for cost and latency. If clean and fast: a −0.05 penalty when flagged, disclosed in section 6 of the manifest. If not: `white-circle` is not listed.
 
-### 6.4 Training (`configs/inkling2_kscev_*.yaml`)
+### 6.4 Training (`configs/<model>_kscev_*.yaml`)
+
+**Stage 0 — Model probe (`halo_sport/probe_models.py`, Gate 1d)**
+
+GRPO learns only from differences between the answers in one group. A model that gets every answer right, or every answer wrong, gives no signal. The probe finds a model in the useful middle zone, and the group size G.
+
+- Order: first engine and generator version, then the probe, then the model choice. Full data, SFT, and GRPO follow.
+- Questions: 150 decisions from the generator (both row formats, balanced traps), with a fixed probe seed. Never SportD or any eval item, so the eval stays held out.
+- Candidates: the models in §2.3, base weights, factored prompt with one format example.
+- Sampling: 16 answers per question, T = 0.8, top-p = 0.95, scored with the full reward (§6.3).
+- Measurements per model: valid-format rate, mean EV regret, mean reward, and the **useful-group share**: the share of questions whose group reward standard deviation is ≥ 0.05 (DEFAULT). The mean alone is not used: a 50% mean can come from half "always right" and half "always wrong" questions.
+- Group size: random subsets of 4 and 8 of the 16 answers give the useful-group share at G = 4, 8, and 16 at no extra cost. G is the smallest size with a useful-group share of 85–90% (DEFAULT). Answer tokens dominate generation cost, so cost grows in proportion to G.
+- Prompt size: the prompt lists only the perceived players (§6.2), about 600–1,000 tokens (ASSUMPTION, measured in the probe). It is not much longer than the answer, so prefix caching does not make extra answers cheap.
+- Choice: the model with the highest useful-group share at the chosen G. Within 5 points, prefer online GRPO support, then the lower GPU cost per round (§2.3).
+- Data difficulty is a second control: option count and trap margin (§6.2) move a near-middle model into the zone. Changes apply to the generator, not to the eval sets.
 
 **Stage 1 — SFT warm-start (`scripts/training/sft.py`)**
 
-- Based on `examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml`: `pad_token: "<|endoftext|>"`, `assistant_message_template: "<|message_model|>"`, `moe_balancing: none`, LoRA `r=16`, `alpha=32`, `dropout=0.0` on the text-tower attention projections.
+- Based on the chosen model's Halo SFT example. For `Inkling-2-Mini`: `examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml`, `pad_token: "<|endoftext|>"`, `assistant_message_template: "<|message_model|>"`, `moe_balancing: none`, LoRA `r=16`, `alpha=32`, `dropout=0.0` on the text-tower attention projections.
 - `packing: true`, `max_length: 4096`, batch 1 × 16 accumulation, `learning_rate: 1.0e-4`, cosine, 2 epochs, `seed: 42`, `report_to: none`.
 - Corpus: 6,000 football rows (balanced, both row formats) with decision-only targets, plus 800 general Apache-2.0 instruction rows (12%) without the analyst system prompt.
 
-**Stage 2 — Offline GRPO, 2 rounds (`scripts/training/grpo/offline.py`)**
+**Stage 2 — GRPO, 2 rounds (`scripts/training/grpo/online.py` where Halo supports it for the chosen model, otherwise `offline.py`; DEFAULT)**
 
-- Rollouts: batched `model.generate`, 8 completions, T = 0.8, top-p = 0.95, cap 320 tokens. Prompts per round (800–1,500) sized from the measured decode speed so sampling takes ≤ 3.0 h per round.
+- Offline rollouts: batched `model.generate`, G completions (from the probe), T = 0.8, top-p = 0.95, cap 320 tokens. Prompts per round (800–1,500) sized from the measured decode speed so sampling takes ≤ 3.0 h per round.
 - Update: `use_peft: true`, `loss_type: dr_grpo`, `advantage_method: minmax`, `use_chunked_grpo_logprobs: true`, `kl_beta: 0.02`, `initial_min_log_prob: -0.5`, `max_prompt_length: 768`, `max_completion_length: 320`, `learning_rate: 5.0e-6`, batch 1 × 16, gradient checkpointing with `use_reentrant: true`, `report_to: none`.
+- Online rollouts: from the vLLM server, G completions per prompt, same sampling and caps.
+- The settings above are the offline values for `Inkling-2-Mini`. Another model takes the same values on its own Halo GRPO example.
 - Round 2 uses fresh balanced decisions from a new seed.
 
 **Tier 2 ablations**
@@ -357,13 +386,13 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e�
 - **SportD (M3, M4):** downloaded at eval time, never stored in the repository. Each decision is converted to the SportD-style text format: positions of visible players from `player_map.csv`, no speeds, options = pass to each visible teammate or SHOOT. Scored with SportD's own options table and skill formula. The standalone belief prompt is run without our system prompt.
 - **Non-football set (M5):** 200 Apache-2.0 decisions with exact analytical `(P, V, C, EV)`, half traps.
 - **MMLU and leakage (M6):** 500 stratified questions, 3 seeds.
-- **`run.command`:** a short stock-Halo run using only scripts and config keys that exist at `base_commit`: `python scripts/training/sft.py examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml --dataset=mrsladoje/halo-kscev-conflation-traps --output_dir=/tmp/halo_run_check --overwrite_output_dir=true --max_steps=2 --report_to=none`. It writes outside the repository tree, supports repeated runs, and is timed from a clean clone on both sides before the final push.
+- **`run.command`:** a short stock-Halo run using only scripts and config keys that exist at `base_commit`: `python scripts/training/sft.py <chosen model's stock SFT example, e.g. examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml> --dataset=mrsladoje/halo-kscev-conflation-traps --output_dir=/tmp/halo_run_check --overwrite_output_dir=true --max_steps=2 --report_to=none`. It writes outside the repository tree, supports repeated runs, and is timed from a clean clone on both sides before the final push.
 
 ### 6.6 Submission
 
 - Manifest `competition/submission.yaml` filled for sections 1, 2, 3, 5, 6 (only partners really used), and 7, with exactly the template's keys and types.
 - `competition/SUBMISSION.md`: one page, the same numbers as the manifest.
-- Public: fork `mrsladoje/halo` with `final_review: true`; adapter `mrsladoje/inkling-2-mini-kscev-lora`; dataset `mrsladoje/halo-kscev-conflation-traps`; Hugging Face Space writeup with 5–10 static pitch plots, paired result tables, `Team lead: @mrsladoje`, and "Platforms used"; X post in `finetune.post`.
+- Public: fork `mrsladoje/halo` with `final_review: true`; adapter `mrsladoje/<model>-kscev-lora`; dataset `mrsladoje/halo-kscev-conflation-traps`; Hugging Face Space writeup with 5–10 static pitch plots, paired result tables, `Team lead: @mrsladoje`, and "Platforms used"; X post in `finetune.post`.
 - Agent trajectories scanned with `trufflehog`, redacted, compressed, and linked from Hugging Face if over 10 MB.
 - Publishing steps run only on the project lead's word.
 
@@ -382,7 +411,7 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e�
 
 ### 7.2 GPU ledger (planning caps)
 
-Prices come from `hf jobs hardware`. Every line is recalculated from two measured values: decode speed `T_gen` (tokens/s) and GRPO step time `t_step` (s/step).
+Prices come from `hf jobs hardware`. Online GRPO needs 2–3 GPUs (§2.3), so its rounds cost 2–3× the GPU-hours below. Every line is recalculated from two measured values: decode speed `T_gen` (tokens/s) and GRPO step time `t_step` (s/step).
 
 - Sampling hours = completions × mean output tokens / (3600 × `T_gen`), capped at 3.0 h per round.
 - GRPO hours = steps × `t_step` / 3600.
@@ -390,13 +419,14 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 
 | Work | Hardware | Cap |
 | --- | --- | --- |
+| Model probe: 4–5 candidates × 150 decisions × 16 answers | 1× H200 | 2.0 h |
 | Speed benchmark + 10-step SFT and GRPO smoke tests on 64 placeholder rows | 1× H200 | 1.0 h |
 | Frozen GPU baselines | 1× H200 | 3.5 h |
 | SFT + Gate 2 | 1× H200 | 2.5 h |
 | GRPO Round 1 + eval | 1× H200 | 5.5 h |
 | GRPO Round 2 + eval | 1× H200 | 5.5 h |
 | Final 3-seed eval + clean-clone checks | 1× H200 | 4.5 h |
-| Buffer (Tier 1 retries first, then Tier 2) | 1× H200 | 7.5 h |
+| Buffer (Tier 1 retries first, then Tier 2) | 1× H200 | 5.5 h |
 | **Total** | | **30.0 h, ≤ `$150`** |
 
 ### 7.3 Schedule
@@ -404,7 +434,7 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 | Date | Work |
 | --- | --- |
 | **Dec 5** | PRD. `hf jobs hardware`. Ball flight and player kinematics in `kscev.py`, with unit tests. Download the 30 tracking matches and the SportD women's set; measure SportD women's option counts and all simple rules on both sets. |
-| **Dec 6** | Calibrate on 20 matches; Gate 1a on the 10 held-out matches. Perception model and generator; Gate 1b balance check; leakage check; manual review. Gate 1c speed and smoke tests on GPU. Frozen baselines (GPU and OpenRouter). |
+| **Dec 6** | Calibrate on 20 matches; Gate 1a on the 10 held-out matches. Perception model and generator; Gate 1b balance check; leakage check; manual review. Model probe and choice of model and G (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and OpenRouter). |
 | **Dec 7** | SFT warm-start and Gate 2. GRPO Round 1 sampling and update. |
 | **Dec 8** | GRPO Round 1 eval. GRPO Round 2. Tier 2 only with spare budget. |
 | **Dec 9** | Freeze the adapter. Final 3-seed eval. Clean-clone check of `run.command` and `eval_command`. |
@@ -419,6 +449,7 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 | **Gate 0 — Setup** | Done | Acknowledgment and `track: ft-inkling` pushed (MEASURED). SportD men's option counts and "always shoot" measured (MEASURED). `run.command` rule resolved from the manifest text (§2.3). | — |
 | **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 10 held-out matches. Ball-flight constants reproduce real pass travel times on the calibration matches. | Refit constants on the 20 calibration matches only. Never tune on the held-out 10. |
 | **Gate 1b — Balance** | Dec 6 | All 5 simple rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set. Leakage check finds 0 duplicates. | Re-sample options until the check passes. |
+| **Gate 1d — Model probe** | Dec 6, before Gate 1c | One candidate reaches a useful-group share of ≥ 85% at G ≤ 16, with a valid-format rate ≥ 50% before SFT (DEFAULT). Model, track, and G are set in the manifest and configs. | Tune option count and trap margin, then probe again. If no candidate passes, take the highest useful-group share and rely on SFT to fix the format. |
 | **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
 | **Gate 2 — SFT** | Dec 7 | > 95% valid JSON under the analyst prompt; `R_arith` ≥ 0.85; 0% leakage and \|ΔMMLU\| ≤ 1.5 without it; M4 ρ lower than base and not below −0.25; M1 and M3 above base. | If `R_arith` < 0.85, enable two-line visible-fact template rationales and rerun SFT before GRPO. For other failures, review the 50 highest-loss items, fix the data mix, and rerun SFT before GRPO. |
 | **Gate 3 — Promotion** | After each GRPO round | Invariant 2 (§5.3). | Keep the previous checkpoint. |
@@ -434,6 +465,7 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; promotion needs all three |
 | Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit and check on the 20 calibration matches (Gate 1a) |
 | Missing head direction | View direction is inferred from motion | Stated as an assumption; perception radii are DEFAULTS and are tested for effect in Gate 2 |
+| Model outside the learning zone | The base model is too strong or too weak on the decisions, so GRPO groups have no reward spread | Model probe (Gate 1d) on useful-group share; data difficulty as a second control |
 | Slow generation | `model.generate` is eager for Mini adapters | Measure in Gate 1c and size from the measurement |
 | JSON leakage | Training on JSON spreads to normal prompts | System-prompt gating, 12% general replay, Gate 2 check |
 | `run.command` timeout | Model download plus 4 runs over 30 minutes | 2-step run writing to `/tmp/halo_run_check`; timed from a clean clone on Dec 9 |
@@ -464,5 +496,9 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 | Decision-only targets by default, with Gate 2 fallback to two-line templates | Every number is checkable by the reward; two-line rationales activate only if `R_arith` < 0.85 |
 | Own benchmark as the main result, SportD as the outside check | Our benchmark is realistic and redistributable; SportD is independent and has published frontier scores |
 | Deterministic labels, not frontier-model rationales | Frontier models carry the bias this project removes |
+| Model chosen by a measured probe, not by default | GRPO needs reward spread inside each group; only a measurement shows which model has it |
+| Useful-group share, not mean reward | A middle mean can hide groups with no spread |
+| G set from the probe, not fixed at 8 | Subsets of 16 answers show the signal and cost of each G at no extra cost |
+| Probe on generator decisions, never SportD | SportD stays a clean held-out test |
 | Spin capped at 50% of the professional maximum | A typical player does not reach the maximum |
 | Measured per-player acceleration, not role guesses | Tracking data gives the real values |
