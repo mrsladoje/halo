@@ -229,6 +229,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 - `V` (value if it works): `100 × xT(arrival point) × PitchControl_att(arrival point)` for a pass; 100 for a goal.
 - `C` (cost if it fails): `100 × Σ_k w_def(k) × xT_opp(interception point k) × (1 + β · DefendersOutOfPosition)`, with β fitted on turnover-to-opponent-shot-within-10 s on the 21 calibration matches (start 0.25). A missed or saved shot uses the opponent's threat at the goal kick or rebound.
+- xT: 12 × 8 grid fitted with socceraction on the Wyscout open events, without World Cup 2018 and Euro 2016. `xT_opp` is the same grid seen from the opponent's side.
 - `EV = P · V − (1 − P) · C`.
 - No hand-set bonuses.
 
