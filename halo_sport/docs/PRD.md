@@ -21,7 +21,7 @@ Status labels in this document: **MEASURED** = executed, with a log or a reprodu
 
 ### 1.1 The claim
 
-> A model with 3.4B active parameters learns only from physics-generated football decisions. It learns to separate "will this pass work" from "is this pass worth it". It beats frontier models, real professional players, and every simple rule on full-pitch football decisions it never saw, beats frontier models and real players on held-out World Cup decisions, and transfers the same skill to non-football expected-value decisions with exact answers. General ability (MMLU) stays the same.
+> A model with 3.4B active parameters learns only from physics-generated football decisions. It learns to separate "will this pass work" from "is this pass worth it". It beats frontier models, real professional players, and every simple rule on full-pitch football decisions it never saw, beats frontier models, real players, and "always shoot" on held-out World Cup decisions, and transfers the same skill to non-football expected-value decisions with exact answers. General ability (MMLU) stays the same.
 
 Frontier models conflate success probability with value. On SportD (arXiv 2607.14616), their perceived probability and perceived value correlate at ρ = +0.30 to +0.52. In the ground truth, the correlation is −0.08. We cure this with a realistic, physics-exact decision generator and Halo post-training (SFT, then Offline GRPO).
 
@@ -84,13 +84,13 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 - **G1:** Ship one reproducible `ft-inkling` submission with complete baselines and honest partner disclosure.
 - **G2:** Build a pure-NumPy, physics-exact decision engine with realistic perception, ball flight, and player kinematics, validated against real pass outcomes in held-out matches.
 - **G3:** Teach the model to estimate `P`, `V`, and `C` separately and choose by expected value, with direct supervision of every number.
-- **G4:** Beat every simple rule (including "always shoot"), the base model, the risk-steered prompt, and frontier models on our full-pitch benchmark (M1); beat base, risk-steered, frontier models (both text-format and published), and real players on SportD (M3), with "always shoot" (0.48) as the stretch ceiling.
+- **G4:** Beat every simple rule (including "always shoot"), the base model, the risk-steered prompt, and frontier models on our full-pitch benchmark (M1); beat base, risk-steered, frontier models (both text-format and published), real players, and "always shoot" (0.48) on SportD (M3).
 - **G5:** Show zero-shot transfer to non-football exact-EV decisions, with MMLU within 1.5 points and 0% JSON leakage.
 - **G6:** Fit Tier 1 inside `$150` of HF Jobs.
 
 ### 3.2 Non-goals
 
-- No image or video inputs. No Online or Environmental GRPO. No StatsBomb or World Cup data in training. No changes to `pyproject.toml` or `uv.lock`. No feature built only to qualify for a partner track.
+- No image or video inputs. No Online or Environmental GRPO. No StatsBomb or World Cup data in training. No changes to `pyproject.toml` or `uv.lock`. No feature built only to qualify for a partner track. No lowering of targets when a baseline is strong: a strong baseline raises the bar.
 
 ---
 
@@ -115,7 +115,7 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
 | --- | --- | --- | --- |
 | **M1** | **Own benchmark skill:** 1,000 fresh decisions generated from the 10 held-out tracking matches, with an unseen generator seed. Skill, top-1 accuracy, Brier of `P`, MAE of `V` and `C`. | 5 simple rules, base, risk-steered, factored prompt only, 2 frontier models | Beat all of them, p < 0.05 |
 | **M2** | **Real-outcome calibration:** on every real pass in the 10 held-out matches, the model's `P` for the pass that was played vs. real completion (Brier and AUC), and its `V` (goals per 100 possessions) vs. a real shot within 10 seconds (AUC only). | Base, logistic `xPass` (for `P`), frontier models | Beat base and `xPass` on `P` (Brier and AUC); beat base on `V` (AUC) |
-| **M3** | **SportD skill (outside check):** 1,421 decisions converted to text (§6.5). | "Always shoot" 0.48 (MEASURED, men's), players 0.335, GPT 5.6 Sol risk-steered 0.37, text-format OpenRouter frontier baselines, other simple rules, base, risk-steered | Beat base, risk-steered, text-format and published frontier models, and real players (p < 0.05); report "always shoot" alongside (stretch target: beat 0.48). Report men's and women's separately. |
+| **M3** | **SportD skill (outside check):** 1,421 decisions converted to text (§6.5). | "Always shoot" 0.48 (MEASURED, men's), players 0.335, GPT 5.6 Sol risk-steered 0.37, text-format OpenRouter frontier baselines, other simple rules, base, risk-steered | Beat base, risk-steered, text-format and published frontier models, real players, and "always shoot" (0.48), p < 0.05. Report men's and women's separately. |
 | **M4** | **Belief repair:** SportD standalone belief prompt, Spearman ρ between perceived `P` and perceived EV. | Frontier +0.30 to +0.52, ground truth −0.08, base | ρ in [−0.16, 0.00] (DEFAULT band) |
 | **M5** | **Non-football transfer:** 200 exact-EV decisions (capital allocation, clinical triage, incident response), half traps. Zero non-football training rows. | Base, risk-steered, factored prompt only, 2 frontier models | Beat all of them, p < 0.05 |
 | **M6** | **General ability:** 500-question stratified MMLU; `<decision>` leakage on prompts without the analyst system prompt. | Base | \|ΔMMLU\| ≤ 1.5 points, 0% leakage |
