@@ -36,7 +36,7 @@ Frontier models conflate success probability with value. On SportD (arXiv 2607.1
 
 | Tier | Scope | Rule |
 | --- | --- | --- |
-| **Tier 1 — Core** | 1. Physics engine `kscev.py` (§6.1).<br>2. Decision generator with perception model and balanced traps (§6.2).<br>3. Own benchmark: fresh held-out decisions plus real-outcome calibration (§6.5).<br>4. SportD outside check in text form (§6.5).<br>5. Baselines: 5 simple rules, base model, risk-steered prompt, factored prompt only, 2 frontier models.<br>6. Model probe: chooses the model and the GRPO group size (§6.4).<br>7. Halo SFT warm-start, then 2 rounds of GRPO (`dr_grpo`).<br>8. Non-football exact-EV transfer set, MMLU retention, JSON-leakage check.<br>9. Public dataset, adapter, Hugging Face Space writeup, X post, complete manifest. | No GPU hours on Tier 2 until every Tier 1 gate passes. |
+| **Tier 1 — Core** | 1. Physics engine `kscev.py` (§6.1).<br>2. Decision generator with perception model and balanced traps (§6.2).<br>3. Own benchmark: fresh held-out decisions plus real-outcome calibration (§6.5).<br>4. SportD outside check in text form (§6.5).<br>5. Baselines: 5 simple rules, base model, risk-steered prompt, factored prompt only, 2 frontier models.<br>6. Model probe: chooses the model (§6.4).<br>7. Halo SFT warm-start, then 2 rounds of GRPO (`dr_grpo`).<br>8. Non-football exact-EV transfer set, MMLU retention, JSON-leakage check.<br>9. Public dataset, adapter, Hugging Face Space writeup, X post, complete manifest. | No GPU hours on Tier 2 until every Tier 1 gate passes. |
 | **Tier 2 — Stretch (in this order)** | 1. Attention-only vs. attention + expert LoRA ablation.<br>2. DPO control on Round 1 pairs.<br>3. Interactive replay widget in the Space.<br>4. GRPO Round 3. | Only with spare budget after Round 2 passes. |
 | **Out of scope** | Image or video inputs, live 11v11 simulation, Online or Environmental GRPO, prediction-market benchmarks, CS2, features made only to enter a partner track. | — |
 
@@ -337,7 +337,7 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e�
 
 **Offline GRPO rows**
 
-- `prompt`, `completions`, `rewards` per `agent-docs/training-methods/grpo/offline.md`, G completions per prompt (G from the model probe, §6.4), groups with all-equal rewards removed.
+- `prompt`, `completions`, `rewards` per `agent-docs/training-methods/grpo/offline.md`, 16 completions per prompt (G = 16, §6.4), groups with all-equal rewards removed.
 
 **White Circle policy check (optional)**
 
@@ -348,16 +348,16 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e�
 
 **Stage 0 — Model probe (`halo_sport/probe_models.py`, Gate 1d)**
 
-GRPO learns only from differences between the answers in one group. A model that gets every answer right, or every answer wrong, gives no signal. The probe finds a model in the useful middle zone, and the group size G.
+GRPO learns only from differences between the answers in one group. A model that gets every answer right, or every answer wrong, gives no signal. The probe finds a model in the useful middle zone. The group size is G = 16.
 
 - Order: first engine and generator version, then the probe, then the model choice. Full data, SFT, and GRPO follow.
 - Questions: 150 decisions from the generator (both row formats, balanced traps), with a fixed probe seed. Never SportD or any eval item, so the eval stays held out.
 - Candidates: the models in §2.3, base weights, factored prompt with one format example.
 - Sampling: 16 answers per question, T = 0.8, top-p = 0.95, scored with the full reward (§6.3).
 - Measurements per model: valid-format rate, mean EV regret, mean reward, and the **useful-group share**: the share of questions whose group reward standard deviation is ≥ 0.05 (DEFAULT). The mean alone is not used: a 50% mean can come from half "always right" and half "always wrong" questions.
-- Group size: random subsets of 4 and 8 of the 16 answers give the useful-group share at G = 4, 8, and 16 at no extra cost. G is the smallest size with a useful-group share of 85–90% (DEFAULT). Answer tokens dominate generation cost, so cost grows in proportion to G.
+- Group size: G = 16. The prompt and the answer are short, so 16 answers stay affordable, and a larger group gives more useful groups and a more precise group mean. Cost grows in proportion to G.
 - Prompt size: the prompt lists only the perceived players (§6.2), about 600–1,000 tokens (ASSUMPTION, measured in the probe). It is not much longer than the answer, so prefix caching does not make extra answers cheap.
-- Choice: the model with the highest useful-group share at the chosen G. Within 5 points, prefer online GRPO support, then the lower GPU cost per round (§2.3).
+- Choice: the model with the highest useful-group share at G = 16. Within 5 points, prefer online GRPO support, then the lower GPU cost per round (§2.3).
 - Data difficulty is a second control: option count and trap margin (§6.2) move a near-middle model into the zone. Changes apply to the generator, not to the eval sets.
 
 **Stage 1 — SFT warm-start (`scripts/training/sft.py`)**
@@ -368,9 +368,9 @@ GRPO learns only from differences between the answers in one group. A model that
 
 **Stage 2 — GRPO, 2 rounds (`scripts/training/grpo/online.py` where Halo supports it for the chosen model, otherwise `offline.py`; DEFAULT)**
 
-- Offline rollouts: batched `model.generate`, G completions (from the probe), T = 0.8, top-p = 0.95, cap 320 tokens. Prompts per round (800–1,500) sized from the measured decode speed so sampling takes ≤ 3.0 h per round.
+- Offline rollouts: batched `model.generate`, 16 completions, T = 0.8, top-p = 0.95, cap 320 tokens. Prompts per round (800–1,500) sized from the measured decode speed so sampling takes ≤ 3.0 h per round.
 - Update: `use_peft: true`, `loss_type: dr_grpo`, `advantage_method: minmax`, `use_chunked_grpo_logprobs: true`, `kl_beta: 0.02`, `initial_min_log_prob: -0.5`, `max_prompt_length: 768`, `max_completion_length: 320`, `learning_rate: 5.0e-6`, batch 1 × 16, gradient checkpointing with `use_reentrant: true`, `report_to: none`.
-- Online rollouts: from the vLLM server, G completions per prompt, same sampling and caps.
+- Online rollouts: from the vLLM server, 16 completions per prompt, same sampling and caps.
 - The settings above are the offline values for `Inkling-2-Mini`. Another model takes the same values on its own Halo GRPO example.
 - Round 2 uses fresh balanced decisions from a new seed.
 
@@ -449,7 +449,7 @@ Prices come from `hf jobs hardware`. Online GRPO needs 2–3 GPUs (§2.3), so it
 | **Gate 0 — Setup** | Done | Acknowledgment and `track: ft-inkling` pushed (MEASURED). SportD men's option counts and "always shoot" measured (MEASURED). `run.command` rule resolved from the manifest text (§2.3). | — |
 | **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 10 held-out matches. Ball-flight constants reproduce real pass travel times on the calibration matches. | Refit constants on the 20 calibration matches only. Never tune on the held-out 10. |
 | **Gate 1b — Balance** | Dec 6 | All 5 simple rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set. Leakage check finds 0 duplicates. | Re-sample options until the check passes. |
-| **Gate 1d — Model probe** | Dec 6, before Gate 1c | One candidate reaches a useful-group share of ≥ 85% at G ≤ 16, with a valid-format rate ≥ 50% before SFT (DEFAULT). Model, track, and G are set in the manifest and configs. | Tune option count and trap margin, then probe again. If no candidate passes, take the highest useful-group share and rely on SFT to fix the format. |
+| **Gate 1d — Model probe** | Dec 6, before Gate 1c | One candidate reaches a useful-group share of ≥ 85% at G = 16, with a valid-format rate ≥ 50% before SFT (DEFAULT). Model and track are set in the manifest and configs. | Tune option count and trap margin, then probe again. If no candidate passes, take the highest useful-group share and rely on SFT to fix the format. |
 | **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
 | **Gate 2 — SFT** | Dec 7 | > 95% valid JSON under the analyst prompt; `R_arith` ≥ 0.85; 0% leakage and \|ΔMMLU\| ≤ 1.5 without it; M4 ρ lower than base and not below −0.25; M1 and M3 above base. | If `R_arith` < 0.85, enable two-line visible-fact template rationales and rerun SFT before GRPO. For other failures, review the 50 highest-loss items, fix the data mix, and rerun SFT before GRPO. |
 | **Gate 3 — Promotion** | After each GRPO round | Invariant 2 (§5.3). | Keep the previous checkpoint. |
@@ -498,7 +498,7 @@ Prices come from `hf jobs hardware`. Online GRPO needs 2–3 GPUs (§2.3), so it
 | Deterministic labels, not frontier-model rationales | Frontier models carry the bias this project removes |
 | Model chosen by a measured probe, not by default | GRPO needs reward spread inside each group; only a measurement shows which model has it |
 | Useful-group share, not mean reward | A middle mean can hide groups with no spread |
-| G set from the probe, not fixed at 8 | Subsets of 16 answers show the signal and cost of each G at no extra cost |
+| G = 16, not 8 | Short prompts and answers keep 16 affordable; more groups have reward spread, and the group mean is more precise |
 | Probe on generator decisions, never SportD | SportD stays a clean held-out test |
 | Spin capped at 50% of the professional maximum | A typical player does not reach the maximum |
 | Measured per-player acceleration, not role guesses | Tracking data gives the real values |
