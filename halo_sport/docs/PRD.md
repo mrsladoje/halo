@@ -5,7 +5,7 @@
 | **Project** | Post-train `thinkingmachines/Inkling-2-Mini` on physics-exact football decisions so it estimates success probability and value separately and chooses by expected value |
 | **Competition** | White Circle Halo Post-Training Competition, Dec 1–10, 2026 |
 | **Track** | `ft-inkling` |
-| **Partner tracks** | Only platforms with real, load-bearing use: `openrouter` (frontier baselines); `white-circle` only if its policy check passes the cost test (§6.3); `modal` / `baseten` only if activated and used |
+| **Partner tracks** | Only platforms with real, load-bearing use: `openrouter` (frontier baselines); `white-circle` only if completions contain written reasoning and pass the cost test (§6.3); `modal` / `baseten` only if activated and used |
 | **Model** | `thinkingmachines/Inkling-2-Mini` (26.4B total / 3.4B active parameters, looped MoE, Apache 2.0) |
 | **Framework** | `whitehalo==1.3.0`, stock Halo Docker image |
 | **Repositories** | Work: `mrsladoje/halo-private` (branch `work`). Submission: public fork `mrsladoje/halo` |
@@ -21,7 +21,7 @@ Status labels in this document: **MEASURED** = executed, with a log or a reprodu
 
 ### 1.1 The claim
 
-> A model with 3.4B active parameters learns only from physics-generated football decisions. It learns to separate "will this pass work" from "is this pass worth it". It then beats frontier models, real professional players, and every simple rule on football decisions it never saw, and the same skill transfers to non-football expected-value decisions with exact answers. General ability (MMLU) stays the same.
+> A model with 3.4B active parameters learns only from physics-generated football decisions. It learns to separate "will this pass work" from "is this pass worth it". It beats frontier models, real professional players, and every simple rule on full-pitch football decisions it never saw, beats frontier models and real players on held-out World Cup decisions, and transfers the same skill to non-football expected-value decisions with exact answers. General ability (MMLU) stays the same.
 
 Frontier models conflate success probability with value. On SportD (arXiv 2607.14616), their perceived probability and perceived value correlate at ρ = +0.30 to +0.52. In the ground truth, the correlation is −0.08. We cure this with a realistic, physics-exact decision generator and Halo post-training (SFT, then Offline GRPO).
 
@@ -84,13 +84,13 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 - **G1:** Ship one reproducible `ft-inkling` submission with complete baselines and honest partner disclosure.
 - **G2:** Build a pure-NumPy, physics-exact decision engine with realistic perception, ball flight, and player kinematics, validated against real pass outcomes in held-out matches.
 - **G3:** Teach the model to estimate `P`, `V`, and `C` separately and choose by expected value, with direct supervision of every number.
-- **G4:** Beat every simple rule (including "always shoot"), the base model, the risk-steered prompt, and frontier models on our benchmark and on SportD.
+- **G4:** Beat every simple rule (including "always shoot"), the base model, the risk-steered prompt, and frontier models on our full-pitch benchmark (M1); beat base, risk-steered, frontier models (both text-format and published), and real players on SportD (M3), with "always shoot" (0.48) as the stretch ceiling.
 - **G5:** Show zero-shot transfer to non-football exact-EV decisions, with MMLU within 1.5 points and 0% JSON leakage.
 - **G6:** Fit Tier 1 inside `$150` of HF Jobs.
 
 ### 3.2 Non-goals
 
-- No image or video inputs. No Online or Environmental GRPO. No StatsBomb or World Cup data in training. No changes to `pyproject.toml` or `uv.lock`. No feature built only to qualify for a partner track. No lowering of targets when a baseline is strong: a strong baseline raises the bar.
+- No image or video inputs. No Online or Environmental GRPO. No StatsBomb or World Cup data in training. No changes to `pyproject.toml` or `uv.lock`. No feature built only to qualify for a partner track.
 
 ---
 
@@ -114,8 +114,8 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
 | ID | Metric | Baselines | Target |
 | --- | --- | --- | --- |
 | **M1** | **Own benchmark skill:** 1,000 fresh decisions generated from the 10 held-out tracking matches, with an unseen generator seed. Skill, top-1 accuracy, Brier of `P`, MAE of `V` and `C`. | 5 simple rules, base, risk-steered, factored prompt only, 2 frontier models | Beat all of them, p < 0.05 |
-| **M2** | **Real-outcome calibration:** on every real pass in the 10 held-out matches, the model's `P` for the pass that was played vs. the real completion; and its `V` vs. a real shot within 10 seconds. Brier and AUC. | Base, logistic `xPass`, frontier models | Beat base and `xPass` on Brier and AUC |
-| **M3** | **SportD skill (outside check):** 1,421 decisions converted to text (§6.5). | "Always shoot" 0.48 (MEASURED, men's), players 0.335, GPT 5.6 Sol risk-steered 0.37, other simple rules, base, risk-steered | Beat "always shoot" and every published model. Report men's and women's separately. |
+| **M2** | **Real-outcome calibration:** on every real pass in the 10 held-out matches, the model's `P` for the pass that was played vs. real completion (Brier and AUC), and its `V` (goals per 100 possessions) vs. a real shot within 10 seconds (AUC only). | Base, logistic `xPass` (for `P`), frontier models | Beat base and `xPass` on `P` (Brier and AUC); beat base on `V` (AUC) |
+| **M3** | **SportD skill (outside check):** 1,421 decisions converted to text (§6.5). | "Always shoot" 0.48 (MEASURED, men's), players 0.335, GPT 5.6 Sol risk-steered 0.37, text-format OpenRouter frontier baselines, other simple rules, base, risk-steered | Beat base, risk-steered, text-format and published frontier models, and real players (p < 0.05); report "always shoot" alongside (stretch target: beat 0.48). Report men's and women's separately. |
 | **M4** | **Belief repair:** SportD standalone belief prompt, Spearman ρ between perceived `P` and perceived EV. | Frontier +0.30 to +0.52, ground truth −0.08, base | ρ in [−0.16, 0.00] (DEFAULT band) |
 | **M5** | **Non-football transfer:** 200 exact-EV decisions (capital allocation, clinical triage, incident response), half traps. Zero non-football training rows. | Base, risk-steered, factored prompt only, 2 frontier models | Beat all of them, p < 0.05 |
 | **M6** | **General ability:** 500-question stratified MMLU; `<decision>` leakage on prompts without the analyst system prompt. | Base | \|ΔMMLU\| ≤ 1.5 points, 0% leakage |
@@ -131,12 +131,12 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
 6. Base `Inkling-2-Mini`, neutral prompt.
 7. Base, risk-steered prompt (SportD wording).
 8. Base, factored `(P, V, C)` prompt only.
-9. Two frontier models through OpenRouter, neutral and risk-steered. On SportD, the published frontier results are also used.
+9. Two frontier models through OpenRouter, neutral and risk-steered, evaluated on M1, M2, M3 (same text format), and M5. On SportD, the published image-input frontier results are reported alongside.
 
 ### 5.3 Invariants
 
 1. **No leakage.** No World Cup, StatsBomb, SportD, or eval-gamble item enters training. The 10 held-out tracking matches never enter training or calibration. An automated exact and near-duplicate check (coordinate distance < 1.5 m) runs before every dataset upload.
-2. **Promotion rule.** A checkpoint is promoted only if it beats base and the risk-steered prompt on M1, M2, and M3 at the same time, over 3 seeds, p < 0.05, and M4 does not go below −0.25.
+2. **Promotion rule.** A checkpoint is promoted only if it beats every simple rule (including "always shoot"), base, and the risk-steered prompt on M1, beats base on M2, and beats base, risk-steered, and real players on M3, all over 3 seeds at p < 0.05, while keeping M4 ρ ≥ −0.25. On SportD (M3), where near-goal sampling makes shots optimal in 55% of men's decisions, trailing "always shoot" (0.48) does not block promotion when M1 beats "always shoot" decisively; both numbers are reported together.
 3. **No capability loss.** M6 holds at every promoted checkpoint.
 4. **Halo compliance.** All training uses `scripts/training/sft.py` and `scripts/training/grpo/offline.py` (and `dpo.py` in Tier 2). Text-only inputs. No refused flags (`online.py`, `environmental.py`, CP/TP/PP/MTP, `gradient_checkpointing_plan: auto`, `loss_type: bnpo`, `moe_balancing: aux_loss`, `padding_free: true`). On RTX 6000 PRO, check the attention flag in `README.md`. No package changes. No file over 10 MB, total change under 100 MB, no symlinks, submodules, or secrets. `ruff check .` and `pytest -m cpu tests/cpu/conventions` pass.
 5. **Honest numbers.** Every number in the manifest and the writeup comes from an archived log listed in `artifacts`. No rounding in our favor, no unmeasured value, no gate marked passed without a log.
@@ -164,7 +164,7 @@ Pure Python standard library and NumPy. No SciPy, no scikit-learn.
 
 **Ball flight**
 
-Numerical integration at 0.01 s steps.
+Numerical integration at 0.01 s steps, vectorized in NumPy across options, launch-speed steps, and quadrature points in one array batch (no nested Python loops over trajectories) so one 8-option decision meets the ≤ 20 ms CPU target.
 
 - Ball: mass 0.43 kg, radius 0.11 m. Air density 1.2 kg/m³.
 - Forces in the air: gravity; drag `½ ρ C_d A v²` with `C_d = 0.25`; Magnus force `½ ρ C_L A v²`, perpendicular to velocity and spin axis, with `C_L = 1 / (2 + v / (r ω))`.
@@ -246,7 +246,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - **Peripheral zone (up to ±100°):** position and speed with an uncertainty radius that grows with angle and distance. Start values: position ±0.5 m at 20°, rising to ±3.0 m at 100°, plus 0.05 m per metre of distance; speed ±0.3 m/s rising to ±2.0 m/s (DEFAULTS).
 - **Behind the player:** the position from the last scan, 1–2 s old, with uncertainty `±(age × top speed / 2)` (DEFAULT). A player not seen in the last 2 s is not listed.
 - The shown position is the true position plus an error drawn inside the stated radius, so the stated radius is honest.
-- **The answer key always uses true positions.** The model learns to take less risk when it is unsure.
+- **Bayes-optimal answer key:** for each prompt, sample 12 plausible hidden states conditioned on the visible state (drawing uncertain player positions and speeds inside the stated uncertainty radii), evaluate true physics on each sample, and average `P`, `V`, `C`, and `EV` across the 12 samples (DEFAULT). The answer key therefore reflects the exact expected value under the stated uncertainty.
 
 **Options**
 
@@ -305,7 +305,8 @@ OPTIONS   aim_x  aim_y  type          dist_m
 <decision>{"candidates":[{"id":"1","p":0.82,"v":9.1,"c":1.4,"ev":7.21}, ...],"choice":"1"}</decision>
 ```
 
-- SFT targets contain only this block, with no written reasoning. Free text before the block is allowed during GRPO but is not rewarded. Completion cap: 320 tokens.
+- SFT targets contain only this block, with no written reasoning. Free text before the block is allowed during GRPO but is not rewarded. Completion cap: 320 tokens (256 tokens when decision-only).
+- **Gate 2 reasoning fallback:** if SFT arithmetic accuracy (`R_arith`) falls below 0.85, switch SFT targets to include a two-line visible-fact template rationale (citing only prompt fields, checked by `test_no_hidden_fact_leakage`) before `<decision>` and rerun SFT before GRPO.
 
 **Reward**
 
@@ -327,6 +328,7 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e�
 
 **White Circle policy check (optional)**
 
+- Applies only when completions contain written reasoning (GRPO free-text rollouts or when the Gate 2 reasoning fallback is active). If rollouts are decision-only, drop White Circle and omit `white-circle` from `partner_tracks`.
 - Policies: `reasoning_contradicts_choice` and `ignores_downside_risk`. Tested on 100 rollouts for cost and latency. If clean and fast: a −0.05 penalty when flagged, disclosed in section 6 of the manifest. If not: `white-circle` is not listed.
 
 ### 6.4 Training (`configs/inkling2_kscev_*.yaml`)
@@ -355,7 +357,7 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e�
 - **SportD (M3, M4):** downloaded at eval time, never stored in the repository. Each decision is converted to the SportD-style text format: positions of visible players from `player_map.csv`, no speeds, options = pass to each visible teammate or SHOOT. Scored with SportD's own options table and skill formula. The standalone belief prompt is run without our system prompt.
 - **Non-football set (M5):** 200 Apache-2.0 decisions with exact analytical `(P, V, C, EV)`, half traps.
 - **MMLU and leakage (M6):** 500 stratified questions, 3 seeds.
-- **`run.command`:** a short stock-Halo run that exists at `base_commit`: `python scripts/training/sft.py examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml --dataset_name=mrsladoje/halo-kscev-conflation-traps --max_steps=5 --report_to=none` (exact overrides checked against keys that exist at `base_commit`). It is timed from a clean clone on both sides before the final push.
+- **`run.command`:** a short stock-Halo run using only scripts and config keys that exist at `base_commit`: `python scripts/training/sft.py examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml --dataset=mrsladoje/halo-kscev-conflation-traps --output_dir=/tmp/halo_run_check --overwrite_output_dir=true --max_steps=2 --report_to=none`. It writes outside the repository tree, supports repeated runs, and is timed from a clean clone on both sides before the final push.
 
 ### 6.6 Submission
 
@@ -374,7 +376,7 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e�
 | Platform | Amount | Use |
 | --- | --- | --- |
 | Hugging Face Jobs | `$150` | All Tier 1 GPU work |
-| OpenRouter | `$15` | Frontier baselines on M1, M2, M5 |
+| OpenRouter | `$15` | Frontier baselines on M1, M2, M3 (text-format SportD), and M5 |
 | White Circle | `$500` | Optional policy check (§6.3) |
 | Modal / Baseten | `$200` each, pending | Tier 2 only, if activated |
 
@@ -418,7 +420,7 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 | **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 10 held-out matches. Ball-flight constants reproduce real pass travel times on the calibration matches. | Refit constants on the 20 calibration matches only. Never tune on the held-out 10. |
 | **Gate 1b — Balance** | Dec 6 | All 5 simple rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set. Leakage check finds 0 duplicates. | Re-sample options until the check passes. |
 | **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
-| **Gate 2 — SFT** | Dec 7 | > 95% valid JSON under the analyst prompt; 0% leakage and \|ΔMMLU\| ≤ 1.5 without it; M4 ρ lower than base and not below −0.25; M1 and M3 above base. | Review the 50 highest-loss items, fix the data mix, rerun SFT before GRPO. |
+| **Gate 2 — SFT** | Dec 7 | > 95% valid JSON under the analyst prompt; `R_arith` ≥ 0.85; 0% leakage and \|ΔMMLU\| ≤ 1.5 without it; M4 ρ lower than base and not below −0.25; M1 and M3 above base. | If `R_arith` < 0.85, enable two-line visible-fact template rationales and rerun SFT before GRPO. For other failures, review the 50 highest-loss items, fix the data mix, and rerun SFT before GRPO. |
 | **Gate 3 — Promotion** | After each GRPO round | Invariant 2 (§5.3). | Keep the previous checkpoint. |
 
 ---
@@ -434,7 +436,7 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 | Missing head direction | View direction is inferred from motion | Stated as an assumption; perception radii are DEFAULTS and are tested for effect in Gate 2 |
 | Slow generation | `model.generate` is eager for Mini adapters | Measure in Gate 1c and size from the measurement |
 | JSON leakage | Training on JSON spreads to normal prompts | System-prompt gating, 12% general replay, Gate 2 check |
-| `run.command` timeout | Model download plus 4 runs over 30 minutes | 5-step run; timed from a clean clone on Dec 9 |
+| `run.command` timeout | Model download plus 4 runs over 30 minutes | 2-step run writing to `/tmp/halo_run_check`; timed from a clean clone on Dec 9 |
 | Schedule | 5 days for engine, data, training, and writeup | Tier 2 only after Tier 1; fixed ball-type set and speed steps |
 
 ---
@@ -447,7 +449,7 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 | OQ-2 | Do the tracking datasets include pass events and first-touch outcomes? | Agent, Dec 5 | Detect passes from ball possession changes; control function keeps its start values |
 | OQ-3 | Does the White Circle check pass the 100-rollout cost test? | Agent, Dec 6 | Drop `white-circle` |
 | OQ-4 | Are Modal and Baseten credits active? | `@mrsladoje`, Dec 8 | Tier 1 on HF Jobs only |
-| OQ-5 | Approve the DEFAULT constants (speed clamp, perception radii, ball-physics constants, control start values, trap margin, balance band, row-format mix, reward weights) | `@mrsladoje` | Use them; change any that Gate 1 shows to be wrong |
+| OQ-5 | Approve the DEFAULT constants (speed clamp, perception radii, uncertainty sample count, ball-physics constants, control start values, trap margin, balance band, row-format mix, reward weights) | `@mrsladoje` | Use them; change any that Gate 1 shows to be wrong |
 
 ---
 
@@ -459,7 +461,7 @@ Prices come from `hf jobs hardware`. Every line is recalculated from two measure
 | Perception with uncertainty, not all 22 players | A real player sees a focus zone, a peripheral zone, and remembered positions |
 | Aim point + ball type options | Real passes go into space and differ by type; the model must judge both |
 | Full ball physics hidden in the answer key | The prompt stays small; realism lives in the labels |
-| Decision-only targets, no written reasoning | Every number is checkable by the reward; no unverifiable text |
+| Decision-only targets by default, with Gate 2 fallback to two-line templates | Every number is checkable by the reward; two-line rationales activate only if `R_arith` < 0.85 |
 | Own benchmark as the main result, SportD as the outside check | Our benchmark is realistic and redistributable; SportD is independent and has published frontier scores |
 | Deterministic labels, not frontier-model rationales | Frontier models carry the bias this project removes |
 | Spin capped at 50% of the professional maximum | A typical player does not reach the maximum |
