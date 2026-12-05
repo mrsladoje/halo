@@ -73,13 +73,17 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 - `scripts/training/grpo/offline.py` is text-only. Halo 1.3.0 refuses Online and Environmental GRPO on `Inkling-2-Mini`.
 - Each `ft-*` track names one model family. The model candidates, from the Halo 1.3.0 model docs and GRPO examples:
 
-| Track | Candidate | Offline GRPO | Online GRPO |
-| --- | --- | :-: | :-: |
-| `ft-inkling` | `Inkling-2-Mini` | Yes, 1 GPU | No (refused) |
-| `ft-gpt-oss` | `gpt-oss-20b` | Yes | Yes |
-| `ft-gemma` | `Gemma 4 26B-A4B` | Yes | Yes |
-| `ft-mistral` | `Ministral 3 8B` | Yes | No example |
-| `ft-hf` | `Qwen3.6-35B-A3B`, `Qwen3-8B` | Yes (35B) | Yes |
+| Track | Candidate | Size (total / active) | Offline GRPO | Online GRPO | vLLM sampling | HF downloads, 30 days | HF likes | Time per GRPO round (ESTIMATE) |
+| --- | --- | --- | :-: | :-: | :-: | --: | --: | --: |
+| `ft-inkling` | `Inkling-2-Mini` | 26.4B / 3.4B | Yes, 1 GPU | No (refused) | No | 0.34M | 3,982 | 3–4 h |
+| `ft-gemma` | `Gemma 4 26B-A4B` | 26B / 4B | Yes | Yes | Yes | 3.9M | 1,808 | ~2 h |
+| `ft-mistral` | `Ministral 3 8B` | 8B / 8B (dense) | Yes | No example | Yes | 0.07M | 228 | ~1.5 h |
+| `ft-gpt-oss` | `gpt-oss-20b` | 21B / 3.6B | Yes | Yes | Yes | 5.4M | 5,281 | ~1.5 h (more if reasoning is long) |
+| `ft-hf` | `Qwen3.6-35B-A3B` | 35B / 3B | Yes | Yes | Yes | 3.0M | 3,225 | ~2 h |
+
+- Download and like counts: Hugging Face API, Dec 5, 2026. Time per round: 1,000 prompts × 16 answers on 1× H200, with vLLM sampling where available; each value can be off by 2×, and Gate 1c measures it.
+- `Inkling-2-Mini` was released on Nov 17, 2026, and has the most likes per day. So `ft-inkling` probably has the most competing teams. `Ministral 3 8B` is the least popular, so `ft-mistral` probably has the fewest. `Gemma 4` is in between and supports online GRPO. No public source gives team counts per track (ASSUMPTION).
+- Halo's vLLM rollout server serves every candidate except `Inkling-2-Mini`, which no Halo engine serves. Online GRPO in Halo is vLLM-only.
 
 - Not candidates: `ft-nemotron` (examples need 8 GPUs) and `ft-meta` (not in Halo's compatibility matrix).
 - Offline GRPO samples all answers of a round once, from the start-of-round model. Online GRPO samples new answers at each step from the current model.
@@ -357,7 +361,8 @@ GRPO learns only from differences between the answers in one group. A model that
 - Measurements per model: valid-format rate, mean EV regret, mean reward, and the **useful-group share**: the share of questions whose group reward standard deviation is ≥ 0.05 (DEFAULT). The mean alone is not used: a 50% mean can come from half "always right" and half "always wrong" questions.
 - Group size: G = 16. The prompt and the answer are short, so 16 answers stay affordable, and a larger group gives more useful groups and a more precise group mean. Cost grows in proportion to G.
 - Prompt size: the prompt lists only the perceived players (§6.2), about 600–1,000 tokens (ASSUMPTION, measured in the probe). It is not much longer than the answer, so prefix caching does not make extra answers cheap.
-- Choice: the model with the highest useful-group share at G = 16. Within 5 points, prefer online GRPO support, then the lower GPU cost per round (§2.3).
+- Sampling engine: a vLLM 0.32.0 server from Halo's rollout image for every candidate it serves; `model.generate` only for `Inkling-2-Mini`.
+- Choice: the model with the highest useful-group share at G = 16. Within 5 points, prefer the less crowded track (§2.3), then online GRPO support, then the lower GPU cost per round.
 - Data difficulty is a second control: option count and trap margin (§6.2) move a near-middle model into the zone. Changes apply to the generator, not to the eval sets.
 
 **Stage 1 — SFT warm-start (`scripts/training/sft.py`)**
@@ -368,7 +373,7 @@ GRPO learns only from differences between the answers in one group. A model that
 
 **Stage 2 — GRPO, 2 rounds (`scripts/training/grpo/online.py` where Halo supports it for the chosen model, otherwise `offline.py`; DEFAULT)**
 
-- Offline rollouts: batched `model.generate`, 16 completions, T = 0.8, top-p = 0.95, cap 320 tokens. Prompts per round (800–1,500) sized from the measured decode speed so sampling takes ≤ 3.0 h per round.
+- Offline rollouts: a vLLM server (Halo's rollout image) loads the current checkpoint (base, or base with the merged adapter) and samples all prompts concurrently; batched `model.generate` only for `Inkling-2-Mini`. 16 completions, T = 0.8, top-p = 0.95, cap 320 tokens. Prompts per round (800–1,500) sized from the measured decode speed so sampling takes ≤ 3.0 h per round.
 - Update: `use_peft: true`, `loss_type: dr_grpo`, `advantage_method: minmax`, `use_chunked_grpo_logprobs: true`, `kl_beta: 0.02`, `initial_min_log_prob: -0.5`, `max_prompt_length: 768`, `max_completion_length: 320`, `learning_rate: 5.0e-6`, batch 1 × 16, gradient checkpointing with `use_reentrant: true`, `report_to: none`.
 - Online rollouts: from the vLLM server, 16 completions per prompt, same sampling and caps.
 - The settings above are the offline values for `Inkling-2-Mini`. Another model takes the same values on its own Halo GRPO example.
@@ -466,7 +471,7 @@ Prices come from `hf jobs hardware`. Online GRPO needs 2–3 GPUs (§2.3), so it
 | Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit and check on the 20 calibration matches (Gate 1a) |
 | Missing head direction | View direction is inferred from motion | Stated as an assumption; perception radii are DEFAULTS and are tested for effect in Gate 2 |
 | Model outside the learning zone | The base model is too strong or too weak on the decisions, so GRPO groups have no reward spread | Model probe (Gate 1d) on useful-group share; data difficulty as a second control |
-| Slow generation | `model.generate` is eager for Mini adapters | Measure in Gate 1c and size from the measurement |
+| Slow generation | `model.generate` is eager; no Halo engine serves `Inkling-2-Mini` | vLLM sampling for every other model; for `Inkling-2-Mini`, measure in Gate 1c and size from the measurement |
 | JSON leakage | Training on JSON spreads to normal prompts | System-prompt gating, 12% general replay, Gate 2 check |
 | `run.command` timeout | Model download plus 4 runs over 30 minutes | 2-step run writing to `/tmp/halo_run_check`; timed from a clean clone on Dec 9 |
 | Schedule | 5 days for engine, data, training, and writeup | Tier 2 only after Tier 1; fixed ball-type set and speed steps |
@@ -498,6 +503,7 @@ Prices come from `hf jobs hardware`. Online GRPO needs 2–3 GPUs (§2.3), so it
 | Deterministic labels, not frontier-model rationales | Frontier models carry the bias this project removes |
 | Model chosen by a measured probe, not by default | GRPO needs reward spread inside each group; only a measurement shows which model has it |
 | Useful-group share, not mean reward | A middle mean can hide groups with no spread |
+| vLLM sampling for offline GRPO too | Concurrent sampling is several times faster than `model.generate`, so a round costs less |
 | G = 16, not 8 | Short prompts and answers keep 16 affordable; more groups have reward spread, and the group mean is more precise |
 | Probe on generator decisions, never SportD | SportD stays a clean held-out test |
 | Spin capped at 50% of the professional maximum | A typical player does not reach the maximum |
