@@ -275,7 +275,7 @@ const D = {
     return s;
   },
   reward(x, y, w, h, L) {
-    const parts = [[45, 'choice'], [25, 'calibration'], [15, 'V and C'], [10, 'arithmetic'], [5, 'rank']];
+    const parts = [[50, 'choice'], [25, 'P accuracy'], [15, 'V and C'], [10, 'arithmetic']];
     let s = '', cx = x;
     parts.forEach(([p, t], i) => {
       const ww = w * p / 100;
@@ -287,7 +287,7 @@ const D = {
       const lx = x + (i % 2) * (w / 2), ly = y + 52 + Math.floor(i / 2) * 18;
       s += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" rx="2" fill="${L}" fill-opacity="${(1 - i * .17).toFixed(2)}"/><text class="sm" x="${lx + 16}" y="${ly}" style="fill:var(--ink)">${p}% ${t}</text>`;
     });
-    s += `<text class="lbl" x="${x}" y="${y + h - 4}" style="fill:var(--bad)" font-weight="600">broken JSON = −1</text>`;
+    s += `<text class="lbl" x="${x}" y="${y + h - 4}" style="fill:var(--bad)" font-weight="600">unreadable answer = −1</text>`;
     return s;
   },
   metrics(x, y, w, h, L) {
@@ -408,12 +408,11 @@ const INFO = {
     ['Stage 2: GRPO', 'Group Relative Policy Optimization. The model writes 8 answers per prompt. Answers that score above the group average get more likely. The others get less likely.'],
     ['Why "offline"', 'Halo refuses online GRPO for this model. So we sample the answers first, score them with our script, then train on the scored file. We do two rounds.'],
     ['dr_grpo', 'A GRPO variant that removes a length bias from the loss. A KL penalty of 0.02 keeps the model close to where it started.'] ] },
-  reward: { sub: 'One score per answer, 0 to 1. Broken JSON gets −1.', items: [
-    ['45%: choice', 'How good the chosen pass is, from the worst EV in the scene (0) to the best (1).'],
-    ['25%: calibration', '1 minus the Brier error of the P values. The Brier error is the mean squared gap between the predicted P and the true P.'],
-    ['15%: V and C', 'How close V and C are to the physics values. This stops the model from inventing numbers that only fit the arithmetic.'],
-    ['10%: arithmetic', '1 if every EV equals P × V − (1 − P) × C within tolerance and the choice is the top EV. Otherwise 0.'],
-    ['5%: ranking', 'Rank correlation between the model\'s EV order and the true EV order.'] ] },
+  reward: { sub: 'One score per answer, 0 to 1. An unreadable answer gets −1.', items: [
+    ['50%: choice', 'Half: how good the chosen option is, from the worst EV in the scene (0) to the best (1). Half: 1 only for the best option, so a close runner-up still loses.'],
+    ['25%: P accuracy', 'Squared gap between each predicted P and the true P, scaled so a gap of 0.1 scores 0.75 and a gap of 0.2 scores 0.'],
+    ['15%: V and C', 'How close V and C are to the physics values, on a log scale, so a pass worth 3 is graded as strictly as a shot worth 100.'],
+    ['10%: arithmetic', 'Full credit if every EV equals P × V − (1 − P) × C within tolerance and the choice is the top EV, falling to 0 at three times the tolerance.'] ] },
   metrics: { sub: 'What counts as a win. Three seeds, paired 95% bootstrap confidence intervals.', items: [
     ['M1: SportD skill', 'Beat the 3 simple rules, the base model, the risk prompt and two frontier models. Stretch target: 0.42.'],
     ['M2: belief ρ', 'Ask for the model\'s beliefs without our JSON. Move ρ into −0.16 to 0.00, near the true −0.08, without going below −0.25.'],

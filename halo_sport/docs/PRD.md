@@ -386,21 +386,29 @@ choice 1
 
 **Reward**
 
-For `K` options with true `(P_a, V_a, C_a, EV_a)`, `Δ = max EV − min EV + 1e−6`, `Δ_vc = max(1, max_a max(V_a, C_a))`:
+For `K` options with true `(P_a, V_a, C_a, EV_a)` and `Δ = max EV − min EV + 1e−6`:
 
-`R = 0.45 R_ev + 0.25 R_brier + 0.15 R_vc + 0.10 R_arith + 0.05 R_rank` (DEFAULT weights)
+`R = 0.50 R_choice + 0.25 R_p + 0.15 R_vc + 0.10 R_arith` (DEFAULT weights)
 
-- `R_ev = (EV(choice) − min EV) / Δ`
-- `R_brier = 1 − mean_a (p̂_a − P_a)²`
-- `R_vc = max(0, 1 − Σ_a (|v̂_a − V_a| + |ĉ_a − C_a|) / (2K · Δ_vc))`
-- `R_arith = 1` if every `|êv_a − (p̂_a v̂_a − (1 − p̂_a) ĉ_a)| ≤ max(0.15, 0.05 Δ)` and `choice = argmax êv`, else 0
-- `R_rank = (1 + Spearman(êv, EV)) / 2`
-- A block that does not parse, a missing option, a probability outside [0, 1], or a non-finite number: `R = −1`.
+- `R_choice = 0.5 · (EV(choice) − min EV) / Δ + 0.5 · [choice = best]`. The graded half gives partial credit by EV. The top-1 half separates the best option from a close runner-up: with graded credit alone, the runner-up of a hard decision (§6.4) loses less than 0.2 of the choice part, too little spread for GRPO to learn from. The label-noise floor `g_min` (§6.4) keeps the top-1 half from rewarding a coin flip.
+- `R_p = max(0, 1 − mean_a (p̂_a − P_a)² / 0.04)`. Squared error is gentle on small errors and harsh on large ones. With the same error on every option: 0.94 at 0.05, 0.75 at 0.10, 0 at 0.20 or more.
+- `R_vc = max(0, 1 − mean_x |ln(1 + x̂) − ln(1 + x)| / ln 3)` over the `2K` values `x ∈ {V_a, C_a}`. The log scale grades a pass worth 3 as strictly as a shot worth 100, so a shot option does not hide `V` and `C` errors on passes.
+- `R_arith = [choice = argmax êv] · mean_a clip(1 − (e_a − t) / (2t), 0, 1)`, with `e_a = |êv_a − (p̂_a v̂_a − (1 − p̂_a) ĉ_a)|` and tolerance `t = max(0.15, 0.05 Δ)`: full credit within `t`, falling to 0 at `3t`. It checks the model's arithmetic on its own numbers, not on the true values.
+- A block that does not parse, a missing option, a probability outside [0, 1], a negative `v` or `c`, or a non-finite number: `R = −1`.
 - Every reward is checked with `math.isfinite`.
+
+**Why these parts**
+
+- Choice (0.50): choosing well is the goal.
+- `P` (0.25): "will it work" is half of the claim; M2 and M4 grade `P` directly.
+- `V` and `C` (0.15): "is it worth it" is the other half. The weight is lower because `V` and `C` are harder to read from the table.
+- Arithmetic (0.10): it ties the choice to the model's own numbers, so the numbers are not decoration.
+- Grading each option's numbers gives a signal per option, not one per answer, and penalizes a choice that is right for a wrong reason (for example "always pick the riskier pass").
+- Part spread check: on the phase 1 pre-filter rollouts (§6.4), `reward.py` logs the within-group standard deviation of each part. Each part's weighted spread should roughly follow its weight. A part with almost no spread gets its scale fixed before GRPO.
 
 **Offline GRPO rows**
 
-- `prompt`, `completions`, `rewards` per `agent-docs/training-methods/grpo/offline.md`, 16 completions per prompt (G = 16, §6.4), groups with a valid-answer reward standard deviation < 0.05 removed (difficulty curve, §6.4).
+- `prompt`, `completions`, `rewards` per `agent-docs/training-methods/grpo/offline.md`, 16 completions per prompt (G = 16, §6.4), groups with a choice spread < 0.05 removed (difficulty curve, §6.4).
 
 **Format leakage**
 
@@ -426,7 +434,7 @@ GRPO learns only from differences between the answers in one group. A model that
 - Questions: 150 decisions from the generator (with and without hidden speeds, balanced traps), with a fixed probe seed. Never SportD or any eval item, so the eval stays held out.
 - Candidates: the models in §2.3, base weights, factored prompt with one format example.
 - Sampling: 16 answers per question, T = 0.8, top-p = 0.95, scored with the full reward (§6.3).
-- Measurements per model: valid-format rate, mean EV regret, mean reward, and the **useful-group share**: the share of questions whose group reward standard deviation is ≥ 0.05 (DEFAULT). Format and decisions are measured apart: the useful-group share uses only valid answers, on questions with ≥ 8 valid answers, so the −1 format penalty does not create false spread or hide real spread. SFT fixes the format later. The mean alone is not used: a 50% mean can come from half "always right" and half "always wrong" questions.
+- Measurements per model: valid-format rate, mean EV regret, mean reward, and the **useful-group share**: the share of questions whose choice spread (§6.4) is ≥ 0.05 (DEFAULT). Format and decisions are measured apart: the useful-group share uses only valid answers, on questions with ≥ 8 valid answers, so the −1 format penalty does not create false spread or hide real spread. SFT fixes the format later. The mean alone is not used: a 50% mean can come from half "always right" and half "always wrong" questions.
 - Group size: G = 16. The prompt and the answer are short, so 16 answers stay affordable, and a larger group gives more useful groups and a more precise group mean. Cost grows in proportion to G.
 - Prompt size: the prompt lists only the perceived players (§6.2), about 800 tokens typical and 981 worst case (MEASURED on a mock prompt, Qwen2.5 tokenizer as a proxy; the probe measures the chosen tokenizer). Prefix caching shares the prompt across the 16 answers of a group.
 - Sampling engine: a vLLM 0.32.0 server from Halo's rollout image for every candidate it serves; `model.generate` only for `Inkling-2-Mini`.
@@ -464,7 +472,7 @@ Used for `Inkling-2-Mini`, for `Ministral 3 8B`, and for any model whose environ
 - Offline rollouts: a vLLM server (Halo's rollout image) loads the current checkpoint (base, or base with the merged adapter) and samples all prompts concurrently; batched `model.generate` only for `Inkling-2-Mini`. 16 completions, T = 0.8, top-p = 0.95, cap 256 tokens. Prompts per round (800–1,500) sized from the measured decode speed so sampling takes ≤ 3.0 h per round.
 - Update: `use_peft: true`, `loss_type: dr_grpo`, `advantage_method: minmax`, `use_chunked_grpo_logprobs: true`, `kl_beta: 0.02`, `initial_min_log_prob: -0.5`, `max_prompt_length: 1024` (raised only if the probe's p99 on the chosen tokenizer is larger), `max_completion_length: 256`, `learning_rate: 5.0e-6`, batch 1 × 16, gradient checkpointing with `use_reentrant: true`, `report_to: none`.
 - The settings above are the values for `Inkling-2-Mini`. Another model takes the same values on its own Halo offline GRPO example.
-- Round 1 uses the phase 1 pool and Round 2 the phase 2 pool of the difficulty curve (below), each from a new seed. Groups with a valid-answer reward standard deviation < 0.05 are removed after sampling.
+- Round 1 uses the phase 1 pool and Round 2 the phase 2 pool of the difficulty curve (below), each from a new seed. Groups with a choice spread < 0.05 are removed after sampling.
 
 **Difficulty curve (`halo_sport/difficulty.py`), for both Stage 2 paths**
 
@@ -484,10 +492,10 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 - **Pools.** Each phase is one Hugging Face dataset config (`mrsladoje/halo-kscev-conflation-traps:phase1`, `:phase2`), the pattern of Halo's curriculum stages (`agent-docs/training-methods/async-grpo/environments/tasks/code-contests/`). The trainer shuffles inside a phase.
 - **Pool size.** Pool size = planned steps × prompts per step, so the trainer makes at most 2 passes over a pool. If the measured step time (Gate 1c) allows more steps, the pool grows; decisions do not repeat a third time.
 - **Disjoint sets.** The SFT corpus, the phase 1 pool, and the phase 2 pool share no decision. The near-duplicate check (§5.3, invariant 1) runs across all three before each upload.
-- **Pre-filter.** Before each phase, the generator makes 2× the needed candidates. The start-of-phase model (SFT for phase 1, promoted phase 1 adapter for phase 2) answers each 16 times on vLLM. Candidates with a valid-answer reward standard deviation < 0.05 are removed (the Stage 0 measure). The band mix is then refilled to the table above.
+- **Pre-filter.** Before each phase, the generator makes 2× the needed candidates. The start-of-phase model (SFT for phase 1, promoted phase 1 adapter for phase 2) answers each 16 times on vLLM. Candidates with a choice spread < 0.05 are removed (the Stage 0 measure). The band mix is then refilled to the table above.
 - **Band-ordering check (phase 1 pre-filter).** On the SFT model, mean raw `R` must fall from easy to medium to hard, each step outside its 95% bootstrap CI. If it does not, the decision gap does not predict difficulty for this model: re-cut the band limits at the terciles of the measured mean `R` per decision, or add perception load (hidden speeds, stale teammates) as a second axis. The check result is logged.
-- **Too-hard and too-easy signals.** The environment appends one JSONL line per episode (decision ID, band, trap or safe, raw `R`, valid or not, grade) outside the repository. Every 20 steps, `difficulty.py` computes the useful-group share and the mean raw `R` per band.
-- **One spread measure.** The probe, the pre-filter, and the monitor all compute group spread as the standard deviation of raw `R` (§6.3) over valid answers, with the threshold 0.05. They never use `grade`: `grade = (R + 1) / 2` halves every standard deviation, so the same threshold on `grade` would be twice as strict.
+- **Too-hard and too-easy signals.** The environment appends one JSONL line per episode (decision ID, band, trap or safe, raw `R`, `R_choice`, valid or not, grade) outside the repository. Every 20 steps, `difficulty.py` computes the useful-group share and the mean raw `R` per band.
+- **One spread measure: the choice spread.** The probe, the pre-filter, and the monitor all compute group spread as the standard deviation of `R_choice` (§6.3) over valid answers, with the threshold 0.05. The estimate and arithmetic parts are left out, so small slips in `p`, `v`, `c`, or `ev` cannot make a group look useful when all 16 answers pick the same option. They never use `grade = (R + 1) / 2`.
   - Useful-group share < 50% for 40 steps with a high mean `R` (the model solved the pool): stop at the next checkpoint and go to the next phase.
   - Hard-band useful-group share < 30% with a low mean `R` in phase 2 (the model cannot solve the pool): restart phase 2 from its last checkpoint with hard at 30% and medium at 60%.
   - Each switch is logged with its step and reason.
