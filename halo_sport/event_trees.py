@@ -1,0 +1,775 @@
+"""The pass and shot event trees of PRD §6.1, the loose-ball race, and the goalkeeper state machine.
+
+Only the failure mass ``1 - P`` splits. Each branch ends at its own point and time, with the players of a
+``SceneFuture`` at that time; a branch that ends in a loose ball deflects it (``contacts``) and races both teams to
+it. ``EventTrees`` plugs into ``kscev.Engine`` and gives ``C``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import numpy as np
+
+from halo_sport import stand_ins as branch_costs
+from halo_sport.contacts import (
+    BAR_Z,
+    POST_RADIUS,
+    POST_Y,
+    ContactConstants,
+    DeflectedPaths,
+    block_deflection,
+    deflected_paths,
+    heavy_touch,
+    leg_deflection,
+    normal_nodes,
+    parry_deflection,
+    stratified_rows,
+    woodwork_hit,
+)
+from halo_sport.kscev import (
+    BALL_RADIUS,
+    CROSSBAR,
+    DT_SAMPLE,
+    GOAL_HALF_WIDTH,
+    GOAL_VALUE,
+    GOAL_Y,
+    N_SAMPLES,
+    PITCH_X,
+    PITCH_Y,
+    SAMPLE_TIMES,
+    Engine,
+    EngineConstants,
+    PassOutcome,
+    PlacedPaths,
+    Scene,
+    ShotContext,
+    Team,
+    ValueModel,
+    _logistic,
+    control_chance,
+    evaluate_shots,
+    execution_spread,
+    in_own_box,
+    keeper_need_time,
+    reach_time_pairs,
+    xt_opp_at,
+)
+from halo_sport.scene_future import FrameFuture, SceneFuture
+
+FITTED = Path(__file__).parent / "fitted" / "constants.json"
+# The race reads a loose ball every 0.15 s for 2.4 s after the contact; a ball nobody has reached by then goes to the
+# team first at its last point.
+RACE_SAMPLES = np.arange(0, 49, 3)
+_NEVER = 1e6
+# A player is raced to a point only if his lower-bound reach time is within this many timing scales of the ball
+# (an arrival chance above about 1e-3).
+_PRUNE_MARGIN = 4.0
+RACE_POINTS = 2
+# A rebound shot: the speed of a placed shot and the height it crosses the goal line, aimed 0.6 m inside a post.
+REBOUND_SPEED = 21.0
+REBOUND_AIM_Z = 0.4
+REBOUND_RANGE = 35.0
+_GH_NODES = np.array([-math.sqrt(3.0), 0.0, math.sqrt(3.0)])
+_GH_WEIGHTS = np.array([1 / 6, 2 / 3, 1 / 6])
+_erf = np.vectorize(math.erf)
+
+
+@dataclass(frozen=True)
+class TreeConstants:
+    """Event-tree constants. ``q_ctrl`` has the shape of the receiver control function with its own base and speed
+    loss; the held share is ``sigmoid(a + b (speed - 20) + c (height - 1))`` (start: 0.45 everywhere). Start values
+    are DEFAULT until ``fit_event_trees`` replaces them."""
+
+    q_ctrl_base: float = 0.75
+    q_ctrl_speed_loss: float = 0.04
+    held: tuple[float, float, float] = (math.log(0.45 / 0.55), 0.0, 0.0)
+    t_up: float = 0.9
+    # PRD DEFAULT is 8 samples and 4 quantiles; one 8-option decision breaks the 20 ms target, so the §6.1 cut order
+    # applies: 4 deflection samples, then 2 interception quantiles.
+    deflection_samples: int = 4
+    interception_quantiles: int = 2
+    contacts: ContactConstants = field(default_factory=ContactConstants)
+
+    @classmethod
+    def fitted(cls, path: Path = FITTED) -> TreeConstants:
+        """The fitted values under ``event_trees`` in ``constants.json``; the start values where none is fitted."""
+        data = json.loads(path.read_text()).get("event_trees", {}) if path.exists() else {}
+        contacts = ContactConstants(**data.pop("contacts", {}))
+        if "held" in data:
+            data["held"] = tuple(data["held"])
+        return cls(contacts=contacts, **data)
+
+
+def q_ctrl(speed, height, bouncing, tc: TreeConstants, consts: EngineConstants) -> np.ndarray:
+    """The chance a defender who reaches the ball controls it, by ball speed and height (PRD §6.1)."""
+    shape = replace(consts, control_speed_loss=tc.q_ctrl_speed_loss, control_floor=0.0)
+    return control_chance(tc.q_ctrl_base, speed, height, bouncing, 0.0, shape)
+
+
+def held_share(speed, height, tc: TreeConstants) -> np.ndarray:
+    a, b, c = tc.held
+    z = a + b * (np.asarray(speed, float) - 20.0) + c * (np.asarray(height, float) - 1.0)
+    return 1.0 / (1.0 + np.exp(-z))
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Goalkeeper state machine
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class KeeperState:
+    """The goalkeeper after a shot (times from the kick): set, reacting, side step and dive, airborne until the dive
+    ends, on the ground, the get-up delay ``T_up``, then normal kinematics.
+
+    ``lateral`` is the signed distance along the goal line from his position to where the ball crosses his line. A
+    ball within one side step needs no dive, and he stays on his feet.
+    """
+
+    position: tuple[float, float]
+    lateral: float
+    consts: EngineConstants
+    t_up: float
+
+    @property
+    def dives(self) -> bool:
+        return abs(self.lateral) > self.consts.keeper_step
+
+    @property
+    def dive_end(self) -> float:
+        if not self.dives:
+            return float(keeper_need_time(np.array(self.lateral), self.consts))
+        return float(max(self.consts.keeper_dive_time, keeper_need_time(np.array(self.lateral), self.consts)))
+
+    @property
+    def free_time(self) -> float:
+        """When normal kinematics start again."""
+        return self.dive_end + (self.t_up if self.dives else 0.0)
+
+    @property
+    def landing(self) -> np.ndarray:
+        """Where he is when the dive ends."""
+        reach = min(abs(self.lateral), self.consts.keeper_dive_reach)
+        return np.array([self.position[0], self.position[1] + math.copysign(reach, self.lateral)])
+
+    def phase(self, t: float) -> str:
+        c = self.consts
+        if t < 0:
+            return "set"
+        if t < c.keeper_reaction:
+            return "reacting"
+        if not self.dives:
+            return "side step" if t < self.dive_end else "normal"
+        if t < c.keeper_reaction + c.keeper_step_time:
+            return "side step"
+        if t < self.dive_end:
+            return "airborne"
+        if t < self.free_time:
+            return "on the ground"
+        return "normal"
+
+
+def keeper_reach_times(keeper: KeeperState, top_speed, max_acc, max_dec, points, t_from: float, consts) -> np.ndarray:
+    """Time after ``t_from`` for the keeper to reach each point: from where he lands, after he is free again."""
+    pts = np.atleast_2d(np.asarray(points, float))
+    team = Team(
+        keeper.landing[None].repeat(1, 0),
+        np.zeros((1, 2)),
+        np.array([top_speed]),
+        np.array([max_acc]),
+        np.array([max_dec]),
+        np.array([True]),
+    )
+    run = reach_time_pairs(team, np.zeros(len(pts), int), pts, consts.reaction)
+    return max(0.0, keeper.free_time - t_from) + run
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Loose-ball race
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LooseBallRace:
+    """Where a loose ball ends, for one or more deflected paths (PRD §6.1, loose-ball race).
+
+    Per playable point: its position and time, the chance our team (``p_us``) or the opponent (``p_them``) wins the
+    ball there first, and for a shot the engine's rebound shot ``P`` from it (``shot_p``). Per path that leaves the
+    pitch first: the exit point and time, its mass, the line it crosses (``goal_for``, ``goal_against``,
+    ``far_line`` (the opponent's goal line), ``own_line``, ``side_line``), and whether our team touched it last.
+    ``point_row`` and ``exit_row`` name the path of each entry. All masses together sum to the paths' mass.
+    """
+
+    future: SceneFuture
+    points: np.ndarray
+    times: np.ndarray
+    p_us: np.ndarray
+    p_them: np.ndarray
+    shot_p: np.ndarray
+    point_row: np.ndarray
+    exit_points: np.ndarray
+    exit_times: np.ndarray
+    exit_mass: np.ndarray
+    exit_line: np.ndarray
+    exit_last_us: np.ndarray
+    exit_row: np.ndarray
+
+    def rows(self, lo: int, hi: int) -> LooseBallRace:
+        """The race of paths ``lo`` to ``hi - 1`` only."""
+        p = (self.point_row >= lo) & (self.point_row < hi)
+        e = (self.exit_row >= lo) & (self.exit_row < hi)
+        return replace(
+            self,
+            points=self.points[p],
+            times=self.times[p],
+            p_us=self.p_us[p],
+            p_them=self.p_them[p],
+            shot_p=self.shot_p[p],
+            point_row=self.point_row[p],
+            exit_points=self.exit_points[e],
+            exit_times=self.exit_times[e],
+            exit_mass=self.exit_mass[e],
+            exit_line=self.exit_line[e],
+            exit_last_us=self.exit_last_us[e],
+            exit_row=self.exit_row[e],
+        )
+
+
+@dataclass(frozen=True)
+class LooseBalls:
+    """A batch of loose-ball paths to race: positions ``(m, R, 3)`` at absolute times ``(m, R)``, the start time of
+    each, its mass, whether our team touched it last, and an optional goalkeeper state per path."""
+
+    pos: np.ndarray
+    times: np.ndarray
+    start: np.ndarray
+    mass: np.ndarray
+    last_us: np.ndarray
+    keeper: list[KeeperState | None]
+
+    @classmethod
+    def from_deflection(cls, paths: DeflectedPaths, start, mass, last_us: bool, keeper=None) -> LooseBalls:
+        start = np.asarray(start, float)
+        m = len(paths.pos)
+        return cls(
+            paths.pos[:, RACE_SAMPLES],
+            start[:, None] + SAMPLE_TIMES[RACE_SAMPLES][None],
+            start,
+            np.asarray(mass, float),
+            np.full(m, last_us),
+            [keeper] * m if not isinstance(keeper, list) else keeper,
+        )
+
+    def take(self, rows: np.ndarray) -> LooseBalls:
+        return LooseBalls(
+            self.pos[rows],
+            self.times[rows],
+            self.start[rows],
+            self.mass[rows],
+            self.last_us[rows],
+            [self.keeper[i] for i in rows],
+        )
+
+    @classmethod
+    def concat(cls, parts: list[LooseBalls]) -> LooseBalls:
+        return cls(
+            np.concatenate([p.pos for p in parts]),
+            np.concatenate([p.times for p in parts]),
+            np.concatenate([p.start for p in parts]),
+            np.concatenate([p.mass for p in parts]),
+            np.concatenate([p.last_us for p in parts]),
+            [k for p in parts for k in p.keeper],
+        )
+
+
+def _exits(pos: np.ndarray, times: np.ndarray):
+    """First sample off the pitch per path, and where and when the ball crosses the line, and which line."""
+    x, y = pos[..., 0], pos[..., 1]
+    off = (x < 0) | (x > PITCH_X) | (y < 0) | (y > PITCH_Y)
+    off[:, 0] = False
+    leaves = off.any(axis=1)
+    k1 = np.argmax(off, axis=1)
+    k0 = np.maximum(k1 - 1, 0)
+    rows = np.arange(len(pos))
+    p0, p1 = pos[rows, k0], pos[rows, k1]
+    d = p1 - p0
+    # Fraction of the step to each crossed line; the earliest one is the exit.
+    fr = np.full((len(pos), 4), np.inf)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fr[:, 0] = np.where(p1[:, 0] > PITCH_X, (PITCH_X - p0[:, 0]) / d[:, 0], np.inf)
+        fr[:, 1] = np.where(p1[:, 0] < 0, -p0[:, 0] / d[:, 0], np.inf)
+        fr[:, 2] = np.where(p1[:, 1] < 0, -p0[:, 1] / d[:, 1], np.inf)
+        fr[:, 3] = np.where(p1[:, 1] > PITCH_Y, (PITCH_Y - p0[:, 1]) / d[:, 1], np.inf)
+    side = np.argmin(fr, axis=1)
+    f = np.clip(np.nan_to_num(fr[rows, side], posinf=1.0), 0, 1)
+    at = p0 + f[:, None] * d
+    t = times[rows, k0] + f * (times[rows, k1] - times[rows, k0])
+    in_mouth = (np.abs(at[:, 1] - GOAL_Y) <= GOAL_HALF_WIDTH - BALL_RADIUS) & (at[:, 2] <= CROSSBAR)
+    line = np.where(
+        side == 0,
+        np.where(in_mouth, "goal_for", "far_line"),
+        np.where(side == 1, np.where(in_mouth, "goal_against", "own_line"), "side_line"),
+    )
+    return leaves, k1, at, t, line
+
+
+def _stacked(scenes: list[Scene], attack: bool) -> tuple[Team, int]:
+    teams = [s.attackers if attack else s.defenders for s in scenes]
+    return (
+        Team(*(np.concatenate([getattr(t, f) for t in teams]) for f in Team.__dataclass_fields__)),
+        len(teams[0]),
+    )
+
+
+def _quantile_columns(mass: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per row of ``mass`` ``(m, r)``: ``n`` equal-mass bins along the row, each with its heaviest column and its mass
+    (``quantile_points`` for many rows at once)."""
+    cum = np.cumsum(mass, axis=1)
+    total = np.maximum(cum[:, -1:], 1e-300)
+    bins = np.minimum(((cum - 0.5 * mass) / total * n).astype(int), n - 1)
+    cols = np.zeros((len(mass), n), int)
+    out = np.zeros((len(mass), n))
+    for b in range(n):
+        inside = (bins == b) & (mass > 0)
+        cols[:, b] = np.argmax(np.where(inside, mass, -1.0), axis=1)
+        out[:, b] = np.where(inside, mass, 0.0).sum(axis=1)
+    return cols, out
+
+
+def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConstants) -> LooseBallRace:
+    """Race both teams to each loose ball: every player runs from where ``future`` has him at the path's start.
+
+    The "receiver arrives first" logistic of the pass ``P`` runs for each team: a team has reached the ball by a
+    sample once one of its players has (the largest arrival chance so far). The newly reached mass at a sample goes to
+    the team whose fastest player gets there first, by the same logistic. What nobody reaches before the ball leaves
+    the pitch exits; a ball that stops on the pitch goes to the team first at its last point. Paths without mass
+    are not raced. Each team's mass on a path is kept at ``RACE_POINTS`` equal-mass points of the path (each its own
+    heaviest sample, never a mean point), so a branch costs a few points, not every sample.
+    """
+    live = np.flatnonzero(balls.mass > 1e-9)
+    if len(live) < len(balls.mass):
+        race = loose_ball_race(future, balls.take(live), consts)
+        return replace(race, point_row=live[race.point_row], exit_row=live[race.exit_row])
+    m, r = balls.pos.shape[:2]
+    if m == 0:
+        none, flat = np.zeros(0), np.zeros((0, 2))
+        rows = np.zeros(0, int)
+        return LooseBallRace(
+            future, flat, none, none, none, none, rows, flat, none, none, np.zeros(0, str), np.zeros(0, bool), rows
+        )
+    leaves, k_exit, exit_at, exit_t, exit_line = _exits(balls.pos, balls.times)
+    alive = np.where(leaves[:, None], np.arange(r)[None] < k_exit[:, None], True)
+    xy, z = balls.pos[..., :2], balls.pos[..., 2]
+
+    starts = np.round(balls.start, 3)
+    keys, group = np.unique(starts, return_inverse=True)
+    scenes = [future.at(float(t)) for t in keys]
+    ref = scenes[0]
+    t_rel = balls.times - balls.start[:, None]
+
+    def reach(attack: bool) -> np.ndarray:
+        team, n = _stacked(scenes, attack)
+        start = team.pos + team.vel * consts.reaction
+        fastest = np.maximum(team.top_speed, np.linalg.norm(team.vel, axis=1))
+        owner = group[None, :] * n + np.arange(n)[:, None]  # (n, m) player rows of each path's scene
+        dist = np.linalg.norm(xy[None] - start[owner][:, :, None, :], axis=-1)
+        bound = consts.reaction + dist / fastest[owner][:, :, None]
+        need = alive[None] & (bound <= t_rel[None] + _PRUNE_MARGIN * consts.timing_scale)
+        out = np.full((n, m, r), _NEVER)
+        who, rows, cols = np.nonzero(need)
+        out[who, rows, cols] = reach_time_pairs(team, owner[who, rows], xy[rows, cols], consts.reaction)
+        return out
+
+    t_att, t_def = reach(True), reach(False)
+    gk = np.flatnonzero(ref.defenders.is_gk)
+    grounded = np.zeros((m, r), bool)
+    for i, keeper in enumerate(balls.keeper):
+        if keeper is None or not len(gk):
+            continue
+        g = gk[0]
+        sc = scenes[group[i]].defenders
+        t_def[g, i] = keeper_reach_times(
+            keeper, sc.top_speed[g], sc.max_acc[g], sc.max_dec[g], xy[i], balls.start[i], consts
+        )
+        grounded[i] = balls.times[i] < keeper.free_time
+
+    box = in_own_box(xy[..., 0], xy[..., 1])
+    gk_mask = ref.defenders.is_gk[:, None, None] & box[None]
+    def_ok = alive[None] & (z[None] <= np.where(gk_mask, consts.keeper_playable_height, consts.playable_height))
+    # A keeper on the ground plays no ball until he is up: no timing spread before that.
+    if len(gk):
+        def_ok[gk[0]] &= ~grounded
+    att_ok = alive[None] & (z[None] <= consts.playable_height)
+    pi_att = np.where(att_ok, _logistic(t_rel[None] - t_att, consts.timing_scale), 0.0)
+    pi_def = np.where(def_ok, _logistic(t_rel[None] - t_def, consts.timing_scale), 0.0)
+    has_att = 1 - np.prod(1 - np.maximum.accumulate(pi_att, axis=2), axis=0)
+    has_def = 1 - np.prod(1 - np.maximum.accumulate(pi_def, axis=2), axis=0)
+    claimed = 1 - (1 - has_att) * (1 - has_def)
+    new = np.diff(np.concatenate([np.zeros((m, 1)), claimed], axis=1), axis=1).clip(0, None)
+    best_att = np.where(att_ok, t_att, _NEVER).min(axis=0)
+    best_def = np.where(def_ok, t_def, _NEVER).min(axis=0)
+    share = _logistic(best_def - best_att, consts.timing_scale)
+
+    rest = 1 - claimed[np.arange(m), np.where(leaves, np.maximum(k_exit - 1, 0), r - 1)]
+    stops = ~leaves
+    last = np.full(m, r - 1)
+    new[stops, last[stops]] += rest[stops]
+    mass = balls.mass[:, None]
+    us_col, us_mass = _quantile_columns(mass * new * share, RACE_POINTS)
+    them_col, them_mass = _quantile_columns(mass * new * (1 - share), RACE_POINTS)
+    rows = np.repeat(np.arange(m), RACE_POINTS)
+    cols = np.concatenate([us_col.ravel(), them_col.ravel()])
+    p_us = np.concatenate([us_mass.ravel(), np.zeros(m * RACE_POINTS)])
+    p_them = np.concatenate([np.zeros(m * RACE_POINTS), them_mass.ravel()])
+    rows = np.concatenate([rows, rows])
+    keep = (p_us + p_them) > 1e-12
+    rows, cols, p_us, p_them = rows[keep], cols[keep], p_us[keep], p_them[keep]
+    exit_rows = np.flatnonzero(leaves & (rest > 0))
+    return LooseBallRace(
+        future=future,
+        points=xy[rows, cols],
+        times=balls.times[rows, cols],
+        p_us=p_us,
+        p_them=p_them,
+        shot_p=np.zeros(len(rows)),
+        point_row=rows,
+        exit_points=exit_at[exit_rows, :2],
+        exit_times=exit_t[exit_rows],
+        exit_mass=balls.mass[exit_rows] * rest[exit_rows],
+        exit_line=exit_line[exit_rows],
+        exit_last_us=balls.last_us[exit_rows],
+        exit_row=exit_rows,
+    )
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Rebound shots
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def rebound_shot_p(scene: Scene, points, times, keeper: KeeperState | None, consts: EngineConstants) -> np.ndarray:
+    """The engine's shot ``P`` from each point against ``scene`` and the keeper's state at each time: a placed shot
+    at the better low corner, averaged over the lateral execution error. Points beyond ``REBOUND_RANGE`` get 0."""
+    pts = np.atleast_2d(np.asarray(points, float))
+    times = np.asarray(times, float)
+    out = np.zeros(len(pts))
+    dist = np.hypot(PITCH_X - pts[:, 0], GOAL_Y - pts[:, 1])
+    near = np.flatnonzero((dist <= REBOUND_RANGE) & (pts[:, 0] < PITCH_X - 0.5))
+    if not len(near):
+        return out
+    if keeper is not None and scene.defenders.is_gk.any():
+        dfn = scene.defenders
+        pos = dfn.pos.copy()
+        if keeper.phase(float(np.median(times[near]))) != "normal":
+            pos[np.argmax(dfn.is_gk)] = keeper.landing
+        scene = Scene(scene.attackers, replace(dfn, pos=pos), scene.passer)
+    inner = GOAL_HALF_WIDTH - 0.6
+    sigma = np.array([execution_spread("shot:placed", d, REBOUND_SPEED, False, consts) for d in dist[near]])
+    aims, owners, weights = [], [], []
+    for corner in (GOAL_Y - inner, GOAL_Y + inner):
+        for node, w in zip(_GH_NODES, _GH_WEIGHTS, strict=True):
+            aims.append(np.stack([np.full(len(near), PITCH_X), corner + node * sigma], -1))
+            owners.append(np.arange(len(near)) + (0 if corner < GOAL_Y else len(near)))
+            weights.append(np.full(len(near), w))
+    aim = np.concatenate(aims)
+    origin = np.tile(pts[near], (len(aims), 1))
+    span = aim - origin
+    length = np.hypot(span[:, 0], span[:, 1])
+    # Straight paths that run 2 m past the line, sampled every 0.05 s at the rebound speed.
+    s_max = int(np.ceil((length.max() + 2.0) / REBOUND_SPEED / DT_SAMPLE)) + 1
+    along = np.minimum(SAMPLE_TIMES[:s_max][None] * REBOUND_SPEED, length[:, None] + 2.0)
+    unit = span / np.maximum(length, 1e-9)[:, None]
+    paths = np.empty((len(aim), s_max, 3))
+    paths[..., :2] = origin[:, None] + along[..., None] * unit[:, None]
+    paths[..., 2] = 0.2 + (REBOUND_AIM_Z - 0.2) * np.minimum(along / np.maximum(length, 1e-9)[:, None], 1.0)
+    delay = 0.0
+    if keeper is not None:
+        t_shot = np.tile(times[near], len(aims))
+        delay = np.maximum(0.0, keeper.free_time - t_shot) if keeper.dives else 0.0
+    p = evaluate_shots(scene, paths, consts, keeper_delay=delay).p * np.concatenate(weights)
+    per_corner = np.bincount(np.concatenate(owners), weights=p, minlength=2 * len(near)).reshape(2, -1)
+    out[near] = per_corner.max(axis=0)
+    return out
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Trees
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _velocity(path: np.ndarray, k) -> np.ndarray:
+    """Ball velocity on a full-grid path at samples ``k`` (central difference; one-sided at the ends)."""
+    k = np.asarray(k)
+    lo = np.clip(k - 1, 0, N_SAMPLES - 1)
+    hi = np.clip(k + 1, 0, N_SAMPLES - 1)
+    return (path[hi] - path[lo]) / ((hi - lo).clip(1) * DT_SAMPLE)[..., None]
+
+
+def quantile_points(mass: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Split ``mass`` along a path into ``n`` equal-mass bins; each bin keeps its own heaviest point and its mass. A
+    bin's cost is the cost at that real path point, never at a mean of points."""
+    cum = np.cumsum(mass)
+    total = cum[-1] if len(cum) else 0.0
+    if total <= 1e-12:
+        return np.zeros(0, int), np.zeros(0)
+    bins = np.minimum(((cum - 0.5 * mass) / total * n).astype(int), n - 1)
+    idx, out = [], []
+    for b in range(n):
+        inside = np.flatnonzero((bins == b) & (mass > 0))
+        if len(inside):
+            idx.append(inside[np.argmax(mass[inside])])
+            out.append(mass[inside].sum())
+    return np.array(idx, int), np.array(out)
+
+
+def _nearest(team: Team, points: np.ndarray) -> np.ndarray:
+    d = np.linalg.norm(team.pos[None] - np.atleast_2d(points)[:, None, :2], axis=-1)
+    return team.pos[np.argmin(d, axis=1)]
+
+
+@dataclass
+class EventTrees:
+    """``C`` of passes and shots from their event trees (``kscev.FailureTrees``)."""
+
+    tc: TreeConstants = field(default_factory=TreeConstants)
+
+    # ---------------------------------------------------------------- passes
+
+    def pass_costs(
+        self, engine: Engine, scene: Scene, future: SceneFuture | None, placed: PlacedPaths, outcome: PassOutcome, rows
+    ) -> np.ndarray:
+        """``C`` of each placed path ``rows`` (the nominal path of each option): the mass-weighted mean of its branch
+        costs over the failure mass ``1 - P``."""
+        consts, model, tc = engine.consts, engine.model, self.tc
+        future = future if future is not None else FrameFuture(scene)
+        cc = tc.contacts
+        n_def = tc.deflection_samples
+        nodes = normal_nodes(n_def)
+        samples = outcome.samples
+        clean_pts, clean_t, clean_m, clean_owner = [], [], [], []
+        balls, spans, branch_mass = [], [], []
+        start_row = 0
+        for j, row in enumerate(rows):
+            path = placed.pos[row]
+            w = outcome.intercept[row]
+            k_full = samples
+            speed = placed.speed[row, k_full]
+            height = path[k_full, 2]
+            q = q_ctrl(speed, height, placed.bouncing[row, k_full], tc, consts)
+            clean = w * q
+            touched = w * (1 - q)
+            idx, m = quantile_points(clean, tc.interception_quantiles)
+            clean_pts.append(path[k_full[idx], :2])
+            clean_t.append(SAMPLE_TIMES[k_full[idx]])
+            clean_m.append(m)
+            clean_owner.append(np.full(len(idx), j))
+
+            arrival = int(outcome.arrival[row])
+            miscontrol = float(outcome.reach[row] * (1 - outcome.control[row]))
+            unclaimed = float(outcome.unclaimed[row])
+            masses = (float(touched.sum()), miscontrol, unclaimed)
+            branch_mass.append(masses)
+            parts = []
+            # Touched, not controlled: a leg deflection at stratified points of the touched mass.
+            ks = k_full[stratified_rows(touched, n_def)]
+            t_k = SAMPLE_TIMES[ks]
+            legs = np.stack(
+                [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
+            )
+            v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
+            parts.append(
+                LooseBalls.from_deflection(
+                    deflected_paths(path[ks], v_out, consts), t_k, np.full(n_def, masses[0] / n_def), False
+                )
+            )
+            # Receiver miscontrols: a heavy touch at the arrival point.
+            v_heavy = heavy_touch(np.repeat(_velocity(path, arrival)[None], n_def, 0), cc, nodes)
+            at = np.repeat(path[arrival][None], n_def, 0)
+            parts.append(
+                LooseBalls.from_deflection(
+                    deflected_paths(at, v_heavy, consts),
+                    np.full(n_def, SAMPLE_TIMES[arrival]),
+                    np.full(n_def, masses[1] / n_def),
+                    True,
+                )
+            )
+            # Nobody plays it at the arrival: the ball runs on along its own path.
+            ahead = np.minimum(arrival + RACE_SAMPLES, N_SAMPLES - 1)
+            parts.append(
+                LooseBalls(
+                    path[ahead][None],
+                    SAMPLE_TIMES[ahead][None],
+                    np.array([SAMPLE_TIMES[arrival]]),
+                    np.array([masses[2]]),
+                    np.array([True]),
+                    [None],
+                )
+            )
+            balls += parts
+            spans.append((start_row, start_row + 2 * n_def + 1))
+            start_row += 2 * n_def + 1
+
+        race = loose_ball_race(future, LooseBalls.concat(balls), consts)
+        owner = np.concatenate(clean_owner)
+        mass = np.concatenate(clean_m)
+        cost_clean = branch_costs.cost_opp(future, np.concatenate(clean_pts), np.concatenate(clean_t), consts, model)
+        out = np.zeros(len(rows))
+        for j in range(len(rows)):
+            mine = owner == j
+            total = mass[mine].sum()
+            cost = float(mass[mine] @ cost_clean[mine])
+            # The three loose-ball branches race in one: each path carries its branch's mass.
+            loose = sum(branch_mass[j])
+            if loose > 1e-9:
+                cost += loose * branch_costs.race_outcome_cost(race.rows(*spans[j]), "pass", consts, model)
+                total += loose
+            out[j] = max(0.0, cost / total) if total > 1e-12 else 0.0
+        return out
+
+    # ---------------------------------------------------------------- shots
+
+    def shot_cost(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> float:
+        """``C`` of a shot: the mass-weighted mean over wide, woodwork, blocked, saved and held, saved and parried.
+        It can be negative."""
+        consts, model, tc = engine.consts, engine.model, self.tc
+        future = future if future is not None else FrameFuture(scene)
+        dfn = scene.defenders
+        gk = dfn.pos[np.argmax(dfn.is_gk)] if dfn.is_gk.any() else np.array([PITCH_X - 1.0, GOAL_Y])
+        keeper_kick = GOAL_VALUE * float(xt_opp_at(model.xt, *gk))
+        out = shot.outcome
+        w = shot.weights
+        off = shot.missed + (float(w @ out.off_target) if out is not None else 0.0)
+        if out is None:
+            return keeper_kick
+
+        branches: list[tuple[float, float]] = []
+        balls: list[LooseBalls] = []
+        spans: list[tuple[int, int, float]] = []
+        races_keeper: list[KeeperState | None] = []
+
+        def add(b: LooseBalls, m: float, keeper: KeeperState | None = None) -> None:
+            lo = sum(len(x.mass) for x in balls)
+            balls.append(b)
+            spans.append((lo, lo + len(b.mass), m))
+            races_keeper.append(keeper)
+
+        n = tc.deflection_samples
+        nodes = normal_nodes(n)
+        main = int(np.argmax(w))
+        path0 = shot.paths[main]
+        k_line = int(np.argmax(path0[:, 0] >= PITCH_X)) if (path0[:, 0] >= PITCH_X).any() else N_SAMPLES - 1
+        v_line = _velocity(path0, k_line)
+
+        # Woodwork: the part of the off-target spread that crosses within reach of a post or the bar.
+        wood_y, wood_z, wood_m = woodwork_bands(shot.aim, shot.sigma)
+        wood = min(float(wood_m.sum()), off)
+        if wood > 1e-6:
+            pick = stratified_rows(wood_m, n)
+            hit = woodwork_hit(wood_y[pick], wood_z[pick], np.repeat(v_line[None], n, 0), tc.contacts)
+            t_hit = np.full(n, SAMPLE_TIMES[k_line])
+            add(
+                LooseBalls.from_deflection(
+                    deflected_paths(hit.contact, hit.v_out, consts), t_hit, np.full(n, wood / n), True
+                ),
+                wood,
+            )
+        branches.append((off - wood, keeper_kick))
+
+        blocked = w * out.blocked
+        if blocked.sum() > 1e-6:
+            pick = stratified_rows(blocked, n)
+            ks = out.block_k[pick]
+            ball = shot.paths[pick, ks]
+            t_k = SAMPLE_TIMES[ks]
+            bodies = np.stack(
+                [future.at(float(t)).defenders.pos[b] for t, b in zip(t_k, out.blocker[pick], strict=True)]
+            )
+            v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
+            v_out = block_deflection(v_in, ball, bodies, tc.contacts, nodes)
+            mass = float(blocked.sum())
+            add(
+                LooseBalls.from_deflection(deflected_paths(ball, v_out, consts), t_k, np.full(n, mass / n), False),
+                mass,
+            )
+
+        saved = w * out.saved
+        if saved.sum() > 1e-6:
+            rows = np.flatnonzero((saved > 0) & (out.save_k >= 0))
+            ks = out.save_k[rows]
+            speed = np.linalg.norm(
+                np.stack([_velocity(shot.paths[i], k) for i, k in zip(rows, ks, strict=True)]), axis=1
+            )
+            held = held_share(speed, shot.paths[rows, ks, 2], tc)
+            branches.append((float(saved[rows] @ held), keeper_kick))
+            parried = np.zeros_like(saved)
+            parried[rows] = saved[rows] * (1 - held)
+            if parried.sum() > 1e-6:
+                pick = stratified_rows(parried, n)
+                ks = out.save_k[pick]
+                ball = shot.paths[pick, ks]
+                lateral = ball[:, 1] - gk[1]
+                v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
+                dive = np.stack([np.zeros(n), np.where(lateral >= 0, 1.0, -1.0)], -1)
+                v_out = parry_deflection(v_in, dive, tc.contacts)
+                keepers = [KeeperState((float(gk[0]), float(gk[1])), float(lat), consts, tc.t_up) for lat in lateral]
+                mass = float(parried.sum())
+                b = LooseBalls.from_deflection(
+                    deflected_paths(ball, v_out, consts), SAMPLE_TIMES[ks], np.full(n, mass / n), False, keepers
+                )
+                add(b, mass, keepers[int(np.argmax(np.abs(lateral)))])
+
+        cost = sum(m * c for m, c in branches)
+        total = sum(m for m, _ in branches)
+        if balls:
+            race = loose_ball_race(future, LooseBalls.concat(balls), consts)
+            shot_p = np.zeros(len(race.p_us))
+            for (lo, hi, _), keeper in zip(spans, races_keeper, strict=True):
+                ours = np.flatnonzero((race.point_row >= lo) & (race.point_row < hi) & (race.p_us > 1e-6))
+                if len(ours):
+                    t_mid = float(np.average(race.times[ours], weights=race.p_us[ours]))
+                    shot_p[ours] = rebound_shot_p(
+                        future.at(t_mid), race.points[ours], race.times[ours], keeper, consts
+                    )
+            # The loose-ball branches race in one: each path carries its branch's mass.
+            loose = sum(m for _, _, m in spans)
+            cost += loose * branch_costs.race_outcome_cost(replace(race, shot_p=shot_p), "shot", consts, model)
+            total += loose
+        return float(cost / total) if total > 1e-12 else keeper_kick
+
+
+def woodwork_bands(aim: tuple[float, float], sigma: float, cells: int = 8):
+    """Where the off-target spread crosses within reach of the woodwork: cell centres ``(y, z)`` across each post
+    and the bar, and the Gaussian mass of the shot's spread (centred on ``aim``) in each cell."""
+    reach = POST_RADIUS + BALL_RADIUS
+    edges = np.linspace(-reach, reach, cells + 1)
+    mid = 0.5 * (edges[1:] + edges[:-1])
+
+    def mass(lo, hi, mu):
+        scale = sigma * math.sqrt(2)
+        return 0.5 * (_erf((np.asarray(hi) - mu) / scale) - _erf((np.asarray(lo) - mu) / scale))
+
+    ys, zs, ms = [], [], []
+    under_bar = float(mass(0.0, BAR_Z, aim[1]))
+    for post in POST_Y:
+        ys.append(post + mid)
+        zs.append(np.full(cells, min(max(aim[1], 0.2), CROSSBAR - 0.1)))
+        ms.append(mass(post + edges[:-1], post + edges[1:], aim[0]) * under_bar)
+    # The bar: only above the crossbar's lower edge, so the band does not overlap the on-target mouth.
+    lo_z = np.maximum(BAR_Z + edges[:-1], CROSSBAR)
+    hi_z = np.maximum(BAR_Z + edges[1:], CROSSBAR)
+    across = float(mass(POST_Y[0], POST_Y[1], aim[0]))
+    ys.append(np.full(cells, min(max(aim[0], POST_Y[0] + 0.5), POST_Y[1] - 0.5)))
+    zs.append(0.5 * (lo_z + hi_z))
+    ms.append(mass(lo_z, hi_z, aim[1]) * across)
+    return np.concatenate(ys), np.concatenate(zs), np.concatenate(ms)
+
+
+def tree_engine(
+    consts: EngineConstants | None = None, model: ValueModel | None = None, tc: TreeConstants | None = None
+) -> Engine:
+    """An engine whose ``C`` comes from the event trees."""
+    return Engine(consts, model, EventTrees(tc or TreeConstants()))

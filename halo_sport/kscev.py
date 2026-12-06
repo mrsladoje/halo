@@ -10,8 +10,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 from functools import cache
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from halo_sport.scene_future import SceneFuture
 
 PITCH_X = 105.0
 PITCH_Y = 68.0
@@ -482,15 +486,20 @@ def _spin_vectors(kind: str, rps: float, n: int) -> np.ndarray:
     return vec
 
 
-def integrate_flight(speeds, angles_deg, spin: np.ndarray, ball: BallType, consts: EngineConstants) -> Trajectories:
-    """Integrate a batch of launches at 0.01 s steps (gravity, speed-dependent drag, Magnus, bounces, rolling)."""
+def integrate_flight(
+    speeds, angles_deg, spin: np.ndarray, ball: BallType, consts: EngineConstants, height=0.0
+) -> Trajectories:
+    """Integrate a batch of launches at 0.01 s steps (gravity, speed-dependent drag, Magnus, bounces, rolling).
+
+    ``height`` is the launch height: 0 for a kick, the contact height for a deflected ball.
+    """
     speeds = np.asarray(speeds, float)
     angles = np.radians(np.asarray(angles_deg, float))
     n = len(speeds)
     pos = np.zeros((n, 3))
-    pos[:, 2] = 0.0
+    pos[:, 2] = height
     vel = np.stack([speeds * np.cos(angles), np.zeros(n), speeds * np.sin(angles)], axis=1)
-    airborne = vel[:, 2] > 0
+    airborne = (vel[:, 2] > 0) | (pos[:, 2] > 0)
     bounced = np.zeros(n, bool)
     rolling = ~airborne
     landing = np.full(n, np.nan)
@@ -733,7 +742,13 @@ def control_chance(base, arrival_speed, arrival_height, bouncing, runner_speed, 
 
 @dataclass(frozen=True)
 class PassOutcome:
-    """Per path: success chance, receiver, arrival sample, and the failure location weights over samples."""
+    """Per path: success chance, receiver, arrival sample, and the failure location weights over samples.
+
+    The pass event tree reads the split of the whole path mass: ``intercept[k]`` is the chance a defender is first to
+    the ball at sample ``k`` (the arrival sample included), ``reach`` the chance the receiver is first at the arrival,
+    ``control`` his control chance, and ``unclaimed`` the chance nobody plays the ball at the arrival.
+    ``intercept.sum(1) + reach + unclaimed == 1``.
+    """
 
     p: np.ndarray
     receiver: np.ndarray
@@ -741,6 +756,10 @@ class PassOutcome:
     fail_weights: np.ndarray
     offside: np.ndarray
     samples: np.ndarray
+    intercept: np.ndarray
+    reach: np.ndarray
+    control: np.ndarray
+    unclaimed: np.ndarray
 
 
 def _reach_where_relevant(team: Team, xy: np.ndarray, needed: np.ndarray, t_ball: np.ndarray, consts) -> np.ndarray:
@@ -825,7 +844,15 @@ def evaluate_passes(
     weights = np.where(k <= arrival[:, None], first_reach, 0.0)
     weights[rows, arrival] += np.maximum(0.0, 1 - weights.sum(axis=1) - p)
     weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-12)
-    return PassOutcome(p, receiver, samples[arrival], weights, offside, samples)
+
+    clear_at = clear_before[rows, arrival]
+    first_at = first[receiver, rows, arrival]
+    defender_at = 1 - np.prod(1 - pi_def[:, rows, arrival], axis=0)
+    after = np.concatenate([clear_before[:, 1:], clear_before[:, -1:]], axis=1)
+    intercept = np.where(k < arrival[:, None], clear_before - after, 0.0)
+    intercept[rows, arrival] = clear_at * (1 - first_at) * defender_at
+    unclaimed = clear_at * (1 - first_at) * (1 - defender_at)
+    return PassOutcome(p, receiver, samples[arrival], weights, offside, samples, intercept, reach_p, ctrl, unclaimed)
 
 
 def calibrated_pass_p(p: float, mapping: tuple[float, float, float]) -> float:
@@ -857,14 +884,24 @@ def keeper_need_time(lateral: np.ndarray, consts: EngineConstants) -> np.ndarray
 
 @dataclass(frozen=True)
 class ShotOutcome:
+    """Per path: ``P`` and the chance of each failure mode, plus where they happen. ``blocker`` is the defender
+    most likely to block and ``block_k`` the sample of his best chance; ``save_k`` is the sample where the ball crosses
+    the goalkeeper's line (``-1`` when it never does)."""
+
     p: np.ndarray
     off_target: np.ndarray
     blocked: np.ndarray
     saved: np.ndarray
+    blocker: np.ndarray
+    block_k: np.ndarray
+    save_k: np.ndarray
 
 
-def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants) -> ShotOutcome:
-    """Per path ``(n, S, 3)``: on target, not blocked, not saved; also the chance of each failure mode."""
+def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, keeper_delay=0.0) -> ShotOutcome:
+    """Per path ``(n, S, 3)``: on target, not blocked, not saved; also the chance of each failure mode.
+
+    ``keeper_delay`` (scalar or per path) is added to the goalkeeper's need time: a keeper still on the ground.
+    """
     n = len(paths)
     xy = paths[..., :2]
     z = paths[..., 2]
@@ -893,8 +930,15 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants) -> 
     timed = _logistic(t - t_need, consts.block_timing_scale) * (z[None] <= consts.playable_height)
     chance = np.where(before_goal[None], np.maximum(np.where(in_way, consts.block_body_chance, 0.0), timed), 0.0)
     block = 1.0 - np.prod(1.0 - chance.max(axis=2), axis=0) if outfield.any() else np.zeros(n)
+    blocker = np.zeros(n, int)
+    block_k = np.zeros(n, int)
+    if outfield.any():
+        best = np.argmax(chance.max(axis=2), axis=0)
+        block_k = np.argmax(chance[best, rows], axis=1)
+        blocker = np.flatnonzero(outfield)[best]
 
     save = np.zeros(n)
+    save_k = np.full(n, -1)
     if dfn.is_gk.any():
         gk = dfn.pos[np.argmax(dfn.is_gk)]
         d_gk = gk[0] - xy[..., 0]
@@ -903,12 +947,15 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants) -> 
         y_c = xy[rows, g, 1]
         z_c = z[rows, g]
         t_c = SAMPLE_TIMES[g]
-        need = keeper_need_time(y_c - gk[1], consts)
+        need = keeper_need_time(y_c - gk[1], consts) + keeper_delay
         save = np.where(
             reaches & (z_c <= consts.keeper_reach_height), _logistic(t_c - need, consts.keeper_timing_scale), 0.0
         )
+        save_k = np.where(reaches, g, -1)
     p = on_target * (1 - block) * (1 - save)
-    return ShotOutcome(p, ~on_target * 1.0, on_target * block, on_target * (1 - block) * save)
+    return ShotOutcome(
+        p, ~on_target * 1.0, on_target * block, on_target * (1 - block) * save, blocker, block_k, save_k
+    )
 
 
 def default_shot_aims() -> list[tuple[float, float]]:
@@ -1037,29 +1084,59 @@ def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, mo
 # --------------------------------------------------------------------------------------------------------------------
 
 
-class Engine:
-    """Labels options of a scene; holds the constants and the value model."""
+@dataclass(frozen=True)
+class ShotContext:
+    """One shot option after its launch choice: the quadrature paths, their weights and outcomes, the off-target
+    weight of quadrature points with no path, and the aim ``(y, z)`` and execution spread they came from."""
 
-    def __init__(self, consts: EngineConstants | None = None, model: ValueModel | None = None):
+    paths: np.ndarray
+    weights: np.ndarray
+    outcome: ShotOutcome | None
+    missed: float
+    aim: tuple[float, float]
+    sigma: float
+
+
+class FailureTrees(Protocol):
+    """The event trees that give ``C`` (PRD §6.1); ``halo_sport.event_trees.EventTrees`` implements them."""
+
+    def pass_costs(
+        self, engine: Engine, scene: Scene, future: SceneFuture | None, placed: PlacedPaths, outcome: PassOutcome, rows
+    ) -> np.ndarray: ...
+
+    def shot_cost(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> float: ...
+
+
+class Engine:
+    """Labels options of a scene; holds the constants, the value model, and the event trees that give ``C``.
+
+    Without ``trees``, ``C`` comes from the closed-form loss points and shot outcome shares.
+    """
+
+    def __init__(
+        self, consts: EngineConstants | None = None, model: ValueModel | None = None, trees: FailureTrees | None = None
+    ):
         self.consts = consts or EngineConstants()
         self.model = model or ValueModel()
+        self.trees = trees
 
-    def label(self, scene: Scene, options: list[Option]) -> list[OptionLabel]:
-        """Labels of every option. Pass options share one batched evaluation per stage."""
+    def label(self, scene: Scene, options: list[Option], future: SceneFuture | None = None) -> list[OptionLabel]:
+        """Labels of every option. Pass options share one batched evaluation per stage. The event trees read the
+        players at each branch end from ``future`` (the frame at the pass when it is ``None``)."""
         labels: list[OptionLabel | None] = [None] * len(options)
         passes = []
         for i, option in enumerate(options):
             ball = BALL_TYPES[option.ball_type]
             if ball.is_shot:
-                labels[i] = self._label_shot(scene, option, ball)
+                labels[i] = self._label_shot(scene, option, ball, future)
             else:
                 passes.append(i)
-        for i, label in zip(passes, self._label_passes(scene, [options[i] for i in passes]), strict=True):
+        for i, label in zip(passes, self._label_passes(scene, [options[i] for i in passes], future), strict=True):
             labels[i] = label
         return labels
 
-    def label_option(self, scene: Scene, option: Option) -> OptionLabel:
-        return self.label(scene, [option])[0]
+    def label_option(self, scene: Scene, option: Option, future: SceneFuture | None = None) -> OptionLabel:
+        return self.label(scene, [option], future)[0]
 
     def _quadrature_paths(self, ball_name, launch_idx, origin, aim, sigma) -> PlacedPaths:
         """One launch aimed at the 9 quadrature points around ``aim`` (lateral by along-path offsets)."""
@@ -1072,7 +1149,7 @@ class Engine:
         targets[too_close] = origin + along
         return place_paths(ball_name, np.full(len(targets), launch_idx), origin, targets, self.consts)
 
-    def _label_passes(self, scene: Scene, options: list[Option]) -> list[OptionLabel]:
+    def _label_passes(self, scene: Scene, options: list[Option], future: SceneFuture | None) -> list[OptionLabel]:
         """Pass labels: choose each option's launch on its nominal paths, then average ``P`` over execution error."""
         consts = self.consts
         origin = scene.ball.astype(float)
@@ -1114,12 +1191,17 @@ class Engine:
         q_p = quad.p.reshape(len(live), len(QUAD_WEIGHTS)) @ QUAD_WEIGHTS
 
         # The centre quadrature node is the nominal path: its arrival and loss points give V and C.
+        centre = np.arange(len(live)) * len(QUAD_WEIGHTS) + _QUAD_CENTRE
+        tree_c = None if self.trees is None else self.trees.pass_costs(self, scene, future, q_placed, quad, centre)
         for k, ((i, *_), (_, launch), p) in enumerate(zip(live, picks, q_p, strict=True)):
-            row = k * len(QUAD_WEIGHTS) + _QUAD_CENTRE
-            labels[i] = self._pass_label(scene, q_placed.pos[row], quad, row, float(p), launch)
+            row = int(centre[k])
+            c = None if tree_c is None else float(tree_c[k])
+            labels[i] = self._pass_label(scene, q_placed.pos[row], quad, row, float(p), launch, c)
         return labels
 
-    def _pass_label(self, scene, path, nominal: PassOutcome, pick: int, p: float, launch) -> OptionLabel:
+    def _pass_label(
+        self, scene, path, nominal: PassOutcome, pick: int, p: float, launch, tree_c: float | None = None
+    ) -> OptionLabel:
         """``V`` at the arrival point and ``C`` over the places the ball can be lost, for the chosen launch."""
         consts = self.consts
         receiver = int(nominal.receiver[pick])
@@ -1133,7 +1215,11 @@ class Engine:
             c = float(min(consts.value_cap, 100 * xt_opp_at(self.model.xt, *scene.attackers.pos[receiver])))
         else:
             v = pass_value(scene, arrival, t_arr, consts, self.model)
-            c = pass_failure_cost(scene, path[nominal.samples, :2], nominal.fail_weights[pick], consts, self.model)
+            c = (
+                pass_failure_cost(scene, path[nominal.samples, :2], nominal.fail_weights[pick], consts, self.model)
+                if tree_c is None
+                else max(0.0, tree_c)
+            )
         return OptionLabel(
             p,
             v,
@@ -1170,7 +1256,7 @@ class Engine:
             return idx, np.zeros((0, N_SAMPLES, 3))
         return idx, place_paths(ball.name, idx, origin, target, self.consts).pos
 
-    def _label_shot(self, scene: Scene, option: Option, ball: BallType) -> OptionLabel:
+    def _label_shot(self, scene: Scene, option: Option, ball: BallType, future: SceneFuture | None) -> OptionLabel:
         """Shot label: the aim and speed with the highest nominal ``P``, then ``P`` and the failure modes averaged
         over execution error in the goal plane."""
         consts = self.consts
@@ -1201,6 +1287,7 @@ class Engine:
             weights.append(w)
         modes = {"off_target": missed, "blocked": 0.0, "saved": 0.0}
         p = 0.0
+        out = None
         if q_paths:
             out = evaluate_shots(scene, np.stack(q_paths), consts)
             w = np.array(weights)
@@ -1208,7 +1295,18 @@ class Engine:
             modes["off_target"] += float(w @ out.off_target)
             modes["blocked"] = float(w @ out.blocked)
             modes["saved"] = float(w @ out.saved)
-        c = shot_cost(scene, modes, consts, self.model)
+        if self.trees is None:
+            c = shot_cost(scene, modes, consts, self.model)
+        else:
+            shot = ShotContext(
+                np.stack(q_paths) if q_paths else np.zeros((0, N_SAMPLES, 3)),
+                np.array(weights),
+                out,
+                missed,
+                (float(aim[0]), float(aim[1])),
+                sigma,
+            )
+            c = self.trees.shot_cost(self, scene, future, shot)
         return OptionLabel(
             p,
             GOAL_VALUE,
@@ -1222,4 +1320,4 @@ class Engine:
 
 def with_constants(engine: Engine, **changes) -> Engine:
     """A copy of ``engine`` with some constants changed (fits and tests use it)."""
-    return Engine(replace(engine.consts, **changes), engine.model)
+    return Engine(replace(engine.consts, **changes), engine.model, engine.trees)
