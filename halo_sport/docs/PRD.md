@@ -243,13 +243,13 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 **Value and cost** (unit: goals per 100 possessions; a goal = 100)
 
-- `V` (value if it works): `min(95, 100 × xT(arrival point) × PitchControl_att(arrival point) × exp(β_v · (DefendersBeaten − DB̄)))` for a pass; 100 for a goal.
+- `V` (value if it works): `min(95, 100 × xT(arrival point) × PitchControl_att(arrival point) × exp(β_v · DefendersBeaten) / Z_v(cell))` for a pass; 100 for a goal.
   - `DefendersBeaten`: the number of opponent outfield players who cannot reach a goal-side position (on the line from the arrival point to the centre of the goal) before the receiver's first touch, with the reach-time model above.
-  - `DB̄` is the mean `DefendersBeaten` of completed passes that arrive in the same xT cell, measured on the 21 calibration matches. xT already holds the average defence of its cell, so the term is centred: an average pass keeps its xT value, and only a better or worse defence shape than the cell average changes it. The exponential keeps `V` positive.
-  - `β_v` is fitted by logistic regression of an own shot within 10 s on the centred count, with `ln(xT × PitchControl)` as a fixed offset, on completed passes in the 21 calibration matches (start 0.25).
+  - `Z_v(cell)` is the mean of `exp(β_v · DefendersBeaten)` over completed passes that arrive in the same xT cell, measured on the 21 calibration matches; a cell with fewer than 30 such passes (DEFAULT) uses the mean over all cells. xT already holds the average defence of its cell, so the term is normalized: its mean in each cell is exactly 1, an average pass keeps its xT value, and only a better or worse defence shape than the cell average changes it. The normalizer is the mean of the exponential, not the exponential of the mean count, because `exp` is convex: a centred exponent alone gives a cell mean above 1 (Jensen's inequality). The exponential keeps `V` positive.
+  - `β_v` is fitted first, by logistic regression of an own shot within 10 s on the count minus its cell mean, with `ln(xT × PitchControl)` as a fixed offset, on completed passes in the 21 calibration matches (start 0.25).
   - The cap of 95 (DEFAULT) keeps every pass below a goal.
 - **Player movement around the pass:** during the ball flight, every player moves by the reach-time model (reaction delay, acceleration, deceleration, top speed), so players turn and run toward the ball. After the arrival, the engine simulates no further movement: xT holds what real teams do next on average, and `DefendersBeaten` holds the shape of this defence at the arrival.
-- `C` of a pass (cost if it fails): `min(95, 100 × Σ_k w_def(k) × xT_opp(interception point k) × exp(β · (DefendersOutOfPosition − DOP̄)))`. `DOP̄` is the mean `DefendersOutOfPosition` of turnovers in the same xT cell, and β is fitted the same way as `β_v`, on turnover-to-opponent-shot-within-10 s on the 21 calibration matches (start 0.25). `DefendersOutOfPosition` is the number of our outfield players ahead of the interception point who cannot get back goal-side of it within 3 s (DEFAULT), with the reach-time model. `C` of a pass is never negative.
+- `C` of a pass (cost if it fails): `min(95, 100 × Σ_k w_def(k) × xT_opp(interception point k) × exp(β · DefendersOutOfPosition) / Z_c(cell))`. `Z_c(cell)` is the mean of `exp(β · DefendersOutOfPosition)` over turnovers in the same xT cell, with the same 30-turnover fallback, and β is fitted the same way as `β_v`, on turnover-to-opponent-shot-within-10 s on the 21 calibration matches (start 0.25). `DefendersOutOfPosition` is the number of our outfield players ahead of the interception point who cannot get back goal-side of it within 3 s (DEFAULT), with the reach-time model. `C` of a pass is never negative.
 - `C` of a shot is the expected result over the ways a shot fails, and it can be negative: a failed shot near goal often still gains, through a corner or a rebound that an attacker reaches.
   - `C_shot = Σ_o q_o × cost_o`, where `q_o` is the share of outcome `o` given how the shot fails (off target, blocked, or saved; the engine gives the chance of each).
   - Outcomes and their costs:
@@ -257,7 +257,7 @@ For each aim point and type, the engine picks the launch values in the range tha
     | Outcome | `cost_o` |
     | --- | --- |
     | Goal kick, or the keeper holds the ball | `100 × xT_opp(the keeper's position)` |
-    | Loose ball or rebound to an opponent | `min(95, 100 × xT_opp(rebound point) × exp(β · (DefendersOutOfPosition − DOP̄)))` |
+    | Loose ball or rebound to an opponent | `min(95, 100 × xT_opp(rebound point) × exp(β · DefendersOutOfPosition) / Z_c(cell))` |
     | Corner kick | `−100 × (goals within 10 s of a corner)` |
     | Loose ball or rebound to an attacker | `−100 × (goals from rebound shots per rebound)` |
 
@@ -291,7 +291,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - The same shot with 2 attackers within 11 m of goal has a lower `C` than with none.
 - `C` of a pass is never negative; `C` of a shot from 8 m with 2 attackers near goal is negative.
 - `V` of a pass rises when a defender who was goal-side of the arrival point is moved out of reach.
-- `V` and `C` of a pass stay in [0, 95]. On the calibration passes, the mean of `exp(β_v · (DefendersBeaten − DB̄))` in each xT cell is within 1 ± 0.05.
+- `V` and `C` of a pass stay in [0, 95]. On the calibration passes, the mean of `exp(β_v · DefendersBeaten) / Z_v(cell)` in each xT cell is 1 within 1e-6, and on the calibration turnovers the same holds for the `C` term with `Z_c`. A unit test checks both.
 - Curve never exceeds the spin cap.
 - One decision with 8 options evaluates in ≤ 20 ms on CPU.
 
@@ -690,7 +690,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Shortcut learning | The model learns "pick riskiest", "go forward", "shoot", or "pick option 1" | Balanced traps; random option order; 5-rule and position-rule check (Gate 1b); `R_vc` supervises `V` and `C` directly |
 | Reward hacking | GRPO raises `R` without skill: parser gaps, hedged `p`, growing free text, or engine errors the model learns to use | Strict parser; hack test (Gate 1b); training monitors with stop rules, including the real-pass monitor set (§6.3); Gate 3 needs no open alarm |
 | Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot `C` over measured failure outcomes, split by attackers near goal; `C` of a shot can be negative (§6.1) |
-| Defence shape ignored after the pass | xT is an average and does not see this defence | Centred `DefendersBeaten` term in `V`, capped below a goal (§6.1); `V` checked against SkillCorner EPV (§6.2) |
+| Defence shape ignored after the pass | xT is an average and does not see this defence | Normalized `DefendersBeaten` term in `V`, capped below a goal (§6.1); `V` checked against SkillCorner EPV (§6.2) |
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; promotion needs all three |
 | Broadcast tracking noise | SkillCorner positions come from video; off-camera players are extrapolated | Kinematics fitted on optical IDSSE only; decision moments need detected players near the ball (§6.2) |
 | Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit on the calibration matches, check on the held-out matches (Gate 1a) |
@@ -753,5 +753,5 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Measured per-player acceleration, not role guesses | Tracking data gives the real values |
 | Shot cost over measured failure outcomes, sign allowed | Corners and rebounds make some failed shots a gain; a cost that is never negative would push the model away from good shots |
 | Defence shape through `DefendersBeaten`, not a formation model | A formation model needs its own validation; the reach-time model already gives who can get goal-side |
-| Defence terms centred on the xT cell average and multiplied with an exponential | xT already holds the average defence, so an uncentred term counts it twice and can lift a pass above a goal |
+| Defence terms as an exponential divided by its xT cell mean | xT already holds the average defence, so an unnormalized term counts it twice and can lift a pass above a goal; dividing by the mean of the exponential keeps each cell mean at exactly 1 |
 | Real-pass monitor set from the calibration matches | It shows engine exploitation during training without touching the held-out evaluation |
