@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -40,6 +41,16 @@ OUT_DIR = td.CACHE / "movement"
 IDSSE_VAL = "J03WR9"
 SC_VAL = td.SC_CALIBRATION[-1]
 TRAIN_MATCHES = [m for m in td.IDSSE_MATCHES if m != IDSSE_VAL] + [m for m in td.SC_CALIBRATION if m != SC_VAL]
+# The SkillCorner 2019/20 release (pretraining only, outside all three match sets): the last commit of the opendata
+# repository before it was replaced by the 2024/25 release.
+SC2019_COMMIT = "741bdb7^"
+SC2019_MATCHES = ("2068", "2269", "2417", "2440", "2841", "3442", "3518", "3749", "4039")
+SC2019_DIR = td.CACHE / "skillcorner2019"
+SC2019_GROUP = {
+    "GK": "goalkeeper", "CB": "centre_back", "LCB": "centre_back", "RCB": "centre_back", "LB": "full_back",
+    "RB": "full_back", "LWB": "full_back", "RWB": "full_back", "DM": "midfield", "CM": "midfield", "AM": "midfield",
+    "LM": "wide", "RM": "wide", "LW": "wide", "RW": "wide", "CF": "forward", "LF": "forward", "RF": "forward",
+}  # fmt: skip
 VAL_MATCHES = [IDSSE_VAL, SC_VAL]
 
 HZ = 10.0
@@ -49,6 +60,8 @@ VEL_FRAMES = 3  # past 0.3 s, as Tracking.velocity
 SLOT_WINDOW = int(60 * HZ)
 SLOT_MIN = int(5 * HZ)
 MAX_TEAM = 11
+MIN_TEAM = 9  # players of each team in a window
+MIN_TEAM_SC2019 = 6  # the 2019/20 broadcast view: fewer players are in view
 N_TOKENS = 2 * MAX_TEAM
 OWN_RADIUS = 1.5
 SPEED_CLAMP = 11.5
@@ -207,8 +220,74 @@ def kick_frames_idsse(tr: td.Tracking, cols: np.ndarray, factor: float) -> np.nd
     return np.unique(np.round(np.array(kicks) / factor).astype(int))
 
 
+def _sc2019_json(match: str, name: str) -> list | dict:
+    """One file of the 2019/20 release, read once from the pinned commit of the SkillCorner repository clone."""
+    cached = SC2019_DIR / f"{match}_{name}"
+    if not cached.exists():
+        SC2019_DIR.mkdir(parents=True, exist_ok=True)
+        blob = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(td.SKILLCORNER.parent),
+                "cat-file",
+                "-p",
+                f"{SC2019_COMMIT}:data/matches/{match}/{name}",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        cached.write_bytes(blob)
+    return json.loads(cached.read_text())
+
+
+def skillcorner2019_match(match: str) -> Match10:
+    """A SkillCorner 2019/20 broadcast match (pretraining only). Players out of the camera view are absent, so they
+    are not detected; a kick is the last frame of a player's possession."""
+    meta = _sc2019_json(match, "match_data.json")
+    frames = _sc2019_json(match, "structured_data.json")
+    home = meta["home_team"]["id"]
+    players = list(meta["players"])
+    col = {p["trackable_object"]: j for j, p in enumerate(players)}
+    team_of = {p["trackable_object"]: 0 if p["team_id"] == home else 1 for p in players}
+    ball_id = meta["ball"]["trackable_object"]
+    half = np.array([meta["pitch_length"] / 2, meta["pitch_width"] / 2])
+    n, m = len(frames), len(players)
+    pos = np.full((n, m, 2), np.nan)
+    ball = np.full((n, 3), np.nan)
+    period = np.zeros(n, np.int8)
+    owner = np.full(n, -1, np.int8)
+    holder = np.full(n, -1)
+    for i, fr in enumerate(frames):
+        period[i] = fr["period"] or 0
+        group = fr["possession"]["group"]
+        if group is not None:
+            owner[i] = 0 if group == "home team" else 1
+        obj = fr["possession"]["trackable_object"]
+        if obj in col:
+            holder[i] = obj
+            owner[i] = team_of[obj]
+        for d in fr["data"]:
+            obj = d.get("trackable_object")
+            if obj == ball_id:
+                ball[i] = (d["x"] + half[0], d["y"] + half[1], d.get("z") or 0.0)
+            elif obj in col:
+                pos[i, col[obj]] = (d["x"] + half[0], d["y"] + half[1])
+    ends = np.flatnonzero((holder[:-1] >= 0) & (holder[1:] != holder[:-1]))
+    ball_in = (ball[:, 0] > -PITCH_SLACK) & (ball[:, 0] < PITCH_X + PITCH_SLACK)
+    live = (period > 0) & ~np.isnan(ball[:, 0]) & ball_in
+    acronym = [p["player_role"]["acronym"] for p in players]
+    return Match10(
+        match, "skillcorner2019", pos, ~np.isnan(pos[..., 0]), ball, period, live, owner,
+        np.array([team_of[p["trackable_object"]] for p in players], np.int8), np.array([a == "GK" for a in acronym]),
+        np.array([SC2019_GROUP.get(a, "") for a in acronym]), kick_frames_skillcorner(ends),
+    )  # fmt: skip
+
+
 def load_match(match: str) -> Match10:
-    return idsse_match(match) if match in td.IDSSE_MATCHES else skillcorner_match(match)
+    if match in td.IDSSE_MATCHES:
+        return idsse_match(match)
+    return skillcorner2019_match(match) if match in SC2019_MATCHES else skillcorner_match(match)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -334,7 +413,8 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     sign = ms.signs[(team, int(m.period[a]))]
     att = np.flatnonzero(ms.present[a] & (m.team == team) & ms.present[a - VEL_FRAMES])
     dfn = np.flatnonzero(ms.present[a] & (m.team != team) & ms.present[a - VEL_FRAMES])
-    if not (9 <= len(att) <= MAX_TEAM and 9 <= len(dfn) <= MAX_TEAM):
+    lo = MIN_TEAM_SC2019 if m.source == "skillcorner2019" else MIN_TEAM
+    if not (lo <= len(att) <= MAX_TEAM and lo <= len(dfn) <= MAX_TEAM):
         return None
     cols = np.concatenate([att, dfn])
     xy = (m.pos[a, cols] - centre) * sign + centre

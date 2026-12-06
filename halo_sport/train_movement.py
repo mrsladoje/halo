@@ -158,6 +158,15 @@ class TorchNet(torch.nn.Module):
         out = (y @ self.p("head.w") + self.p("head.b")).reshape(b, n_knots, n, N_MODES, 5)
         return logits, out.permute(0, 3, 1, 2, 4)
 
+    def load_weights(self, path: str) -> None:
+        """Start from saved weights; their network config must match this one's."""
+        with np.load(path, allow_pickle=False) as z:
+            if weight_shapes(json.loads(str(z["config"]))) != weight_shapes(self.config):
+                raise ValueError(f"{path} holds another network shape than this run's config")
+            with torch.no_grad():
+                for name in weight_shapes(self.config):
+                    self.p(name).copy_(torch.from_numpy(z[name]))
+
     def export(self) -> dict[str, np.ndarray]:
         return {name: self.p(name).detach().cpu().numpy().astype(np.float32) for name in weight_shapes(self.config)}
 
@@ -380,7 +389,10 @@ def train(args) -> None:
     if args.epochs <= args.wta_epochs:
         raise ValueError(f"--epochs {args.epochs} leaves no epoch after the {args.wta_epochs} winner-takes-all epochs")
     _say(f"train windows {len(tr)}, inner-validation windows {len(va)}, device {device}")
-    net = TorchNet(config, args.seed).to(device)
+    net = TorchNet(config, args.seed)
+    if args.init:
+        net.load_weights(args.init)
+    net = net.to(device)
     n_params = sum(p.numel() for p in net.parameters())
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = max(1, min(len(tr), args.epoch_size) // args.batch)
@@ -447,6 +459,7 @@ def train(args) -> None:
                 "vel_weight",
                 "mean_weight",
                 "select",
+                "init",
                 "patience",
                 "seed",
                 "tau_obs",
@@ -474,6 +487,7 @@ def main() -> None:
     t.add_argument("--wta-epochs", type=int, default=1)
     t.add_argument("--vel-weight", type=float, default=0.1)
     t.add_argument("--mean-weight", type=float, default=0.0)
+    t.add_argument("--init", help="start from these weights (.npz) instead of a random network")
     t.add_argument("--select", choices=("nll", "fde"), default="nll", help="early stopping and checkpoint score")
     t.add_argument("--patience", type=int, default=3)
     t.add_argument("--seed", type=int, default=0)
