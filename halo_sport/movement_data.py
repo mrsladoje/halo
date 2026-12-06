@@ -287,78 +287,122 @@ def _pad(x: np.ndarray, extra: int, fill=0.0) -> np.ndarray:
     return np.concatenate([x, np.full((extra,) + x.shape[1:], fill, x.dtype)])
 
 
-def build_windows(m: Match10) -> dict[str, np.ndarray]:
-    """Every training window of one match, in the frame where the team in possession attacks towards x = 105."""
-    kin = group_kinematics()
-    lpt, clock = last_owner(m.owner)
-    slots, _ = slot_offsets(m, lpt)
-    signs = attack_signs(m)
+@dataclass(frozen=True)
+class MatchState:
+    """What every window of one match reads: the last team in possession, the transition clock, the slots and the
+    attack sign per team and period."""
+
+    m: Match10
+    kin: dict
+    lpt: np.ndarray
+    clock: np.ndarray
+    slots: np.ndarray
+    signs: dict
+    present: np.ndarray
+
+    @classmethod
+    def build(cls, m: Match10) -> MatchState:
+        lpt, clock = last_owner(m.owner)
+        slots, _ = slot_offsets(m, lpt)
+        return cls(m, group_kinematics(), lpt, clock, slots, attack_signs(m), ~np.isnan(m.pos[..., 0]))
+
+
+@dataclass(frozen=True)
+class Window:
+    """One anchor: the scene and context the movement model reads, the real ball path from the anchor, the training
+    features (with the real ball, not the passer, as the ball), and the real future displacements."""
+
+    scene: Scene
+    context: SceneContext
+    path: BallPath
+    on_ball: bool
+    cols: np.ndarray
+    kin: np.ndarray  # (players, 3) top speed, acceleration, deceleration
+    feats: np.ndarray
+    ball_feats: np.ndarray
+    target: np.ndarray  # (N_FUTURE, players, 2) displacement from the anchor
+    tmask: np.ndarray  # (N_FUTURE, players) detected and present
+
+
+def anchor_window(ms: MatchState, a: int) -> Window | None:
+    m = ms.m
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    team = int(ms.lpt[a])
+    sign = ms.signs[(team, int(m.period[a]))]
+    att = np.flatnonzero(ms.present[a] & (m.team == team) & ms.present[a - VEL_FRAMES])
+    dfn = np.flatnonzero(ms.present[a] & (m.team != team) & ms.present[a - VEL_FRAMES])
+    if not (9 <= len(att) <= MAX_TEAM and 9 <= len(dfn) <= MAX_TEAM):
+        return None
+    cols = np.concatenate([att, dfn])
+    xy = (m.pos[a, cols] - centre) * sign + centre
+    vel = (m.pos[a, cols] - m.pos[a - VEL_FRAMES, cols]) * HZ / VEL_FRAMES * sign
+    ball_xy = (m.ball[a, :2] - centre) * sign + centre
+    holder = np.flatnonzero(np.linalg.norm(xy[: len(att)] - ball_xy, axis=1) <= OWN_RADIUS)
+    on_ball = bool(m.owner[a] == team and len(holder) > 0)
+    passer = int(holder[np.argmin(np.linalg.norm(xy[holder] - ball_xy, axis=1))]) if on_ball else 0
+    k = np.array([ms.kin.get(str(g), ms.kin[""]) for g in m.group[cols]])
+    ia, idf = np.arange(len(att)), np.arange(len(att), len(cols))
+    scene = Scene(_team(xy[ia], vel[ia], k[ia], m.is_gk[att]), _team(xy[idf], vel[idf], k[idf], m.is_gk[dfn]), passer)
+    ball_vel = (m.ball[a] - m.ball[a - VEL_FRAMES]) * HZ / VEL_FRAMES * np.array([sign, sign, 1.0])
+    context = SceneContext(ms.slots[a, att] * sign, ms.slots[a, dfn] * sign, float(ms.clock[a]), ball_vel,
+                           float(m.ball[a, 2]))  # fmt: skip
+    feats = player_features(scene, context)
+    if not on_ball:
+        feats[:, 6] = 0.0
+    b = ball_features(scene, context)
+    b[:2] = ball_xy / centre - 1  # the ball itself, not the player nearest to it
+    feats[:, 12:14] = (np.concatenate([scene.attackers.pos, scene.defenders.pos]) - ball_xy) / 30.0
+    fut = m.ball[a : a + N_FUTURE + 1].astype(float)
+    fut_xy = (fut[:, :2] - centre) * sign + centre
+    xyz = np.column_stack([fut_xy, fut[:, 2]])
+    poss = np.where(m.owner[a : a + N_FUTURE + 1] == team, POSSESSION_OURS,
+                    np.where(m.owner[a : a + N_FUTURE + 1] >= 0, POSSESSION_THEIRS, POSSESSION_LOOSE))  # fmt: skip
+    path = BallPath(np.arange(N_PATH) * PATH_DT, xyz, np.gradient(xyz, PATH_DT, axis=0), poss.astype(np.int64))
+    tgt = (m.pos[a + 1 : a + N_FUTURE + 1, cols] - centre) * sign + centre
+    tmask = m.detected[a + 1 : a + N_FUTURE + 1, cols] & ~np.isnan(tgt[..., 0])
+    return Window(scene, context, path, on_ball, cols, k, feats, b, np.nan_to_num(tgt - xy[None]), tmask)
+
+
+def anchors(ms: MatchState) -> tuple[np.ndarray, np.ndarray]:
+    """The anchor frames (every 0.2 s plus kicks) whose window keeps the ball in play and in one period from 0.3 s
+    before to 4.0 s after, and whether each is a kick."""
+    m = ms.m
     n = len(m.pos)
-    present = ~np.isnan(m.pos[..., 0])
     ok_frame = m.live & (m.period > 0) & ~np.isnan(m.ball[:, 0])
-    # A window is usable when the ball stays in play and in one period from 0.3 s before to 4.0 s after the anchor.
     bad = np.concatenate([[0], np.cumsum(~ok_frame)])
     f = np.arange(VEL_FRAMES, n - N_FUTURE - 1)
     clean = (bad[f + N_FUTURE + 1] - bad[f - VEL_FRAMES]) == 0
     clean &= m.period[f - VEL_FRAMES] == m.period[f + N_FUTURE]
-    clean &= lpt[f] >= 0
+    clean &= ms.lpt[f] >= 0
     regular = (f % ANCHOR_STEP) == 0
     kick = np.isin(f, m.kicks)
-    anchors = f[clean & (regular | kick)]
-    is_kick = np.isin(anchors, m.kicks)
-    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    found = f[clean & (regular | kick)]
+    return found, np.isin(found, m.kicks)
+
+
+def build_windows(m: Match10) -> dict[str, np.ndarray]:
+    """Every training window of one match, in the frame where the team in possession attacks towards x = 105."""
+    ms = MatchState.build(m)
     out: dict[str, list] = {k: [] for k in ("feats", "mask", "ball", "path", "pos", "vel", "kin", "target", "tmask",
                                              "is_kick", "frame", "is_gk")}  # fmt: skip
-    for a, kicked in zip(anchors, is_kick, strict=True):
-        team = int(lpt[a])
-        sign = signs[(team, int(m.period[a]))]
-        att = np.flatnonzero(present[a] & (m.team == team) & present[a - VEL_FRAMES])
-        dfn = np.flatnonzero(present[a] & (m.team != team) & present[a - VEL_FRAMES])
-        if not (9 <= len(att) <= MAX_TEAM and 9 <= len(dfn) <= MAX_TEAM):
+    for a, kicked in zip(*anchors(ms), strict=True):
+        w = anchor_window(ms, int(a))
+        if w is None:
             continue
-        cols = np.concatenate([att, dfn])
-        xy = (m.pos[a, cols] - centre) * sign + centre
-        vel = (m.pos[a, cols] - m.pos[a - VEL_FRAMES, cols]) * HZ / VEL_FRAMES * sign
-        ball_xy = (m.ball[a, :2] - centre) * sign + centre
-        holder = np.flatnonzero(np.linalg.norm(xy[: len(att)] - ball_xy, axis=1) <= OWN_RADIUS)
-        on_ball = m.owner[a] == team and len(holder) > 0
-        passer = int(holder[np.argmin(np.linalg.norm(xy[holder] - ball_xy, axis=1))]) if on_ball else 0
-        k = np.array([kin.get(str(g), kin[""]) for g in m.group[cols]])
-        ia, idf = np.arange(len(att)), np.arange(len(att), len(cols))
-        scene = Scene(
-            _team(xy[ia], vel[ia], k[ia], m.is_gk[att]), _team(xy[idf], vel[idf], k[idf], m.is_gk[dfn]), passer
-        )
-        ball_vel = (m.ball[a] - m.ball[a - VEL_FRAMES]) * HZ / VEL_FRAMES * np.array([sign, sign, 1.0])
-        context = SceneContext(slots[a, att] * sign, slots[a, dfn] * sign, float(clock[a]), ball_vel,
-                               float(m.ball[a, 2]))  # fmt: skip
-        feats = player_features(scene, context)
-        if not on_ball:
-            feats[:, 6] = 0.0
-        b = ball_features(scene, context)
-        b[:2] = ball_xy / centre - 1  # the ball itself, not the player nearest to it
-        feats[:, 12:14] = (np.concatenate([scene.attackers.pos, scene.defenders.pos]) - ball_xy) / 30.0
-        fut = m.ball[a : a + N_FUTURE + 1].astype(float)
-        fut_xy = (fut[:, :2] - centre) * sign + centre
-        xyz = np.column_stack([fut_xy, fut[:, 2]])
-        poss = np.where(m.owner[a : a + N_FUTURE + 1] == team, POSSESSION_OURS,
-                        np.where(m.owner[a : a + N_FUTURE + 1] >= 0, POSSESSION_THEIRS, POSSESSION_LOOSE))  # fmt: skip
-        path = BallPath(np.arange(N_PATH) * PATH_DT, xyz, np.gradient(xyz, PATH_DT, axis=0), poss.astype(np.int64))
-        tgt = (m.pos[a + 1 : a + N_FUTURE + 1, cols] - centre) * sign + centre
-        tmask = m.detected[a + 1 : a + N_FUTURE + 1, cols] & ~np.isnan(tgt[..., 0])
-        pad = N_TOKENS - len(cols)
-        padded = partial(_pad, extra=pad)
-        out["feats"].append(padded(feats.astype(np.float32)))
-        out["mask"].append(padded(np.ones(len(cols), bool), fill=False))
-        out["ball"].append(b.astype(np.float32))
-        out["path"].append(path_features(path).astype(np.float32))
-        out["pos"].append(padded(xy.astype(np.float32)))
-        out["vel"].append(padded(np.concatenate([scene.attackers.vel, scene.defenders.vel]).astype(np.float32)))
-        out["kin"].append(padded(k.astype(np.float32), fill=1.0))
-        out["target"].append(padded(np.nan_to_num(tgt - xy[None]).swapaxes(0, 1).astype(np.float16)))
-        out["tmask"].append(padded(tmask.T.copy(), fill=False))
+        att, dfn = w.scene.attackers, w.scene.defenders
+        padded = partial(_pad, extra=N_TOKENS - len(w.cols))
+        out["feats"].append(padded(w.feats.astype(np.float32)))
+        out["mask"].append(padded(np.ones(len(w.cols), bool), fill=False))
+        out["ball"].append(w.ball_feats.astype(np.float32))
+        out["path"].append(path_features(w.path).astype(np.float32))
+        out["pos"].append(padded(np.concatenate([att.pos, dfn.pos]).astype(np.float32)))
+        out["vel"].append(padded(np.concatenate([att.vel, dfn.vel]).astype(np.float32)))
+        out["kin"].append(padded(w.kin.astype(np.float32), fill=1.0))
+        out["target"].append(padded(w.target.swapaxes(0, 1).astype(np.float16)))
+        out["tmask"].append(padded(w.tmask.T.copy(), fill=False))
         out["is_kick"].append(bool(kicked))
         out["frame"].append(int(a))
-        out["is_gk"].append(padded(m.is_gk[cols].copy(), fill=False))
+        out["is_gk"].append(padded(ms.m.is_gk[w.cols].copy(), fill=False))
     return {k: np.stack(v) if v else np.zeros(0) for k, v in out.items()}
 
 
