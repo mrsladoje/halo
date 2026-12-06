@@ -37,6 +37,7 @@ from halo_sport.kscev import (
     xt_opp_at,
 )
 from halo_sport.movement import (
+    HISTORY_S,
     N_PATH,
     PATH_DT,
     POSSESSION_OURS,
@@ -219,12 +220,18 @@ def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) ->
     att_m, def_m = to_m[np.asarray(att_cols)], to_m[np.asarray(def_cols)]
     if (att_m < 0).any() or (def_m < 0).any():
         raise ValueError(f"{match_id} frame {frame}: a scene column is not a rostered player")
+    cols = np.concatenate([np.asarray(att_cols), np.asarray(def_cols)])
+    back = max(frame - int(round(HISTORY_S * track.fps)), 0)
+    past = (track.pos[frame, cols] - track.pos[back, cols]).astype(float) * sign
+    vel = (track.pos[frame, cols] - track.pos[prev, cols]).astype(float) * sign * track.fps / max(frame - prev, 1)
+    past = np.where(np.isnan(past), np.nan_to_num(vel) * HISTORY_S, past)
     return SceneContext(
         slots[f10, att_m] * sign,
         slots[f10, def_m] * sign,
         float(clock[f10]),
         ball_vel,
         float(np.nan_to_num(track.ball[frame, 2])),
+        past_disp=past,
     )
 
 
