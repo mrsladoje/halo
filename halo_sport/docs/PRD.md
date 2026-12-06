@@ -13,7 +13,7 @@
 | **Cutoff** | Dec 10, 2026, 11:59 PM CET. Final push by Dec 10, 5:00 PM CET |
 | **Budget** | `$150` Hugging Face Jobs (guaranteed), the project lead's Claude and ChatGPT subscriptions (all frontier baselines, no extra money), `$500` White Circle (optional). Not a hard cap: the project lead adds €100–300 or more when the spend raises the chance to win or the quality of a paper |
 
-Status labels in this document: **MEASURED** = executed, with a log or a reproducible script. **DEFAULT** = a chosen constant that Gate 1 diagnostics can change. **ASSUMPTION** = an external fact not yet verified.
+Status labels in this document: **MEASURED** = executed, with a log or a reproducible script. **DEFAULT** = a chosen constant that Gate 1 diagnostics can change. **ASSUMPTION** = an external fact not yet verified. **ESTIMATE** = a planning number, not yet measured.
 
 ---
 
@@ -36,14 +36,16 @@ Frontier models conflate success probability with value. On SportD (arXiv 2607.1
 - Defenders and receivers move with measured reaction time, acceleration, deceleration, and top speed. A defender that runs left must first stop before he can reach a ball on his right.
 - A pass succeeds only if no defender intercepts it, the receiver arrives first, the receiver is not offside, and the receiver controls the ball.
 - A shot can be blocked by a defender's body or leg. The goalkeeper reacts, takes one step, and dives.
+- After the kick, the other players move as real teams do. A learned model chooses where each player wants to go, from what he has seen of the ball. The measured kinematics decide where he can get.
+- The engine follows the ball to where it really ends: arrival, clean interception, deflection, miscontrol, rebound, post, or out of play. A deflected ball flies by contact physics, both teams race for it, and a goalkeeper on the ground must get up first.
 
 ### 1.3 Scope tiers
 
 | Tier | Scope | Rule |
 | --- | --- | --- |
-| **Tier 1 — Core** | 1. Physics engine `kscev.py` (§6.1).<br>2. Decision generator with perception model and balanced traps (§6.2), with the error analysis loop: detectors, review queue, bug ledger, and slice report (§6.6).<br>3. Own benchmark: fresh held-out decisions plus real-outcome calibration (§6.5).<br>4. SportD outside check in text form (§6.5).<br>5. Baselines: 5 simple rules; base model and 2 frontier models, each with the neutral, risk-steered, factored, few-shot, and searched prompts (§5.2).<br>6. Model probe: chooses the model (§6.4).<br>7. Halo SFT warm-start, then 2–3 phases of on-policy environmental GRPO (`dr_grpo`), with offline GRPO as the fallback. Phase 3 runs when phase 2 is promoted and time remains (§6.4).<br>8. Reward comparison: choice-only GRPO against full-reward GRPO from the same SFT checkpoint (§6.4).<br>9. Basketball and robot soccer transfer sets (zero training rows from either), MMLU and IFEval retention, format-leakage check.<br>10. Public dataset, adapter, Hugging Face Space writeup, X post, complete manifest. | No GPU hours on Tier 2 until every Tier 1 gate passes. |
+| **Tier 1 — Core** | 1. Physics engine `kscev.py` with the learned movement model `movement.py`, the pass and shot event trees, and the lookahead value (§6.1).<br>2. Decision generator with perception model and balanced traps (§6.2), with the error analysis loop: detectors, review queue, bug ledger, and slice report (§6.6).<br>3. Own benchmark: fresh held-out decisions plus real-outcome calibration (§6.5).<br>4. SportD outside check in text form (§6.5).<br>5. Baselines: 5 simple rules; base model and 2 frontier models, each with the neutral, risk-steered, factored, few-shot, and searched prompts (§5.2).<br>6. Model probe: chooses the model (§6.4).<br>7. Halo SFT warm-start, then 2–3 phases of on-policy environmental GRPO (`dr_grpo`), with offline GRPO as the fallback. Phase 3 runs when phase 2 is promoted and time remains (§6.4).<br>8. Reward comparison: choice-only GRPO against full-reward GRPO from the same SFT checkpoint (§6.4).<br>9. Basketball and robot soccer transfer sets (zero training rows from either), MMLU and IFEval retention, format-leakage check.<br>10. Public dataset, adapter, Hugging Face Space writeup, X post, complete manifest. | No GPU hours on Tier 2 until every Tier 1 gate passes. |
 | **Tier 2 — Stretch (in this order)** | 1. LoRA target ablation: attention-only vs. attention + expert LoRA on a MoE model; rank 16 vs. 64 on a dense model.<br>2. DPO control on Round 1 pairs.<br>3. Interactive replay widget in the Space. | Only with spare budget after the last GRPO round passes. |
-| **Out of scope** | Image or video inputs, live 11v11 simulation, Halo's plain online GRPO (`online.py`), prediction-market benchmarks, CS2, features made only to enter a partner track. | — |
+| **Out of scope** | Image or video inputs, live 11v11 simulation (the engine predicts the players only up to 4 s after a kick), Halo's plain online GRPO (`online.py`), prediction-market benchmarks, CS2, features made only to enter a partner track. | — |
 
 ---
 
@@ -107,7 +109,7 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 ### 3.1 Goals
 
 - **G1:** Ship one reproducible submission on the chosen model's track with complete baselines and honest partner disclosure.
-- **G2:** Build a pure-NumPy, physics-exact decision engine with realistic perception, ball flight, and player kinematics, validated against real pass outcomes in held-out matches.
+- **G2:** Build a pure-NumPy, physics-exact decision engine with realistic perception, ball flight, player kinematics, and off-ball movement, validated against real pass outcomes and real player positions in held-out matches.
 - **G3:** Teach the model to estimate `P`, `V`, and `C` separately and choose by expected value, with direct supervision of every number. `P`, `V`, and `C` are the model's own output estimates. They never appear in the input, and no prompt defines them except the factored-prompt baseline (§5.2).
 - **G4:** Show that prompting cannot do what post-training does. Beat every simple rule (including "always shoot"), the base model, and frontier models with every prompt in §5.2, including few-shot engine examples and a searched prompt, on our full-pitch benchmark (M1); beat base, risk-steered, frontier models (both text-format and published), real players, and "always shoot" (0.48) on SportD (M3).
 - **G5:** Show zero-shot transfer to basketball and robot soccer decisions, with MMLU within 1.5 points, IFEval within 2 points, and 0% format leakage.
@@ -185,7 +187,7 @@ Reported next to the baselines, not frozen: the SFT-only checkpoint (Gate 2) on 
 
 ### 6.1 Physics engine (`halo_sport/kscev.py`)
 
-Pure Python standard library and NumPy. No SciPy, no scikit-learn.
+Pure Python standard library and NumPy. No SciPy, no scikit-learn. The movement model (below) runs in NumPy from a committed weights file. Its training script runs once, offline, in a separate environment outside the Halo environment, as socceraction does for xT. Evidence, data survey, and the review record for the movement and event-tree design: `halo_sport/docs/player-positioning.md`.
 
 **Pitch and state**
 
@@ -253,40 +255,119 @@ For each aim point and type, the engine picks the launch values in the range tha
 - **Blocks** have their own model, because a block is a reflex, not a run to the ball. A defender blocks when his body or leg reaches the ball path in time: reach 0.9 m from his position to the path, reaction time 0.15 s (defenders expect the shot), and their own logistic timing scale. All three are fitted on the blocked shots in the calibration matches (ASSUMPTION: the event files mark blocked shots). Passes keep the pass reaction time and timing scale.
 - **Saves:** the goalkeeper does not run to the ball. After a reaction time of about 0.2 s he takes one side step (about 0.5 m), then dives. His reach grows to about 2.5–3.0 m to the side, and up to the crossbar, at about 0.55 s after the shot (ASSUMPTION start values, from published goalkeeper dive measurements). He starts at his tracked position, usually several metres off his line. A save needs his reach to cover the point where the ball crosses his own line (parallel to the goal line, through his tracked position) before the ball gets there; a ball above his reach there, such as a chip, is not saved, with the same logistic timing curve. The constants are fitted on the real save rate of the calibration shots.
 
+**Player movement after the kick (`halo_sport/movement.py`)**
+
+Physics executes every movement. A learned model only chooses where each player heads and how hard. It never sees a development or held-out match.
+
+- **Output.** For each player `i` and time knot `k`: an intent target `g_ik` (x, y), an effort `e_ik ∈ (0, 1]` (the share of his own maximum acceleration and top speed), and a spread `σ_ik` (x, y). Knot start times are 0, 0.3, 0.6, 1.0, 1.5, and 2.5 s; the last knot runs to 4.0 s (DEFAULT).
+- **Execution.** The player kinematics above (reaction delay, per-player acceleration, deceleration, and top speed, 0.05 s steps) steer each player toward `g_ik`, capped by `e_ik`. A player who reaches his target stops there. The same code serves the reach-time model, so movement and interception never disagree about what a player can do. Every predicted position is reachable by construction.
+- **Inputs.**
+  - Player tokens: position, velocity, team, goalkeeper flag, and the player's own kinematic constants.
+  - Formation slot per player: each team's average shape over the last 60 s of the same phase (in or out of possession). The Hungarian algorithm (NumPy, 11 × 11) matches players to slots, as in the role assignment of Bialkowski et al. (ICDM 2014). Each token gets the slot embedding and the slot's position relative to the team centroid. The generator computes the slots from the tracking before the frame, and the scene carries them.
+  - Ball-path tokens: ball x, y, z and velocity every 0.1 s from the kick.
+  - Possession track: at each ball-path time, our team, the opponent, or in flight / loose.
+  - Transition clock: seconds since the last possession change, capped at 10 s.
+- **Causal reveal.** The intent for knot `k` (start time `t_k`) attends only to ball-path and possession tokens at times ≤ `t_k − τ_obs`. `τ_obs` is the observation delay (start value 0.15 s, DEFAULT), fitted on the IDSSE movement data, separately from the reaction delay τ of `P`. So a player reacts only to ball motion he has already seen. A real player also reads the passer's body before the kick. That information is in the frame's velocities, which every option shares. So a model trained on played passes cannot know where an unplayed pass goes.
+- **Architecture (DEFAULT).** A set transformer. The encoder (3 self-attention layers, width 64, 4 heads) reads the player tokens and one ball token, once per scene. The decoder (2 layers per knot) lets the player tokens cross-attend to the causally masked ball-path tokens, then self-attend. About 300k parameters (ESTIMATE).
+- **Joint scene modes.** The model predicts 6 joint modes over all 22 players (DEFAULT), each with a probability. One future draws one mode, then per-player noise inside it. So the two teams move together: a back line that steps up meets a forward line that runs in behind.
+- **Contest players: one body, one plan.** In each hidden-state sample (§6.2), the contest set of an option is its receiver plus every defender whose share of the interception mass or of the "arrives first" contest is at least 0.10 (DEFAULT). Contest players follow the chase path that `P` used, up to the query time. All other players follow the learned model. So the defender who nearly intercepts stands next to the receiver at the arrival, and the rest of the defence keeps its learned shape.
+- **Queries.** One encoder pass per scene, then the decoder at each query time: the arrival time `t_arr`, 4 quantiles of the interception mass along the path (DEFAULT), the block and save times of a shot, and each contact time. That is about 5 queries per pass option.
+- **Training (`halo_sport/train_movement.py`).** PyTorch on the project lead's M3 Max (MPS), outside the Halo environment. It uses none of the GPU-hours in §7.2.
+  - Data: the 7 IDSSE calibration matches (6 for training, 1 for inner validation); the 11 SkillCorner calibration matches (1 for inner validation), with the loss masked where `is_detected = false`; the SkillCorner 2019/20 release, for pretraining only (§6.2).
+  - Anchors: every 0.2 s of in-play time, plus every real kick frame. Each anchor draws a horizon uniformly in [0.2, 4.0] s per epoch. Windows that cross a stoppage are dropped.
+  - Kicks and contacts come from the ball track (a ball speed jump with a player within 1.5 m), not from event timestamps. The IDSSE event-to-tracking sync error is −0.37 ± 1.82 s (MEASURED by the dataset authors, Bassek et al. 2025).
+  - Possession labels: the IDSSE `BallPossession` flag per frame, the SkillCorner 2024/25 `player_possession` dynamic events, and the SkillCorner 2019/20 `possession` field per frame.
+  - A differentiable copy of the kinematics rolls the intents forward, at most 80 steps of 0.05 s. Loss: the mixture negative log-likelihood of the real positions at the horizon, plus an L1 term on velocity, with a winner-takes-all warm start for the modes.
+  - Augmentation: the left–right mirror only. Behaviour is not reversible in time.
+  - AdamW, learning rate 3e−4, cosine, batch 512, up to 30 epochs, early stopping on the inner-validation matches (DEFAULTS). Target: ≤ 30 min per run (ESTIMATE).
+  - Output: `halo_sport/fitted/movement_weights.npz` (< 5 MB) and a model card with the training matches and the inner-validation scores.
+- **Inference.** Pure NumPy. Inference averages the prediction on the scene and the mirrored-back prediction on its mirror, so the mirror test (§6.2) holds exactly.
+- **Guarantees, each with a unit test.** Horizon 0 returns the input frame exactly. No position lies more than 2 m outside the pitch (DEFAULT). For any two options of one decision, every player outside both contest sets has the same predicted position up to at least 0.3 s, because the first knot's intent sees no ball motion after the kick.
+- **Calibrated physics** (baseline and fallback): each team's centroid follows the ball with a fitted gain and delay per axis, each player keeps his slot's offset from the centroid, and the same kinematics execute it. Fitted on the calibration matches.
+
 **Value and cost** (unit: goals per 100 possessions; a goal = 100)
 
-- `V` (value if it works): `min(95, 100 × xT(arrival point) × PitchControl_att(arrival point) × exp(β_v · DefendersBeaten) / Z_v(cell))` for a pass; 100 for a goal.
-  - `DefendersBeaten`: the number of opponent outfield players who cannot reach a goal-side position (on the line from the arrival point to the centre of the goal) before the receiver's first touch, with the reach-time model above.
-  - `Z_v(cell)` is the mean of `exp(β_v · DefendersBeaten)` over completed passes that arrive in the same xT cell, measured on the 18 calibration matches; a cell with fewer than 30 such passes (DEFAULT) uses the mean over all cells. xT already holds the average defence of its cell, so the term is normalized: its mean in each cell is exactly 1, an average pass keeps its xT value, and only a better or worse defence shape than the cell average changes it. The normalizer is the mean of the exponential, not the exponential of the mean count, because `exp` is convex: a centred exponent alone gives a cell mean above 1 (Jensen's inequality). The exponential keeps `V` positive.
-  - `β_v` is fitted first, by logistic regression of an own shot within 10 s on the count minus its cell mean, with `ln(xT × PitchControl)` as a fixed offset, on completed passes in the 18 calibration matches (start 0.25).
+`Ŝ(t)` is the predicted scene at time `t` in one hidden-state sample (§6.2): one sampled future of the movement model, with the contest players on their chase paths.
+
+- `V` (value if it works): `min(95, 100 × xT(a) × PC_att(a; Ŝ(t_arr)) × exp(β_v · DB(a; Ŝ(t_arr))) / Z_v(cell))` for a pass with arrival point `a`; 100 for a goal.
+  - `DB(a; S)` (`DefendersBeaten`): the number of opponent outfield players in scene `S` who are not goal-side of `a` (on the line from `a` to the centre of the goal) and cannot reach a goal-side position within `τ_touch` (0.4 s, the receiver's first touch, DEFAULT), with the reach-time model from their positions and velocities in `S`.
+  - `PC_att(a; S)`: the mean attacking pitch control over the 5 m disc around `a` (DEFAULT), from `S` with velocities. It measures the space after the reception. Who gets to the ball is already in `P`.
+  - `Z_v(cell)` is the mean of `exp(β_v · DB)` over completed passes that arrive in the same xT cell, measured on the 18 calibration matches with `Ŝ` (not the true frames), so the normalizer matches what the labels use. A cell with fewer than 30 such passes (DEFAULT) uses the mean over all cells. xT already holds the average defence of its cell, so the term is normalized: its mean in each cell is exactly 1, an average pass keeps its xT value, and only a better or worse defence shape than the cell average changes it. The normalizer is the mean of the exponential, not the exponential of the mean count, because `exp` is convex: a centred exponent alone gives a cell mean above 1 (Jensen's inequality). The exponential keeps `V` positive.
+  - `β_v` is fitted first, by logistic regression of an own shot within 10 s on the count minus its cell mean, with `ln(xT × PC_att)` as a fixed offset, on completed passes in the 18 calibration matches, with `Ŝ` (start 0.25).
   - The cap of 95 (DEFAULT) keeps every pass below a goal.
-- **Player movement around the pass:** during the ball flight, every player moves by the reach-time model (reaction delay, acceleration, deceleration, top speed), so players turn and run toward the ball. After the arrival, the engine simulates no further movement: xT holds what real teams do next on average, and `DefendersBeaten` holds the shape of this defence at the arrival.
-- `C` of a pass (cost if it fails): `min(95, 100 × Σ_k w_def(k) × xT_opp(interception point k) × exp(β · DefendersOutOfPosition) / Z_c(cell))`. `Z_c(cell)` is the mean of `exp(β · DefendersOutOfPosition)` over turnovers in the same xT cell, with the same 30-turnover fallback, and β is fitted the same way as `β_v`, on turnover-to-opponent-shot-within-10 s on the 18 calibration matches (start 0.25). `DefendersOutOfPosition` is the number of our outfield players ahead of the interception point who cannot get back goal-side of it within 3 s (DEFAULT), with the reach-time model. `C` of a pass is never negative.
-- `C` of a shot is the expected result over the ways a shot fails, and it can be negative: a failed shot near goal often still gains, through a corner or a rebound that an attacker reaches.
-  - `C_shot = Σ_o q_o × cost_o`, where `q_o` is the share of outcome `o` given how the shot fails (off target, blocked, or saved; the engine gives the chance of each).
-  - Outcomes and their costs:
+- Opponent possession at point `r` and time `t`: `cost_opp(r, t) = min(95, 100 × xT_opp(r) × exp(β_c · OOP(r; Ŝ(t))) / Z_c(cell))`.
+  - `OOP(r; S)` (`DefendersOutOfPosition`): our outfield players in `S` ahead of `r` who cannot get back goal-side of it within 3 s (DEFAULT), with the reach-time model. They start from where they are when the ball is lost, not from the frame at the pass.
+  - `Z_c(cell)` is the mean of `exp(β_c · OOP)` over turnovers in the same xT cell, with the same 30-turnover fallback. `β_c` is fitted as `β_v` is, on turnover-to-opponent-shot-within-10 s on the 18 calibration matches, with `Ŝ` at the real interception (start 0.25).
+- **Pass event tree.** `P` is the pass `P` above. Only the failure mass `1 − P` splits. Each branch ends at its own point and time, with the players of `Ŝ` at that time.
 
-    | Outcome | `cost_o` |
-    | --- | --- |
-    | Goal kick, or the keeper holds the ball | `100 × xT_opp(the keeper's position)` |
-    | Loose ball or rebound to an opponent | `min(95, 100 × xT_opp(rebound point) × exp(β · DefendersOutOfPosition) / Z_c(cell))` |
-    | Corner kick | `−100 × (goals within 10 s of a corner)` |
-    | Loose ball or rebound to an attacker | `−100 × (goals from rebound shots per rebound)` |
+  | Branch | Mass | Ends at | Cost in `C` |
+  | --- | --- | --- | --- |
+  | Clean interception at path point `k` | `w_k · q_ctrl(k)` | `k`, at `t_k` | `cost_opp(k, t_k)` |
+  | Touched, not controlled | `w_k · (1 − q_ctrl(k))` | deflection at `k`, then the loose-ball race | race outcome |
+  | Receiver miscontrols | `P(arrives first) · (1 − P(controls))` | heavy-touch deflection at `a`, then the race | race outcome |
+  | Nobody reaches it | the mass where no player reaches a playable point before the ball leaves the pitch | the exit point | side line: `cost_opp(exit, t_exit)`; goal line: `100 × xT_opp(goal-kick spot)` |
 
-  - Shares per failure mode: off target → goal kick or corner; blocked → corner, loose ball to an attacker, or loose ball to an opponent; saved → held, parried to a corner, parried to an attacker, or parried to an opponent.
-  - The attacker shares of blocked and saved shots are split by the number of attackers within 11 m of goal at the shot (0, 1, 2 or more), so a striker near goal raises the chance of a rebound for us.
-  - All shares and both goal rates are measured on the shots in the event files of the 18 calibration matches. If those files hold too few shots (ASSUMPTION), they come from the Wyscout open events used for xT, without World Cup 2018 and Euro 2016.
+  - `w_k` is the interception mass at path point `k`, the arrival point included (a defender who reaches the arrival point first).
+  - `q_ctrl(k)`: the chance that a defender who reaches the ball controls it. It is a function of ball speed and height at `k`, with the shape of the control function above, fitted on the calibration matches: after a defender's first contact with a pass, does his team keep the ball for at least 1 s?
+  - A lofted ball that bounces keeps the arrival logic above: the arrival point is after the bounce, and the movement query uses that later time.
+- `C` of a pass (cost if it fails): the mass-weighted mean of the branch costs, divided by `1 − P`. Every branch end point keeps its own cost. There is no mean loss point: the mean of two interception lanes can be a point where nobody wins the ball. Branches where our team recovers the ball make `C` smaller. `C` of a pass is floored at 0, because the reward rejects a negative pass `c` (§6.3). The generator logs how often the floor binds (OQ-5).
+- **Shot event tree.** `P` of the shot is the shot `P` above. Its failure modes are off target, blocked, and saved.
+
+  | Branch | Ends at | Cost in `C` |
+  | --- | --- | --- |
+  | Wide, untouched | goal line | goal kick: `100 × xT_opp(the keeper's position)` |
+  | Woodwork: the part of the off-target spread that hits a post or the bar | reflection off the post or bar cylinder, then the race | race outcome; a reflection into the goal is a goal, `−100` |
+  | Blocked | body or leg deflection at the block point, then the race | race outcome |
+  | Saved and held | keeper | `100 × xT_opp(the keeper's position)` |
+  | Saved and parried | palm deflection, then the race | race outcome |
+
+  - Held or parried: the held share is a logistic function of shot speed and height, fitted on the calibration shots (start value 0.45 at every speed and height).
+- `C` of a shot: the mass-weighted mean of the branch costs. It can be negative: a failed shot near goal often still gains, through a corner or a rebound that an attacker reaches. The measured outcome shares (off target to corner; blocked and saved to an attacker, split by attackers within 11 m of goal) and the rebound goal rate are not inputs. They are checks (Validation, below).
+- **Contact physics (at most 2 fitted constants per contact type).**
+
+  | Contact | Model | Fitted constants (start value) |
+  | --- | --- | --- |
+  | Body block (shots) | Impulse off a body plane. The normal points from the body centre to the ball, with an angular spread | restitution `e_b` (0.4), spread `κ_b` |
+  | Leg deflection (passes) | The same, contact height ≤ 0.6 m | `e_l` (0.4), `κ_l` |
+  | Keeper parry | Palm plane with normal `normalize(−v̂_in + λ · d̂_dive)`: keepers push the ball wide, along their dive | `λ` (0.6), restitution `e_k` (0.3) |
+  | Woodwork | Exact cylinder geometry, post radius 0.06 m | `e_w` (0.6) |
+  | Heavy touch | The ball leaves at a share of its arrival speed, with a spread around the arrival direction | `r_h` (0.35), `κ_h` |
+
+  - After contact, the ball flight above carries the deflected ball. Deflected paths come from a precomputed table by incoming speed and contact constants, then rotated and translated, so a deflection costs a lookup, not an integration.
+  - The constants are fitted in two layers, jointly:
+    1. *Tracking contacts:* a ball speed change over 3 m/s within 0.08 s with a player within 1.5 m, on the calibration matches and the 2019/20 release. Sources: IDSSE (3D, 25 Hz; the event labels `BlockedShot`, `SavedShot`, `ShotWoodWork`, and `TacklingGame` matched within ±2 s), SkillCorner 2024/25 (`ball_z`, 10 Hz), and SkillCorner 2019/20 (contacts near the goal mouth). Maximum likelihood on the incoming and outgoing ball velocity.
+    2. *Landing zones:* by simulation, the contact model and the ball flight must reproduce the zones of the next action after blocked shots (Wyscout tag 2101) and save attempts in the Wyscout open events, without World Cup 2018 and Euro 2016.
+  - The IDSSE matches hold only 171 shots, so the second layer carries most of the shot contacts.
+- **Loose-ball race.** The "receiver arrives first" code runs for both teams on the deflected ball path, from the positions and velocities in `Ŝ(t_contact)`. Every player races. Per playable point `r`, it gives the chance that each team wins the ball there, and the chance that the ball leaves the pitch first. Each loose-ball branch draws 8 deflection samples (DEFAULT). Outcomes:
+  - Our team wins at `r`: pass `C` gets `−100 × xT(r)` for that share; shot `C` gets `−max(100 × P_shot(r), 100 × xT(r))`, where `P_shot(r)` is the engine's shot `P` from `r` against `Ŝ(t_r)` and the keeper's current state. One level only: a rebound of a rebound is not simulated.
+  - The opponent wins at `r` at time `t_r`: `cost_opp(r, t_r)`.
+  - The ball crosses the opponent's goal line: a corner, `−100 × corner_goal_rate`, if a defender or the keeper touched it last; a goal kick otherwise.
+  - The ball crosses a side line: a throw-in, `−100 × xT(r)` for us or `cost_opp(r, t_r)` for the opponent.
+  - `corner_goal_rate`: goals within 10 s of a corner, measured on the calibration matches, or on the Wyscout open events if those hold too few corners.
+- **Goalkeeper state machine.** Set → reacting (the keeper reaction time) → side step and dive (above) → airborne until the dive ends → on the ground → get-up delay `T_up` → normal kinematics. `T_up` is measured on the calibration tracking: after a dive, the time until the keeper's speed first exceeds 2 m/s again (IDSSE, and SkillCorner frames where the keeper is detected). Start value 0.9 s (DEFAULT). With fewer than 15 clean dives, it stays a DEFAULT, and the writeup says so.
 - xT: 12 × 8 grid fitted with socceraction on the Wyscout open events, without World Cup 2018 and Euro 2016. socceraction runs once, offline and outside the Halo environment; the result is a static 96-value array committed as a small data file. No runtime code imports socceraction. `xT_opp` is the same grid seen from the opponent's side.
 - `EV = P · V − (1 − P) · C`.
 - No hand-set bonuses.
 
+**Lookahead value (`V_look`, go/no-go in Gate 1a)**
+
+xT values a pass by what average teams do next from its cell. The lookahead values it by what this receiver can do next in this scene.
+
+- On `Ŝ(t_arr + τ_touch)`, the generator's option rules (§6.2) build the receiver's options, and the engine labels them.
+- `V_look(a) = min(95, π_hold · V(a) + Σ_j π_j · P_j · V_j)`, over the receiver's options `j` plus a "hold" pseudo-option worth `V(a)`.
+- Gross units, as in xT: a lost ball counts 0, never less. Every term is ≥ 0, so `V_look ≥ 0`, and the pass `v` contract of §6.3 holds. The threat after a turnover stays in the current pass's `C`.
+- `π = softmax(P V / T)` over the options plus hold. `T` and the hold logit are fitted so that `π` matches the options real receivers chose on the calibration passes. So the lookahead models a realistic receiver, not a perfect one.
+- One level only: the receiver's options use `V` and `C` above, not `V_look`.
+- Cost: about 6× the engine work per completed-pass branch, CPU only.
+- Go if, on the development passes, `V_look` beats `V` on AUC for an own shot within 10 s, with a paired bootstrap 95% CI above 0. Then `V_look` replaces `V` for passes in every label. Otherwise it is dropped, and the writeup reports the result.
+
 **Validation (Gate 1a)**
 
 - Calibration matches (18): the 7 IDSSE matches plus the 11 earliest SkillCorner matches by date. Development matches (3): the next 3 SkillCorner matches by date. Held-out matches (6): the 6 latest SkillCorner matches.
-- All constants are fitted on the calibration matches only.
+- All constants are fitted on the calibration matches only. The movement model also pretrains on the SkillCorner 2019/20 release (§6.2), which is outside all three match sets.
 - On every pass in the 3 development matches (pass and outcome from SkillCorner's event file), the engine's `P` must beat a logistic `xPass` (distance, angle, nearest-defender distance; fitted on the calibration matches) on AUC and Brier. The held-out matches are not used here: the same comparison on them is part of M2 and runs once, in the final evaluation (§5.3, invariant 6).
 - The same run writes a reliability diagram (10 bins of predicted `P` vs. real completion rate) for the writeup.
-- Shot check: on every real shot in the event files of the 18 calibration matches (a few hundred shots, ESTIMATE; shots in the SkillCorner event file are an ASSUMPTION), the engine's shot `P` is compared with real goals (Brier, and goal rate by distance band). The block and save constants, the failure-outcome shares `q_o`, and the corner and rebound goal rates are fitted on these shots. A few hundred shots support only these few constants, and the writeup states this and reports the result.
+- Shot check: on every real shot in the event files of the 18 calibration matches (a few hundred shots, ESTIMATE; shots in the SkillCorner event file are an ASSUMPTION), the engine's shot `P` is compared with real goals (Brier, and goal rate by distance band). The block and save constants, the held share, and the corner goal rate are fitted on these shots. The contact constants use the two-layer fit above. The failure-outcome shares and the rebound goal rate are checks (event shares, below). A few hundred shots support only these few constants, and the writeup states this and reports the result.
 - Expert review: two raters judge scenes drawn on a pitch in one review tool. Rater 1 is `@mrsladoje`, a former football player. Rater 2 plays football now and has about 10 years of play. The two raters give two views: recent match play and longer distance from the game. The scenes come in two sets:
   - *Bug-hunt set:* 30 scenes from the calibration matches, 10 random and 20 with the largest engine vs. `xPass` disagreement. Engine fixes from this set are allowed.
   - *Expert test set:* 30 scenes from the 6 held-out matches, 10 from each difficulty band (§6.4), plus 8 repeats of test scenes. Each repeat is mirrored across the long axis of the pitch, so the attacking direction stays the same, and is not marked as a repeat. This set is frozen: it is only reported and never changes the engine. A disagreement found here goes to the writeup as a limitation, and the same fault is then searched for in calibration scenes.
@@ -294,9 +375,32 @@ For each aim point and type, the engine picks the launch values in the range tha
   - *Part B, reveal:* only after Part A is complete, the tool shows both raters' picks for each scene. The raters agree on one consensus pick, then the tool shows the engine's best option, and the raters add a short note. A consensus pick is "sure" only when both raters marked their own picks "sure".
   - *Report:* the engine's agreement with the consensus pick and with each rater on the test set, next to the agreement of each of the 5 simple-rule baselines (§5.2) on the same scenes. The inter-rater agreement and each rater's self-agreement on the 8 repeats are the ceiling for any agreement number. Every agreement number is reported as raw percentage and as Gwet's AC1 (chance-corrected, more stable than Cohen's kappa when most picks agree), with a 95% bootstrap CI over scenes (B = 2,000). Two engine numbers are reported: "same best option" (top-1) and "the engine's best option is acceptable to both raters".
   - *Bug check:* each "sure" disagreement between the consensus pick and the engine in the bug-hunt set is checked as a possible engine bug. A "not sure" disagreement on a scene with a small decision gap (§6.4) is a close call, not a bug, and is only counted.
-- Limit: real data shows only the pass that was played. Engine labels for options not played have no real outcome. Ball-flight and reach-time physics are the same for every option, so the checks above support them, but do not prove them. The writeup states this.
+- **Movement and event-tree checks.** Calibration and development matches only. The final evaluation run also reports the movement accuracy on the held-out matches, once (§5.3, invariant 6). The training labels are generated only after these checks are decided.
+  1. *Oracle test (first, go/no-go).* On every completed pass in the calibration matches, compute `DB` and `PC_att` from three scenes: the frame at the pass, constant velocity, and the true arrival frame. Fit the `β_v` regression for each. Do the same for `C` on real turnovers, with the true frame at the interception and the true interception point. **Go for `V`** if the true-frame `V` beats the frame-at-the-pass `V` on AUC for an own shot within 10 s, with a paired bootstrap 95% CI above 0. **Go for `C`** by the same rule, for an opponent shot within 10 s. The two are decided separately.
+  2. *Movement accuracy.* On the 3 development matches, at the real arrival time of every real pass and at every real interception, detected players only: average and final displacement error in metres, per horizon band and per role (keeper, defenders, midfield, forwards). Baselines: static, constant velocity, and calibrated physics. Bars: the final displacement error at 1–3 s is at least 40% below constant velocity and at least 20% below calibrated physics; the 2-σ ellipse holds 86% ± 4 points of the real positions.
+  3. *`P` with the movement model.* On the development passes, `P` two ways: the pass `P` above (every defender chases from the frame), and a movement-based `P` (each defender chases from his predicted state at his reaction time). The movement-based `P` replaces the pass `P` only if it wins on AUC and on Brier, each with a paired bootstrap 95% CI above 0. The comparison with `xPass` above runs on the chosen `P`.
+  4. *Value gain.* On the development passes, the AUC of `V` for an own shot within 10 s; on the development turnovers, the AUC of `C` for an opponent shot within 10 s. Bar: the new `V` recovers at least 50% of the oracle's AUC gain.
+  5. *Event shares.* On the calibration matches, every real failed pass and failed shot is simulated from its real frame. The simulated shares must lie inside the measured 95% CIs: clean vs. touched interceptions, loose-ball recovery by team, attacker recovery after blocks and saves (split by attackers within 11 m of goal), corners, out-of-play passes, and the rebound goal rate.
+  6. *Realism.* A gradient-boosted classifier (offline, like the residual probe of §6.6) tries to tell real arrival frames from predicted ones. It reads shape features (line heights, team width and depth, centroid offsets to the ball, nearest-opponent distances), with 5-fold cross-validation grouped by match. Bar: AUC ≤ 0.65. Ghost test (blind, about 10 minutes): 20 calibration scenes in the review tool, each with the frame at the pass and two arrival frames in random order, one real and one predicted. Each rater picks "which one is real" alone. Accuracy near 50% means the predicted shapes look real.
+  7. *Counterfactual tests.* Real data shows only the played pass, and the movement model must also be right after passes nobody played. Causality: the unit test below. Anticipation probe: on the development passes, each defender's predicted displacement in the first 0.6 s toward the real destination and toward a matched unplayed destination (same distance, mirrored angle) must be equal within their 95% CI. Plausibility review (blind, about 10 minutes): 20 calibration scenes, each with the predicted response to one option, 10 played and 10 unplayed. The raters score plausibility from 1 to 5 without knowing which is which. Bar: the unplayed mean lies within 0.5 points of the played mean.
+  8. *Label noise.* On 1,000 generated decisions, common random numbers (§6.2) cut the Monte Carlo standard error of `EV_best − EV_second` by at least 30%.
+  9. *Lookahead go/no-go* (above).
+  10. *Speed.* One 8-option evaluation stays ≤ 20 ms on CPU (Tests, below). If it breaks the limit, the cuts are, in order: 4 deflection samples instead of 8, then 2 interception quantiles instead of 4.
+- **On a failed movement or event-tree check**, its fallback applies. A bar never moves after a result is known.
 
-**Tests (`tests/cpu/test_kscev.py`)**
+  | Failed check | Fallback |
+  | --- | --- |
+  | Oracle test, for `V` or for `C` | That term uses the frame at the pass, with reach times counted from it; the event trees still ship |
+  | Movement accuracy | Calibrated physics replaces the learned intents |
+  | Counterfactual tests | A longer `τ_obs`, then calibrated physics |
+  | `P` comparison | The pass `P` above stays |
+  | Event shares | Refit the contact constants; if the shares are still outside, the measured shares replace the simulated ones as inputs |
+  | Lookahead | `V` without lookahead |
+  | SkillCorner 2019/20 raises the inner-validation error | Drop it |
+
+- Limit: real data shows only the pass that was played. Engine labels for options not played have no real outcome. Ball-flight and reach-time physics are the same for every option, so the checks above support them, but do not prove them. The movement model is the one learned part that could treat played and unplayed passes differently; the causal reveal and the counterfactual tests check this. The writeup states this.
+
+**Tests (`tests/cpu/test_kscev.py`, `tests/cpu/test_movement.py`)**
 
 - `P` in [0, 1], no NaN or Inf.
 - `P` rises when a defender moves away from the lane and falls with larger execution spread.
@@ -312,6 +416,19 @@ For each aim point and type, the engine picks the launch values in the range tha
 - `V` and `C` of a pass stay in [0, 95]. On the calibration passes, the mean of `exp(β_v · DefendersBeaten) / Z_v(cell)` in each xT cell is 1 within 1e-6, and on the calibration turnovers the same holds for the `C` term with `Z_c`. A unit test checks both.
 - Curve never exceeds the spin cap.
 - One decision with 8 options evaluates in ≤ 20 ms on CPU.
+- Every predicted position satisfies `reach_time ≤ t + 1e−6` for its player.
+- Horizon 0 returns the input frame exactly. The mirrored scene gives the mirrored prediction within 1e−9.
+- Causality: for two options with different aim points, every player outside both contest sets has the same predicted position up to 0.3 s.
+- The PyTorch twin and the NumPy kinematics agree within 1e−4 m on 1,000 random rollouts.
+- Contest players in `Ŝ(t)` sit on the chase paths that `P` used.
+- A pass whose interception mass is split between two lanes gets the mean of the two lane costs, not the cost at their midpoint.
+- A touched pass that our team recovers gives a lower `C` than the same pass cleanly intercepted.
+- An attacker on the parry line lowers a shot's `C` more than an attacker at the same distance on the edge of the box.
+- A keeper on the ground cannot reach a rebound before `T_up` has passed.
+- A ball deflected over the goal line by a defender gives a corner.
+- A post hit reflects by the cylinder geometry, and a reflection into the goal counts as a goal.
+- With common random numbers, two identical options get identical labels.
+- `V_look ≥ 0` on 1,000 decisions.
 
 ### 6.2 Decision generator (`halo_sport/generate_dataset.py`)
 
@@ -322,7 +439,9 @@ For each aim point and type, the engine picks the launch values in the range tha
 | IDSSE (DFL Bundesliga 2022/23, Bassek et al. 2025, `pysport/idsse-data`) | 7 | Optical (TRACAB), every player and the ball, 25 fps, positions only | Passes with receiver and outcome | CC BY 4.0 | Player kinematics, ball-flight check, calibration, training states |
 | SkillCorner Open Data (A-League 2024/25, `SkillCorner/opendata`) | 20 | Broadcast video, 10 fps, positions only; off-camera players are extrapolated (`is_detected = false`) | Passes with target, reception, and outcome; passing options with SkillCorner xPass, xThreat, and EPV | MIT | Calibration and training states (11 earliest), development set (next 3), held-out evaluation (6 latest) |
 | SoccerTrack v2 (Scott et al. 2025, `atomscott/soccertrack-v2`) | 10 | University-level matches, fixed panoramic camera over the full pitch, every player each frame; ball track interpolated in straight lines between annotated events | 12 ball-action classes with actor IDs (pass, high pass, drive, shot, and others) | CC BY 4.0 | Training states only, at event frames only, at most 30% of each training set (DEFAULT) |
+| SkillCorner Open Data 2019/20 release (champions and runners-up of the top 5 European leagues; in the git history of `SkillCorner/opendata`, commit `1b99d401`) | 9 | Broadcast video, 10 fps, ball height; about 14 of 22 players visible per frame, about 95% of identities correct | Possession per frame | MIT | Movement model pretraining and near-goal contacts only (§6.1). Never decision states, never calibration of other constants |
 
+- **Partial visibility in the 2019/20 release.** Only about 14 of 22 players are visible per frame. Each player's formation slot comes from his own visible frames over the 60 s window; a player visible in under 50% of the window gets the "unknown slot" embedding. A training window is used only if every player within 30 m of the ball is visible at the frame and at the target time. The release pretrains the movement model, and fine-tuning uses IDSSE and SkillCorner 2024/25. It stays only if it lowers the error on the IDSSE inner-validation match.
 - Speeds and accelerations are derived from positions with a Savitzky–Golay filter (window 0.5 s, DEFAULT), written in NumPy (fixed convolution coefficients), with no SciPy.
 - A SkillCorner frame is used as a decision moment only if the passer and every player within 20 m of the ball are detected (DEFAULT). The share of extrapolated players in the prompt is logged per row.
 - Every decision state is a real tracking frame from the 28 training-state matches: the 18 calibration matches and the 10 SoccerTrack v2 matches. None of them enters the development set or the held-out evaluation. SoccerTrack v2 never fits constants: its players use the IDSSE position-group kinematics, as SkillCorner players do. SoccerTrack v2 players are university level, so their scenes are labeled with professional kinematics; the 30% cap keeps the corpus mostly professional.
@@ -333,7 +452,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 **Decision moments**
 
-- The frame 0.2 s (DEFAULT) before a real pass or shot in the tracking data, sampled over the whole pitch and all game phases (build-up, midfield, final third), not only near the goal.
+- The frame 0.2 s (DEFAULT) before a real pass or shot in the tracking data, sampled over the whole pitch and all game phases (build-up, midfield, final third), not only near the goal. The kick frame comes from the ball track (a ball speed jump with the passer within 1.5 m), not from the event timestamp, because event times can be off by seconds (§6.1).
 - **Ball-carry frames:** while one player controls the ball (ball within 1.5 m of him for at least 0.4 s, DEFAULT), one frame every 1.0 s (DEFAULT), from the first touch to 0.6 s before his pass or shot. On SoccerTrack v2, only frames at its `Drive` events. At such a frame the player kept the ball, but his pass and shot options were real; the engine labels them from the frame alone, so the label does not depend on what he did.
 - The options are passes and shots only. Dribbling is not an option.
 - **Yield first.** Before the SFT and pool sizes are fixed (§6.4), the generator counts the decision states that pass every filter (detection, trap margin, `g_min`, balance), per source and per moment type. The sizes follow from this count.
@@ -354,6 +473,9 @@ For each aim point and type, the engine picks the launch values in the range tha
   - With these weights, `EV = P V − (1 − P) C` holds exactly, so the engine's own answer gets full arithmetic credit (`R_arith`, §6.3). Plain means of `V` and `C` break this identity whenever `P_i` changes together with `V_i` or `C_i` across the samples, which is the normal case.
   - When `Σ_i P_i` or `Σ_i (1 − P_i)` is below 1e−9, that `V` or `C` is the plain mean over the samples. Its weight in `EV` is then 0, so the identity still holds.
   - Unit test `test_answer_key_identity`: `|EV − (P V − (1 − P) C)| < 1e−9` on every option of 1,000 generated decisions, and the engine answer scores `R_arith = 1` on all of them.
+  - Each hidden-state sample also draws one movement future (a scene mode and per-player noise, §6.1) and 8 deflection samples per loose-ball branch. `V_i` and `C_i` use that sample's future. The weighted formulas above do not change.
+  - **Common random numbers:** all options of one decision share the same random draws in each sample: the same uniform number picks the scene mode, and the per-player noise and the deflection seeds are the same. The futures still differ by option, because the ball path differs. The shared draws cancel most of the sampling noise in `EV_best − EV_second`, so the label-noise floor `g_min` (§6.4) stays low.
+  - If the yield (below) drops by more than 10% against the same generator with the frame-at-the-pass scene, the sample count rises from 12 to 24. The generator runs on CPU, so this costs no GPU time.
 
 **Options**
 
@@ -640,6 +762,7 @@ This comparison tests the claim of §1.1 directly: rewarding separate estimates 
   - `P` of a pass: the engine's interception and reach-time code. `P` of a shot: published NBA make rate by zone, lowered by the closest defender's distance (ASSUMPTION values).
   - `V`: the expected points of the receiver's best shot at the arrival point (make rate × 2 or 3). `C`: the opponent's expected transition points after a steal (start value 1.1, ASSUMPTION).
   - Units: these `V` and `C` are in points, not in the football unit (goals per 100 possessions), and the prompt states no unit. So M5 grades only the chosen option (skill, top-1) and `P` (Brier). It never grades the model's `V` and `C` against these labels.
+  - Off-ball movement: a basketball intent model with the code of §6.1, trained on SportVU possessions that give no M5 state, if the license check passes. Otherwise, calibrated physics (§6.1) with DEFAULT constants. The writeup names the method.
   - Prompt: the football layout with `Sport: basketball (no offside)` and court dimensions. Zero basketball rows in training.
 - **Robot soccer set (M8, `halo_sport/robocup.py`):** 200 decisions, half traps, labeled by the same engine. CPU only, about half a day of work. The model, its weights, and the system prompt are unchanged; only the sport line and the scene differ.
   - League (ASSUMPTION, checked first): small wheeled robots about 18 cm wide that move in all directions; Division A is 11 v 11 on a 12 × 9 m field, Division B is 6 v 6 on 9 × 6 m; an orange golf ball, kicked at most 6.5 m/s by rule; overhead cameras give exact positions of every robot and the ball at about 60 fps. Whether the league uses an offside rule is checked in the rulebook; the engine and the sport line follow it.
@@ -647,7 +770,9 @@ This comparison tests the claim of §1.1 directly: rewarding separate estimates 
   - Options: a pass to each teammate (`ground`, or `chip` where the league allows chip kicks) or `shot`.
   - Defense areas: only the defending goalkeeper may touch the ball inside its own defense area. The generator offers no pass whose aim point lies inside either defense area, and the engine never lets a non-goalkeeper defender intercept there.
   - Labels: the football engine with robot constants: field size, kick-speed limit, golf-ball rolling friction, and robot top speed, acceleration, and reaction delay measured from the logs. `V` and `C` use an xT grid fitted on the same logs (DEFAULT), or the football grid scaled to the field if the logs are too few.
+  - Off-ball movement: a robot intent model with the code of §6.1, trained on log frames that give no M8 state. If the logs are too few, calibrated physics (§6.1) fitted on the logs. The writeup names the method.
   - Real outcomes: the logs show which pass the robot played and whether a teammate received it. These give the `P` check (Brier, AUC) and the planner comparison in M8.
+- **Transfer labels and training data.** The basketball and robot intent models are part of the labeler only. The LLM never trains on their data or on any row from either sport, so the zero-row transfer claim stays the same.
 - **Prompting baselines (§5.2 items 9–11):** the evidence that prompting cannot do what post-training does.
   - Few-shot set: 8 decisions (DEFAULT) from the training generator (calibration matches only), stratified by difficulty band, half traps, in random option order. Each example shows the full target answer: the engine's `P`, `V`, `C` per option and the chosen option. One example is about 1,000 tokens, so the prompt is about 9,000 tokens. One fixed set serves every model. For M3 and M4, the set uses hidden-speed rows (§6.2), so it matches the SportD layout.
   - Searched prompt: GEPA (reflective prompt evolution, through DSPy), run in a separate environment outside the repository, so no package changes. It starts from the factored prompt and may add instructions and examples. Metric: skill. Base model: search set 200 training decisions, selection set 100 other training decisions, budget 1,500 metric calls (DEFAULT). Each frontier model: search set 50, selection set 30, budget 300 metric calls (DEFAULT), so one full selection score costs 30 calls and the search can score about 6 to 8 candidate prompts. The reflection model is Claude Opus 5.5.
@@ -680,6 +805,8 @@ The engine makes every training label. One engine or data bug teaches the model 
 | External check | Generator, before SFT | SkillCorner xPass, xThreat, and EPV (§6.2) | 50 options |
 | Learned shortcut check | Generator, Gate 1b | A gradient-boosted classifier sees only option features that need no reading of the players: distance, angle, forward distance, ball type, target kind (teammate, space, goal), xT at the aim point, and list position. It scores each option, and its top score is its pick. 5-fold, grouped by match. It generalizes the 5 simple rules: it finds a lazy rule that nobody wrote down | Gate 1b criterion (§8). On failure, its 50 most confident correct picks show the shortcut |
 | SFT top-loss | After SFT, Gate 2 | One forward pass of the SFT model over the SFT corpus. Per row, the mean token loss on the `p`, `v`, and `c` values only. Each row is seen once in SFT, and rows seen late have a lower loss, so the loss is ranked inside each tenth of the training order. A row whose numbers the model cannot predict from the prompt has a bad label or a fact the prompt does not show | 50 rows |
+| Movement residual | Gate 1a, before SFT | The calibration scenes whose predicted arrival shape (§6.1) lies farthest from the real arrival frame, by mean displacement error of the players near the ball | 30 scenes |
+| Realism discriminator | Gate 1a, before SFT | The predicted arrival frames that the real-vs-predicted classifier (§6.1) most confidently marks as predicted | 20 frames |
 | Confident disagreement | End of each GRPO phase | Decisions where at least 14 of 16 valid answers (DEFAULT) choose the same option, that option is not the engine's best, and the gap is sure (`g ≥ 2 · g_min`, §6.4). The promoted checkpoint answers each such decision 16 more times. A decision stays flagged only if the same disagreement holds again, so the reward did not teach it in a full phase. If the model's option is the best in at least 3 of the 12 hidden-state samples (§6.2), the case is a perception close call, not a bug | 30 decisions with the largest gap |
 
 The training-side detectors also exist in §6.3: the engine vs. reality monitor and the expert-disagreement monitor. Their flags go to the same queue.
@@ -690,8 +817,8 @@ The training-side detectors also exist in §6.3: the engine vs. reality monitor 
 - **Triage by the agent first.** Data faults need no expert: flipped axes, wrong team labels, speed spikes (over 12 m/s, DEFAULT), offside line errors, NaN, degenerate options (aim point off the pitch, two options with the same aim point and ball type). The agent checks each flag against the raw tracking frame and fixes data faults directly.
 - **Expert rounds.** Flags that need football judgment go to the raters, at most 20 scenes per round (DEFAULT), in three rounds: after the generator, after SFT, and after GRPO Round 1. This is about 20 minutes per round. Each scene uses the Gate 1a flow: a blind pick with "sure" or "not sure" first, then the reveal of the engine's answer. The expert test set (Gate 1a) is never in the queue.
 - **Fix rule.** Each confirmed bug gets a unit test that fails before the fix, a fix in `kscev.py` or the generator, and regenerated affected rows. Fixes from a GRPO round enter the pool of the next phase; the running phase continues, unless the bug touches more than 5% of its pool rows (DEFAULT), when the engine vs. reality action (§6.3) applies.
-- **Engine version.** Every label file and every eval log records the git hash of `kscev.py`. Every model answer (base, prompting baselines, frontier, and checkpoints) is archived. An engine fix after the baselines are frozen rescores all archived answers on the new labels on the CPU. No new model calls are needed, and the frozen prompts and subsets do not change. A checkpoint promoted on the old labels is checked again against Gate 3 on the new labels; if it fails, the last checkpoint that passes is the promoted one.
-- **Engine freeze.** `kscev.py` and the generator freeze after expert review round 3 (Dec 8). A bug found after the freeze is not fixed: it goes to the writeup as a limitation, with the share of M1 decisions whose best option it changes. The writeup states the engine hash behind every number.
+- **Engine version.** Every label file and every eval log records the git hash of `kscev.py` and of `movement.py`, and the hashes of `movement_weights.npz` and the fitted constants file. Every model answer (base, prompting baselines, frontier, and checkpoints) is archived. An engine fix after the baselines are frozen rescores all archived answers on the new labels on the CPU. No new model calls are needed, and the frozen prompts and subsets do not change. A checkpoint promoted on the old labels is checked again against Gate 3 on the new labels; if it fails, the last checkpoint that passes is the promoted one.
+- **Engine freeze.** `kscev.py`, `movement.py`, the movement weights, the fitted constants, and the generator freeze after expert review round 3 (Dec 8). A bug found after the freeze is not fixed: it goes to the writeup as a limitation, with the share of M1 decisions whose best option it changes. The writeup states the engine hash behind every number.
 
 **Bug ledger and detector precision**
 
@@ -736,6 +863,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 - Sampling hours = completions × mean output tokens / (3600 × `T_gen`), capped at 3.0 h per round.
 - GRPO hours = steps × `t_step` / 3600.
 - Eval hours = eval calls × mean eval tokens / (3600 × `T_gen`).
+- The movement model and the contact fit (§6.1) train on the project lead's M3 Max. They use none of these hours.
 
 | Work | Hardware | Cap |
 | --- | --- | --- |
@@ -757,9 +885,9 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Date | Work |
 | --- | --- |
 | **Dec 5** | PRD. `hf jobs hardware`. Ball flight and player kinematics in `kscev.py`, with unit tests. Download the 27 tracking matches (IDSSE 7, SkillCorner 20) and the SportD women's set; measure SportD women's option counts and all simple rules on both sets. |
-| **Dec 6** | Calibrate on the 18 calibration matches; Gate 1a on the 3 development matches. Perception model and generator; Gate 1b balance and learned shortcut checks; leakage check; error analysis detectors before SFT and expert review round 1 (§6.6). Model probe and model choice at G = 16 (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and frontier subscriptions). |
+| **Dec 6** | Calibrate on the 18 calibration matches; Gate 1a on the 3 development matches. Movement model, event trees, contact fit, lookahead value, and their checks (§6.1), built in 4 parallel sessions: (A) the movement model, its training, and its integration into `V` and `C`, then the lookahead; (B) contact detection on the ball tracks, the contact fit, the deflection tables, the event trees, the loose-ball race, and the keeper state machine; (C) the oracle test, kick times from the ball track, and the per-branch costs; (D) the validation harness. Training labels only after these checks. Perception model and generator; Gate 1b balance and learned shortcut checks; leakage check; error analysis detectors before SFT and expert review round 1 (§6.6). Model probe and model choice at G = 16 (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and frontier subscriptions). |
 | **Dec 7** | SFT warm-start and Gate 2. SFT top-loss pass and expert review round 2 (§6.6). Prompt search, frontier pilot quota check, and few-shot runs for the prompting baselines; commit all baseline prompts and subsets before GRPO Round 1. Phase 1 pre-filter. GRPO Round 1 sampling and update. Choice-only arm (§6.4) as a parallel job on the same phase 1 pool. |
-| **Dec 8** | GRPO Round 1 development-set eval. Confident-disagreement check at the end of each phase; expert review round 3 after Round 1, then the engine freeze and the fresh random sample (§6.6). GRPO Round 2 and its development-set eval. GRPO Round 3 overnight when Round 2 is promoted. Basketball and robot soccer sets on CPU while GRPO runs. Tier 2 only with spare budget. |
+| **Dec 8** | GRPO Round 1 development-set eval. Confident-disagreement check at the end of each phase; expert review round 3 after Round 1, then the engine freeze and the fresh random sample (§6.6). GRPO Round 2 and its development-set eval. GRPO Round 3 overnight when Round 2 is promoted. Basketball and robot soccer sets, with their intent models, on CPU while GRPO runs. Tier 2 only with spare budget. |
 | **Dec 9** | Round 3 development-set eval and promotion by noon. Freeze the adapter. Final 3-seed eval: the only run that scores M1–M5, M8, and M9 (§5.3, invariant 6). Slice report and bug-ledger precision table (§6.6). Blind expert comparison (M9, about 30 minutes for the two raters). Clean-clone check of `run.command` and `eval_command`. |
 | **Dec 10** | Space writeup, public dataset and adapter, X post, manifest and `SUBMISSION.md`, `ruff` and convention tests. Final push by 5:00 PM CET. |
 
@@ -770,7 +898,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Gate | When | Pass criterion | On failure |
 | --- | --- | --- | --- |
 | **Gate 0 — Setup** | Done | Acknowledgment and `track: ft-inkling` pushed (MEASURED). SportD men's option counts and "always shoot" measured (MEASURED). `run.command` rule resolved from the manifest text (§2.3). | — |
-| **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 3 development matches. Ball-flight constants reproduce real pass travel times on the IDSSE ball tracks. Expert review Parts A and B are done on the 30 bug-hunt and 30 test scenes (plus 8 repeats), and every "sure" bug-hunt disagreement is checked. | Refit constants on the calibration matches only. Never tune on the development or held-out matches. |
+| **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 3 development matches. Ball-flight constants reproduce real pass travel times on the IDSSE ball tracks. Expert review Parts A and B are done on the 30 bug-hunt and 30 test scenes (plus 8 repeats), and every "sure" bug-hunt disagreement is checked. The movement and event-tree checks (§6.1) are decided: oracle test for `V` and `C`; final displacement error at 1–3 s ≥ 40% below constant velocity and ≥ 20% below calibrated physics; 2-σ coverage 86% ± 4 points; causality test and anticipation probe pass; counterfactual review within 0.5 points; realism classifier AUC ≤ 0.65; event shares inside the measured 95% CIs; `V` recovers ≥ 50% of the oracle's AUC gain; common random numbers cut the Monte Carlo error by ≥ 30%; `P` and lookahead decided; 8-option evaluation ≤ 20 ms. | Refit constants on the calibration matches only. Never tune on the development or held-out matches. For a failed movement or event-tree check, take its fallback (§6.1). |
 | **Gate 1b — Balance** | Dec 6 | All 5 simple rules and both position rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set and inside each difficulty band (§6.4). The learned shortcut check (§6.6) stays at most 0.10 skill (DEFAULT) above average-option skill on its held-out folds, on the training set and inside each band; the band is wider than the rules' ±0.05, because a learned model combines features. Leakage check finds 0 duplicates. The hack test (§6.3) passes. | Re-sample options until the balance check passes. For a shortcut-check failure, re-sample against the shortcut that its 50 most confident correct picks show. For a hack-test failure, fix the parser or rescale the reward part, and run the test again. |
 | **Gate 1d — Model probe** | Dec 6, before Gate 1c | One candidate reaches a useful-group share of ≥ 85% at G = 16, with a valid-format rate ≥ 50% before SFT (DEFAULT). Model and track are set in the manifest and configs. | Tune option count and trap margin, then probe again. If no candidate passes, take the highest useful-group share and rely on SFT to fix the format. |
 | **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; for on-policy models, the topology check (§6.4) passes, a 10-step environmental GRPO run with `kscev_decision` completes, and its episode grades equal `(R + 1) / 2` from `reward.py` on the same completions; the 10-step SFT adapter merges into the base, the merged model loads in vLLM, and on 20 prompts its trainer-vs-vLLM log-prob gap is at most the base model's own gap + 0.05 nats per token (DEFAULT; the base gap alone is 0.31–0.47 nats on Gemma 4 per Halo's docs); §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
@@ -786,13 +914,23 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Train/test format gap on SportD | SportD has one frozen frame, visible players only, no speeds | 15% hidden-speed rows; SportD converted to our layout; option counts matched to SportD; Gate 2 checks the hidden-speed development rows before GRPO |
 | Shortcut learning | The model learns "pick riskiest", "go forward", "shoot", or "pick option 1" | Balanced traps; random option order; 5-rule and position-rule check and the learned shortcut check, which finds lazy rules nobody wrote down (Gate 1b, §6.6); `R_vc` supervises `V` and `C` directly |
 | Reward hacking | GRPO raises `R` without skill: parser gaps, hedged `p`, growing free text, or engine errors the model learns to use | Strict parser; hack test (Gate 1b); training monitors with stop rules, including the real-pass monitor set (§6.3); Gate 3 needs no open alarm |
-| Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot `C` over measured failure outcomes, split by attackers near goal; `C` of a shot can be negative (§6.1) |
-| Defence shape ignored after the pass | xT is an average and does not see this defence | Normalized `DefendersBeaten` term in `V`, capped below a goal (§6.1); `V` checked against SkillCorner EPV (§6.2) |
+| Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot event tree with contact physics, a loose-ball race, and the keeper state machine; `C` of a shot can be negative; the measured outcome shares are checks (§6.1) |
+| Defence shape wrong after the kick | A frozen frame or straight runs give a defence that recovers better or worse than real defences; xT is an average and does not see this defence | Learned intents executed by measured kinematics; normalized `DefendersBeaten` term in `V`, capped below a goal; oracle test, movement accuracy, realism classifier, and ghost test (§6.1); `V` checked against SkillCorner EPV (§6.2) |
+| Blurry average shapes | A regression model predicts the mean of possible futures, which no real team plays | Joint scene modes, spreads, one sampled future per hidden-state sample; realism classifier and ghost test (§6.1) |
+| Anticipation leak | A movement model that sees the future ball path learns that players "know" where a played pass goes, and applies it to unplayed passes | Causal reveal with `τ_obs`; causality unit test; anticipation probe; blind counterfactual review (§6.1) |
+| `P` and `V` disagree about one player | `P` lets a defender chase; the scene for `V` keeps him in shape | Contest players follow the chase path in both (§6.1); `P` itself chosen on the development passes |
+| Partial visibility in the 2019/20 release | About 14 of 22 players visible; slots from a partial team; a defender who covers an invisible runner looks irrational | Per-player slots, complete windows near the ball, pretraining only, kept only if it helps (§6.2) |
+| Event sync error | IDSSE events vs. tracking: −0.37 ± 1.82 s | Kicks and contacts from the ball track; events only as labels within ±2 s (§6.1) |
+| Few contact events | 171 IDSSE shots in total | Three tracking sources plus the Wyscout landing-zone layer; DEFAULTs stated when data is too thin (§6.1) |
+| Label noise from sampled futures | Sampled futures add variance to `V` and `C`, so `g_min` rises and the yield falls | Common random numbers across options; 24 hidden-state samples if the yield drops by more than 10% (§6.2) |
+| A learned part inside the labeler | Judges read the labels as less exact | Physics executes every movement; only intents are learned, drawn in the review tool, and checked against real frames; the weights, the model card, and every check are published |
+| Movement model overfits | About 27 matches of tracking | Small model, mirror augmentation, early stopping on whole inner-validation matches |
+| Engine speed | Movement queries, deflections, and races add work per option | Encoder once per scene, deflection tables, a fixed cut order (§6.1) |
 | Frontier baseline quota | Highest-reasoning calls use up the weekly subscription limits | 200-item subsets, 1 sample per item, no frontier runs on M5 and M8, 8 examples; a pilot measures the quota share before the full run, and the subsets shrink to 150 first |
 | Weak prompting baselines | A judge says the frontier models lost only because they got weak prompts | Few-shot engine examples, a searched prompt, and the highest reasoning setting (§5.2); the prompting claim is also shown on M2, M3, and M4, which the engine does not label |
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; the final report needs all three, and promotion uses the development set only (§5.3) |
 | Broadcast tracking noise | SkillCorner positions come from video; off-camera players are extrapolated | Kinematics fitted on optical IDSSE only; decision moments need detected players near the ball (§6.2) |
-| Silent label bug | One engine or data bug labels thousands of rows wrong, and the model learns it | Error analysis loop (§6.6): six detectors, agent triage, expert rounds, a unit test per fix, rescoring of archived answers; detector precision and the label fault rate are reported |
+| Silent label bug | One engine or data bug labels thousands of rows wrong, and the model learns it | Error analysis loop (§6.6): eight detectors, agent triage, expert rounds, a unit test per fix, rescoring of archived answers; detector precision and the label fault rate are reported |
 | Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit on the calibration matches, check on the development matches (Gate 1a), report once on the held-out matches (M2) |
 | Missing head direction | View direction is inferred from motion | Stated as an assumption; perception radii are DEFAULTS and are tested for effect in Gate 2 |
 | Model outside the learning zone | The base model is too strong or too weak on the decisions, so GRPO groups have no reward spread | Model probe (Gate 1d) on useful-group share; data difficulty as a second control |
@@ -818,7 +956,9 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | OQ-1 | Live H200 and RTX 6000 PRO prices | Agent, Dec 5 | Recalculate §7.2 |
 | OQ-2 | Does the White Circle check pass the 100-rollout cost test? | Agent, Dec 6 | Drop `white-circle` |
 | OQ-3 | Are Modal and Baseten credits active? | `@mrsladoje`, Dec 8 | Tier 1 on HF Jobs only |
-| OQ-4 | Approve the DEFAULT constants (speed clamp, perception radii, uncertainty sample count, ball-physics constants, control start values, trap margin, balance band, hidden-speed share, reward weights, IFEval band, basketball and robot soccer constants) | `@mrsladoje` | Use them; change any that Gate 1 shows to be wrong |
+| OQ-4 | Approve the DEFAULT constants (speed clamp, perception radii, uncertainty sample count, ball-physics constants, control start values, trap margin, balance band, hidden-speed share, reward weights, IFEval band, basketball and robot soccer constants, movement knots, scene-mode count, `τ_obs`, contest threshold, `τ_touch`, pitch-control disc, interception quantiles, deflection samples, contact start values, `T_up`) | `@mrsladoje` | Use them; change any that Gate 1 shows to be wrong |
+| OQ-5 | If the floor on `C` of a pass (§6.1) binds on more than 2% of pass options, does the reward keep rejecting a negative pass `c` (§6.3)? | `@mrsladoje`, at Gate 1b | Keep the floor and the contract |
+| OQ-6 | Do the SkillCorner passing options carry xPass and xThreat? The open-data documentation shows EPV columns and a five-band `passing_option_ease` only | Agent, before Gate 1b | The external check (§6.6) uses the values that exist and states which |
 
 ---
 
@@ -853,8 +993,16 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Probe on generator decisions, never SportD | SportD stays a clean held-out test |
 | Spin capped at 50% of the professional maximum | A typical player does not reach the maximum |
 | Measured per-player acceleration, not role guesses | Tracking data gives the real values |
-| Shot cost over measured failure outcomes, sign allowed | Corners and rebounds make some failed shots a gain; a cost that is never negative would push the model away from good shots |
-| Defence shape through `DefendersBeaten`, not a formation model | A formation model needs its own validation; the reach-time model already gives who can get goal-side |
+| Shot cost over simulated failure branches, sign allowed; measured shares as checks | Corners and rebounds make some failed shots a gain; a cost that is never negative would push the model away from good shots; fixed shares cannot see a striker on the parry line or a keeper on the ground |
+| Movement by learned intents executed by measured kinematics | Every predicted position is reachable by construction; the network learns only decisions, which change between teams and scenes; intents can be drawn and judged |
+| Causal ball reveal | A player reacts only to ball motion he has seen, so a model trained on played passes cannot anticipate an unplayed one |
+| One body, one plan | A defender who contests the ball in `P` stands where his chase put him in the scene that `V` and `C` read |
+| `P` stays the physics `P` unless the development passes prove a movement-based `P` better | `P` already beats `xPass`; a learned pass model lost to physics on the same data in published work (Monte Carlo Pass Search, CVPR Workshops 2026) |
+| Every branch costed at its own end point | The mean of two interception lanes can be a point where nobody wins the ball |
+| Learn dense labels, fit sparse labels with few constants, compute physics | Movement has millions of labeled player-frames; contacts have hundreds; who reaches a loose ball first is kinematics |
+| Common random numbers across the options of one decision | The label depends on option differences; shared draws cancel the sampling noise in them |
+| Lookahead in gross units | xT counts only own goals; a net value can go below 0 and break the pass `v` contract |
+| A movement model per sport, or stated calibrated physics | Football movement does not transfer to basketball or robots; the LLM never sees the labeler, so the transfer claim is unchanged |
 | Defence terms as an exponential divided by its xT cell mean | xT already holds the average defence, so an unnormalized term counts it twice and can lift a pass above a goal; dividing by the mean of the exponential keeps each cell mean at exactly 1 |
 | Agent triage before expert review | Expert time is the scarcest resource; data faults need no football judgment |
 | Detector precision against a random-sample base rate | It turns bug hunting into a measured result and shows which signal finds label errors |

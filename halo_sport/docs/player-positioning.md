@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | Proposal, revised after review round 1 (§16). Not yet in `PRD.md`. |
+| **Status** | In `PRD.md` (§6.1, §6.2, §6.5, §6.6, §7–§11). The PRD is the source of truth for the design; where the two differ, the PRD wins. This file keeps the evidence, the data survey, and the review record (§16). |
 | **Component** | Where the 21 other players are when the ball arrives, is intercepted, deflects, or rebounds; and how that position feeds `V` and `C` |
 | **PRD sections it changes** | §6.1 (player movement, `V`, `C`, shot `C`, tests), §6.2 (sources, answer key), §6.5 (transfer-set labels), §6.6 (detectors), §7.2–7.3, §8 Gate 1a, §9, §11 |
 | **What it never changes** | The reward formula (§6.3), the prompt (§6.2), the held-out data rules (§5.3). `P` changes only if the development passes prove the change (§9.3) |
