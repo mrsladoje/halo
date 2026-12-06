@@ -86,6 +86,8 @@ class BallPath:
         """Tokens every ``PATH_DT`` from a ball path sampled every ``sample_dt``; the ball is loose until
         ``control_time`` and belongs to ``owner`` from then on (the ball stays where it was controlled)."""
         xyz = np.asarray(xyz, float)
+        if not np.isfinite(xyz).all():
+            raise ValueError("a ball path sample is NaN or infinite: fill tracking gaps before building the path")
         t_src = np.arange(len(xyz)) * sample_dt
         times = np.arange(N_PATH) * PATH_DT
         pos = np.stack([np.interp(times, t_src, xyz[:, j]) for j in range(3)], axis=1)
@@ -106,13 +108,16 @@ class BallPath:
 class SceneContext:
     """What the scene does not hold: formation slots (each player's offset from his team centroid, averaged over the
     last 60 s of the same phase), the transition clock (s since the last possession change), the pre-kick ball
-    velocity ``(3,)`` and ball height."""
+    velocity ``(3,)`` and ball height; and, away from a decision, where the ball is (``ball_xy``, the passer's
+    position when ``None``) and whether an attacker holds it (``on_ball``)."""
 
     att_slot: np.ndarray
     def_slot: np.ndarray
     clock: float = CLOCK_CAP
     ball_vel: np.ndarray = field(default_factory=lambda: np.zeros(3))
     ball_z: float = 0.0
+    ball_xy: np.ndarray | None = None
+    on_ball: bool = True
 
     @classmethod
     def from_scene(cls, scene: Scene) -> SceneContext:
@@ -126,6 +131,7 @@ class SceneContext:
             att_slot=self.att_slot * flip,
             def_slot=self.def_slot * flip,
             ball_vel=self.ball_vel * np.array([1.0, -1.0, 1.0]),
+            ball_xy=None if self.ball_xy is None else _flip_xyz(self.ball_xy, PITCH_Y),
         )
 
 
@@ -151,11 +157,11 @@ def _mirror_team(team: Team) -> Team:
 def player_features(scene: Scene, context: SceneContext) -> np.ndarray:
     """Player tokens ``(n_att + n_def, PLAYER_FEATURES)``, attackers first."""
     rows = []
-    ball = scene.ball
+    ball = scene.ball if context.ball_xy is None else context.ball_xy
     for side, team, slot in ((1.0, scene.attackers, context.att_slot), (-1.0, scene.defenders, context.def_slot)):
         n = len(team)
         passer = np.zeros(n)
-        if side > 0:
+        if side > 0 and context.on_ball:
             passer[scene.passer] = 1.0
         rows.append(
             np.column_stack(
@@ -178,7 +184,7 @@ def player_features(scene: Scene, context: SceneContext) -> np.ndarray:
 
 
 def ball_features(scene: Scene, context: SceneContext) -> np.ndarray:
-    b = scene.ball
+    b = scene.ball if context.ball_xy is None else context.ball_xy
     v = context.ball_vel
     return np.array(
         [
