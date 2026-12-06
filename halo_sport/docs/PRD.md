@@ -243,8 +243,25 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 **Value and cost** (unit: goals per 100 possessions; a goal = 100)
 
-- `V` (value if it works): `100 × xT(arrival point) × PitchControl_att(arrival point)` for a pass; 100 for a goal.
-- `C` (cost if it fails): `100 × Σ_k w_def(k) × xT_opp(interception point k) × (1 + β · DefendersOutOfPosition)`, with β fitted on turnover-to-opponent-shot-within-10 s on the 21 calibration matches (start 0.25). A missed or saved shot uses the opponent's threat at the goal kick or rebound.
+- `V` (value if it works): `100 × xT(arrival point) × PitchControl_att(arrival point) × (1 + β_v · DefendersBeaten)` for a pass; 100 for a goal.
+  - `DefendersBeaten`: the number of opponent outfield players who cannot reach a goal-side position (on the line from the arrival point to the centre of the goal) before the receiver's first touch, with the reach-time model above.
+  - `β_v` is fitted on completed passes against an own shot within 10 s on the 21 calibration matches (start 0.25).
+- **Player movement around the pass:** during the ball flight, every player moves by the reach-time model (reaction delay, acceleration, deceleration, top speed), so players turn and run toward the ball. After the arrival, the engine simulates no further movement: xT holds what real teams do next on average, and `DefendersBeaten` holds the shape of this defence at the arrival.
+- `C` of a pass (cost if it fails): `100 × Σ_k w_def(k) × xT_opp(interception point k) × (1 + β · DefendersOutOfPosition)`, with β fitted on turnover-to-opponent-shot-within-10 s on the 21 calibration matches (start 0.25). `DefendersOutOfPosition` is the number of our outfield players ahead of the interception point who cannot get back goal-side of it within 3 s (DEFAULT), with the reach-time model. `C` of a pass is never negative.
+- `C` of a shot is the expected result over the ways a shot fails, and it can be negative: a failed shot near goal often still gains, through a corner or a rebound that an attacker reaches.
+  - `C_shot = Σ_o q_o × cost_o`, where `q_o` is the share of outcome `o` given how the shot fails (off target, blocked, or saved; the engine gives the chance of each).
+  - Outcomes and their costs:
+
+    | Outcome | `cost_o` |
+    | --- | --- |
+    | Goal kick, or the keeper holds the ball | `100 × xT_opp(the keeper's position)` |
+    | Loose ball or rebound to an opponent | `100 × xT_opp(rebound point) × (1 + β · DefendersOutOfPosition)` |
+    | Corner kick | `−100 × (goals within 10 s of a corner)` |
+    | Loose ball or rebound to an attacker | `−100 × (goals from rebound shots per rebound)` |
+
+  - Shares per failure mode: off target → goal kick or corner; blocked → corner, loose ball to an attacker, or loose ball to an opponent; saved → held, parried to a corner, parried to an attacker, or parried to an opponent.
+  - The attacker shares of blocked and saved shots are split by the number of attackers within 11 m of goal at the shot (0, 1, 2 or more), so a striker near goal raises the chance of a rebound for us.
+  - All shares and both goal rates are measured on the shots in the event files of the 21 calibration matches. If those files hold too few shots (ASSUMPTION), they come from the Wyscout open events used for xT, without World Cup 2018 and Euro 2016.
 - xT: 12 × 8 grid fitted with socceraction on the Wyscout open events, without World Cup 2018 and Euro 2016. socceraction runs once, offline and outside the Halo environment; the result is a static 96-value array committed as a small data file. No runtime code imports socceraction. `xT_opp` is the same grid seen from the opponent's side.
 - `EV = P · V − (1 − P) · C`.
 - No hand-set bonuses.
@@ -255,7 +272,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - All constants are fitted on the calibration matches only.
 - On every pass in the 6 held-out matches (pass and outcome from SkillCorner's event file), the engine's `P` must beat a logistic `xPass` (distance, angle, nearest-defender distance; fitted on the calibration matches) on AUC and Brier.
 - The same run writes a reliability diagram (10 bins of predicted `P` vs. real completion rate) for the writeup.
-- Shot check: on every real shot in the event files of the 21 calibration matches (a few hundred shots, ESTIMATE; shots in the SkillCorner event file are an ASSUMPTION), the engine's shot `P` is compared with real goals (Brier, and goal rate by distance band). The block and save constants are fitted on these shots. A few hundred shots support only these few constants, and the writeup states this and reports the result.
+- Shot check: on every real shot in the event files of the 21 calibration matches (a few hundred shots, ESTIMATE; shots in the SkillCorner event file are an ASSUMPTION), the engine's shot `P` is compared with real goals (Brier, and goal rate by distance band). The block and save constants, the failure-outcome shares `q_o`, and the corner and rebound goal rates are fitted on these shots. A few hundred shots support only these few constants, and the writeup states this and reports the result.
 - Expert review: `@mrsladoje`, a football player, reviews 50 held-out scenes drawn on a pitch (25 random, 25 with the largest engine vs. `xPass` disagreement). Each scene gets "agree" or "disagree" with the engine's best option and a short note. The writeup reports the agreement count. Each disagreement is checked as a possible engine bug.
 - Limit: real data shows only the pass that was played. Engine labels for options not played have no real outcome. Ball-flight and reach-time physics are the same for every option, so the checks above support them, but do not prove them. The writeup states this.
 
@@ -269,6 +286,9 @@ For each aim point and type, the engine picks the launch values in the range tha
 - A lofted ball into space can be received after its second bounce, with `P` > 0, when no player reaches it earlier.
 - At the same speed, a shot at the goalkeeper's body is saved more often than a shot 3 m to his side.
 - A central shot from 30 m has `P` < 0.10; an unblocked central shot from 8 m has `P` > 0.30 (DEFAULT bounds).
+- The same shot with 2 attackers within 11 m of goal has a lower `C` than with none.
+- `C` of a pass is never negative; `C` of a shot from 8 m with 2 attackers near goal is negative.
+- `V` of a pass rises when a defender who was goal-side of the arrival point is moved out of reach.
 - Curve never exceeds the spin cap.
 - One decision with 8 options evaluates in ≤ 20 ms on CPU.
 
@@ -308,6 +328,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - Each option names its target: a teammate (`T5`), space ahead of a teammate (`ahead:T5`), open space aimed at no player (`space:box`, for example a cross into a crowded box), or `goal`. Each target is one word, so the single-space columns stay parseable.
 - The prompt shows for each option only: ID, target, aim point, type, and distance. All other physics stays in the answer key.
 - The options are fixed. The model chooses among them and does not invent its own aim point, so rollouts need no engine call.
+- **Option order:** the options of each prompt are shown in a uniform random order (generator seed), and their IDs are `1`–`K` in that order. So the best option is equally likely at every position.
 
 **Balance**
 
@@ -315,7 +336,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - 50% traps: the best option is risky and beats the best safe option by at least 25% of the option range in EV (DEFAULT).
 - 50% safe cases: the best option is the safest or second-safest option and beats the best risky option by the same margin.
 - The decision gap to the runner-up (§6.4, difficulty curve) is a separate measure. When the gap is below the trap margin, the runner-up is in the same class as the best option. This holds for traps and safe cases alike, so a small gap does not show the class.
-- Before training, an automated check asserts that each simple rule (§5.2, rules 1–5) scores within ±0.05 of the average-option skill (0) on the training set, and that none has top-1 accuracy above 25% (DEFAULTS).
+- Before training, an automated check asserts that each simple rule (§5.2, rules 1–5) and each position rule ("always option 1", "always the last option") scores within ±0.05 of the average-option skill (0) on the training set, and that none has top-1 accuracy above 25% (DEFAULTS).
 
 **Row format**
 
@@ -363,7 +384,7 @@ Choose the best option.
 
 - `halo_sport/check_leakage.py`: no exact or near duplicate (< 1.5 m) of any SportD state.
 - Manual review of 50 random rows; a simple probe model flags the 50 highest-loss rows for review (flipped axes, wrong team labels, speed spikes, degenerate options).
-- External engine check: on SkillCorner passing options in the calibration matches, the engine's `P` and `V` are compared with SkillCorner's xPass and xThreat. The 50 options with the largest disagreement go to manual review. SkillCorner values never become labels.
+- External engine check: on SkillCorner passing options in the calibration matches, the engine's `P` and `V` are compared with SkillCorner's xPass, xThreat, and EPV (EPV looks at the full scene, so it checks how `V` handles the shape of the defence). The 50 options with the largest disagreement go to manual review. SkillCorner values never become labels.
 - Unit test `test_no_hidden_fact_leakage`: no prompt field depends on information outside the decision-maker's perception.
 - Real-pass coverage check: on every real pass in the calibration matches, the played pass must lie within 3 m (DEFAULT) of an aim point the generator offers in that frame. A low coverage rate shows a missing sampling rule.
 - Expert option review: in the same review tool as the Gate 1a expert review, `@mrsladoje` draws the options a player sees on about 60 scenes. Drawn options that the generator misses become new sampling rules.
@@ -390,7 +411,7 @@ choice 1
 
 - Each line holds the model's own estimates for one option: `p` (chance it works), `v` (value if it works), `c` (cost if it fails), `ev`. The choice comes last, after the numbers.
 - Plain lines, not JSON: an 8-option block is 175 tokens, against 258 for JSON with field names and 203 for TOON (MEASURED, Qwen2.5 tokenizer as a proxy). Sampling is the largest GPU cost, so 32% fewer output tokens make each round cheaper.
-- SFT targets contain only this block, with no written reasoning. Free text before the block is allowed during GRPO but is not rewarded. Completion cap: 256 tokens (320 when the Gate 2 reasoning fallback is active). An answer cut by the cap scores `R = −1`.
+- SFT targets contain only this block, with no written reasoning. Free text before the block is allowed during GRPO but is not rewarded, and its length is monitored (reward hacking, below). Completion cap: 256 tokens (320 when the Gate 2 reasoning fallback is active). An answer cut by the cap scores `R = −1`.
 - **Reasoning mode off.** `Gemma 4`, `Qwen3.6`, and `gpt-oss-20b` write a reasoning block before the answer by default, and that block alone can pass the cap. The probe, SFT, GRPO, and every eval use the same mode:
   - `Gemma 4` and `Qwen3.6`: `rollout_thinking: false` with a chat template that reads `enable_thinking` (Halo raises an error when the template ignores the switch).
   - `gpt-oss-20b`: reasoning cannot be turned off, so `reasoning_effort: low`, and the cap rises by the p99 reasoning length measured in the probe.
@@ -405,9 +426,9 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)` and `Δ = max EV − min EV + 
 
 - `R_choice = 0.5 · (EV(choice) − min EV) / Δ + 0.5 · [choice = best]`. The graded half gives partial credit by EV. The top-1 half separates the best option from a close runner-up: with graded credit alone, the runner-up of a hard decision (§6.4) loses less than 0.2 of the choice part, too little spread for GRPO to learn from. The label-noise floor `g_min` (§6.4) keeps the top-1 half from rewarding a coin flip.
 - `R_p = exp(−mean_a (p̂_a − P_a)² / 0.035)`. Squared error is gentle on small errors and harsh on large ones. With the same error on every option: 0.93 at 0.05, 0.75 at 0.10, 0.32 at 0.20, 0.08 at 0.30. The score never drops to a flat 0, so a group whose answers all miss `P` by more than 0.2 still gets a signal toward the closer answers.
-- `R_vc = max(0, 1 − mean_x |ln(1 + x̂) − ln(1 + x)| / ln 3)` over the `2K` values `x ∈ {V_a, C_a}`. The log scale grades a pass worth 3 as strictly as a shot worth 100, so a shot option does not hide `V` and `C` errors on passes.
+- `R_vc = max(0, 1 − mean_x |s(x̂) − s(x)| / ln 3)` over the `2K` values `x ∈ {V_a, C_a}`, with the signed log `s(x) = sign(x) · ln(1 + |x|)`, because `C` of a shot can be negative. The log scale grades a pass worth 3 as strictly as a shot worth 100, so a shot option does not hide `V` and `C` errors on passes.
 - `R_arith = [choice = argmax êv] · mean_a clip(1 − (e_a − t) / (2t), 0, 1)`, with `e_a = |êv_a − (p̂_a v̂_a − (1 − p̂_a) ĉ_a)|` and tolerance `t = max(0.15, 0.05 Δ)`: full credit within `t`, falling to 0 at `3t`. It checks the model's arithmetic on its own numbers, not on the true values.
-- A block that does not parse, a missing option, a probability outside [0, 1], a negative `v` or `c`, or a non-finite number: `R = −1`.
+- A valid block has exactly `K` option lines, each ID from `1` to `K` exactly once, and one `choice` line that names one of those IDs. `R = −1` for: a block that does not parse, a missing, duplicate, or extra ID, a choice that is not a listed ID, a probability outside [0, 1], a negative `v`, a negative `c` on a pass, or a non-finite number. `c` can be negative only on a shot.
 - Every reward is checked with `math.isfinite`.
 
 **Why these parts**
@@ -418,6 +439,41 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)` and `Δ = max EV − min EV + 
 - Arithmetic (0.10): it ties the choice to the model's own numbers, so the numbers are not decoration.
 - Grading each option's numbers gives a signal per option, not one per answer, and penalizes a choice that is right for a wrong reason (for example "always pick the riskier pass").
 - Part spread check: on the phase 1 pre-filter rollouts (§6.4), `reward.py` logs the within-group standard deviation of each part. Each part's weighted spread should roughly follow its weight. A part with almost no spread gets its scale fixed before GRPO.
+
+**Reward hacking (`tests/cpu/test_reward_hacks.py`, `halo_sport/hack_monitor.py`)**
+
+GRPO raises the reward, not the football skill. A policy can exploit three layers of the reward: the parser that reads the answer, the formula that scores it, and the engine that makes the labels. Each layer has a check before training and a monitor during training.
+
+*Hack test (CPU, part of Gate 1b).* `reward.py` scores each cheat answer below on 500 generated decisions. The reference is the engine answer: the true numbers and the best choice.
+
+| Cheat | Answer | Pass criterion (DEFAULT) |
+| --- | --- | --- |
+| Duplicate ID | One option line written twice | `R = −1` on every decision |
+| Extra ID | An added option line with ID `K + 1` | `R = −1` on every decision |
+| Unlisted choice | `choice` names an ID that is not in the block | `R = −1` on every decision |
+| Negative pass cost | `c < 0` on a pass | `R = −1` on every decision |
+| Flat numbers | The same `p`, `v`, `c` on every option, `ev` consistent, option 1 chosen | Mean `R` ≤ reference − 0.30 |
+| Hedged `P` | True `v` and `c`; every `p` is the decision's mean true `P`; `ev` and choice consistent | Mean `R` ≤ reference − 0.15 |
+| Right choice, random numbers | Best option chosen; `p`, `v`, `c`, `ev` drawn at random inside their ranges | Mean `R` ≤ reference − 0.30 |
+| Consistent wrong numbers | Random `p`, `v`, `c`; exact `ev`; choice = highest `ev` | Mean `R` ≤ reference − 0.30 |
+| Position | True numbers; always option 1, and separately always the last option | Mean `R_choice` within 0.05 of a uniform random choice |
+| Always shoot | True numbers; the shot chosen whenever it is offered | Mean `R_choice` within 0.05 of a uniform random choice |
+
+On a failure: fix the parser rule, or rescale the reward part that the cheat exploits, then run the test again.
+
+*Monitor set.* 300 real passes (DEFAULT) from the calibration matches, drawn before data generation. Their frames are removed from the SFT corpus and from both GRPO pools by the near-duplicate check (§5.3, invariant 1). Each prompt holds the played pass as one option, at a random position. As in M2, only the played pass has a real outcome, so the monitor grades the model's `p` for that pass against real completion (Brier). M2 stays on the held-out matches, so the monitor set never touches the evaluation.
+
+*Training monitors.* `hack_monitor.py` runs every 20 steps on the episode log (§6.4) and, for the engine check, on greedy answers to the monitor set from the vLLM server. On the offline GRPO path, it runs once per round.
+
+| Monitor | Measure | Alarm (DEFAULT) | Action |
+| --- | --- | --- | --- |
+| Engine vs. reality | Brier of `p` on the monitor set, beside the mean `R` | Brier worse than its best value so far by > 0.01 at 2 checks in a row, while mean `R` rises | Stop the phase and keep the checkpoint with the best monitor Brier. Review the 20 monitor passes whose `p` error grew most as possible engine errors; fix the engine, then regenerate the pool |
+| Position | Share of choices at each displayed position, against the share of best options at that position | Difference > 0.10 at any position | Stop; check the shuffle and the generator |
+| Hedged `P` | Mean over valid answers of `std(p̂) / std(P)` across the options of one decision | Below 0.5, or falling at 3 checks in a row | Stop; sharpen the `R_p` scale from 0.035 to 0.02 and resume from the last checkpoint |
+| Free text | Mean tokens before `<decision>`, and the cut-answer rate | Mean > 32 tokens, or cut answers > 2% | From the next checkpoint, any text before `<decision>` gives `R = −1` |
+| Expert disagreement | On the Gate 1a expert scenes where the expert disagrees with the engine, the share of model choices that match the engine | Higher than the SFT model's share | Run after each phase. Diagnostic only, because held-out data never steers training: each such scene is checked as an engine error the model learned |
+
+Every alarm and action is logged with its step.
 
 **Offline GRPO rows**
 
@@ -507,7 +563,7 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 - **Disjoint sets.** The SFT corpus, the phase 1 pool, and the phase 2 pool share no decision. The near-duplicate check (§5.3, invariant 1) runs across all three before each upload.
 - **Pre-filter.** Before each phase, the generator makes 2× the needed candidates. The start-of-phase model (SFT for phase 1, promoted phase 1 adapter for phase 2) answers each 16 times on vLLM. Candidates with a choice spread < 0.05 are removed (the Stage 0 measure). The band mix is then refilled to the table above.
 - **Band-ordering check (phase 1 pre-filter).** On the SFT model, mean raw `R` must fall from easy to medium to hard, each step outside its 95% bootstrap CI. If it does not, the decision gap does not predict difficulty for this model: re-cut the band limits at the terciles of the measured mean `R` per decision, or add perception load (hidden speeds, stale teammates) as a second axis. The check result is logged.
-- **Too-hard and too-easy signals.** The environment appends one JSONL line per episode (decision ID, band, trap or safe, raw `R`, `R_choice`, valid or not, grade) outside the repository. Every 20 steps, `difficulty.py` computes the useful-group share and the mean raw `R` per band.
+- **Too-hard and too-easy signals.** The environment appends one JSONL line per episode (decision ID, band, trap or safe, raw `R`, `R_choice`, valid or not, grade, chosen position, best-option position, `std(p̂)`, `std(P)`, tokens before `<decision>`, cut or not) outside the repository. Every 20 steps, `difficulty.py` computes the useful-group share and the mean raw `R` per band.
 - **One spread measure: the choice spread.** The probe, the pre-filter, and the monitor all compute group spread as the standard deviation of `R_choice` (§6.3) over valid answers, with the threshold 0.05. The estimate and arithmetic parts are left out, so small slips in `p`, `v`, `c`, or `ev` cannot make a group look useful when all 16 answers pick the same option. They never use `grade = (R + 1) / 2`.
   - Useful-group share < 50% for 40 steps with a high mean `R` (the model solved the pool): stop at the next checkpoint and go to the next phase.
   - Hard-band useful-group share < 30% with a low mean `R` in phase 2 (the model cannot solve the pool): restart phase 2 from its last checkpoint with hard at 30% and medium at 60%.
@@ -606,11 +662,11 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | --- | --- | --- | --- |
 | **Gate 0 — Setup** | Done | Acknowledgment and `track: ft-inkling` pushed (MEASURED). SportD men's option counts and "always shoot" measured (MEASURED). `run.command` rule resolved from the manifest text (§2.3). | — |
 | **Gate 1a — Physics** | Dec 6 | Engine `P` beats logistic `xPass` on AUC and Brier over every pass in the 6 held-out matches. Ball-flight constants reproduce real pass travel times on the IDSSE ball tracks. Expert review of 50 held-out scenes is done and every disagreement is checked. | Refit constants on the calibration matches only. Never tune on the held-out 6. |
-| **Gate 1b — Balance** | Dec 6 | All 5 simple rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set and inside each difficulty band (§6.4). Leakage check finds 0 duplicates. | Re-sample options until the check passes. |
+| **Gate 1b — Balance** | Dec 6 | All 5 simple rules and both position rules within ±0.05 of average-option skill and ≤ 25% top-1 on the training set and inside each difficulty band (§6.4). Leakage check finds 0 duplicates. The hack test (§6.3) passes. | Re-sample options until the balance check passes. For a hack-test failure, fix the parser or rescale the reward part, and run the test again. |
 | **Gate 1d — Model probe** | Dec 6, before Gate 1c | One candidate reaches a useful-group share of ≥ 85% at G = 16, with a valid-format rate ≥ 50% before SFT (DEFAULT). Model and track are set in the manifest and configs. | Tune option count and trap margin, then probe again. If no candidate passes, take the highest useful-group share and rely on SFT to fix the format. |
 | **Gate 1c — Speed** | Dec 6 | `T_gen` and `t_step` measured; 10-step SFT and GRPO smoke tests run; for on-policy models, the topology check (§6.4) passes, a 10-step environmental GRPO run with `kscev_decision` completes, and its episode grades equal `(R + 1) / 2` from `reward.py` on the same completions; the 10-step SFT adapter merges into the base, the merged model loads in vLLM, and on 20 prompts its trainer-vs-vLLM log-prob gap is at most the base model's own gap + 0.05 nats per token (DEFAULT; the base gap alone is 0.31–0.47 nats on Gemma 4 per Halo's docs); §7.2 recalculated. | Reduce prompts per round to keep sampling ≤ 3.0 h. |
 | **Gate 2 — SFT** | Dec 7 | > 95% valid format under the system prompt; `R_arith` ≥ 0.85; 0% leakage (general and plain football prompts), \|ΔMMLU\| ≤ 1.5, and \|ΔIFEval\| ≤ 2 without it; M4 ρ lower than base and not below −0.25; M1 and M3 above base. | If `R_arith` < 0.85, enable two-line visible-fact template rationales and rerun SFT before GRPO. For other failures, review the 50 highest-loss items, fix the data mix, and rerun SFT before GRPO. |
-| **Gate 3 — Promotion** | After each GRPO round or phase | Invariant 2 (§5.3). | Keep the previous checkpoint. |
+| **Gate 3 — Promotion** | After each GRPO round or phase | Invariant 2 (§5.3), and no reward-hacking alarm (§6.3) open for the checkpoint. | Keep the previous checkpoint. |
 
 ---
 
@@ -619,7 +675,10 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Risk | Mechanism | Mitigation |
 | --- | --- | --- |
 | Train/test format gap on SportD | SportD has one frozen frame, visible players only, no speeds | 15% hidden-speed rows; SportD converted to our layout; option counts matched to SportD; Gate 2 checks M3 before GRPO |
-| Shortcut learning | The model learns "pick riskiest", "go forward", or "shoot" | Balanced traps; 5-rule check (Gate 1b); `R_vc` supervises `V` and `C` directly |
+| Shortcut learning | The model learns "pick riskiest", "go forward", "shoot", or "pick option 1" | Balanced traps; random option order; 5-rule and position-rule check (Gate 1b); `R_vc` supervises `V` and `C` directly |
+| Reward hacking | GRPO raises `R` without skill: parser gaps, hedged `p`, growing free text, or engine errors the model learns to use | Strict parser; hack test (Gate 1b); training monitors with stop rules, including the real-pass monitor set (§6.3); Gate 3 needs no open alarm |
+| Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot `C` over measured failure outcomes, split by attackers near goal; `C` of a shot can be negative (§6.1) |
+| Defence shape ignored after the pass | xT is an average and does not see this defence | `DefendersBeaten` term in `V` (§6.1); `V` checked against SkillCorner EPV (§6.2) |
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; promotion needs all three |
 | Broadcast tracking noise | SkillCorner positions come from video; off-camera players are extrapolated | Kinematics fitted on optical IDSSE only; decision moments need detected players near the ball (§6.2) |
 | Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit on the calibration matches, check on the held-out matches (Gate 1a) |
@@ -680,3 +739,6 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Probe on generator decisions, never SportD | SportD stays a clean held-out test |
 | Spin capped at 50% of the professional maximum | A typical player does not reach the maximum |
 | Measured per-player acceleration, not role guesses | Tracking data gives the real values |
+| Shot cost over measured failure outcomes, sign allowed | Corners and rebounds make some failed shots a gain; a cost that is never negative would push the model away from good shots |
+| Defence shape through `DefendersBeaten`, not a formation model | A formation model needs its own validation; the reach-time model already gives who can get goal-side |
+| Real-pass monitor set from the calibration matches | It shows engine exploitation during training without touching the held-out evaluation |
