@@ -124,7 +124,7 @@ def _engine(consts: EngineConstants, source: str) -> tuple[Engine, ValueModel]:
         model, betas = load_value_shape(source)
         consts = replace(consts, **betas)
         mover = MovementModel.load(consts=consts) if source == "learned" else CalibratedPhysics.load()
-        _ENGINES[source] = (Engine(consts, model, PassFutures(mover, consts)), model)
+        _ENGINES[source] = (Engine(consts, model, futures=PassFutures(mover, consts)), model)
     return _ENGINES[source]
 
 

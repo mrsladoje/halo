@@ -1,0 +1,382 @@
+"""Gate 1a movement and event-tree checks (PRD §6.1 items 2 to 10): each passes a planted good case and fails a
+planted bad one, on synthetic data only."""
+
+import json
+import math
+from dataclasses import dataclass
+
+import numpy as np
+import pytest
+
+from halo_sport import gate1a_bars as bars
+from halo_sport import gate1a_movement as g
+from halo_sport import tracking_data as td
+from halo_sport.calibration import auc
+from halo_sport.kscev import Scene, Team
+from halo_sport.validation_stats import auc_gain, paired_bootstrap, safe_auc, wilson
+
+FPS = 10.0
+RELEASE = 20
+END = 40  # 2 s after the release
+
+
+def _synthetic_track() -> td.Tracking:
+    """22 players on a grid, every one running at 1 m/s along +x; the ball flies from the passer at 8 m/s along +y."""
+    n = 80
+    xs = np.repeat(np.linspace(20, 80, 11), 2)
+    ys = np.where((np.arange(22) // 2) % 2 == 0, 20.0, 48.0)  # both teams hold both rows
+    t = np.arange(n) / FPS
+    pos = np.stack([xs[None] + t[:, None], np.broadcast_to(ys, (n, 22))], axis=-1).astype(np.float32)
+    ball = np.zeros((n, 3), np.float32)
+    ball[:, 0] = pos[RELEASE, 5, 0]
+    ball[:, 1] = pos[RELEASE, 5, 1] + np.clip(t - RELEASE / FPS, 0, None) * 8.0
+    team = np.array([0, 1] * 11, np.int8)
+    is_gk = np.zeros(22, bool)
+    is_gk[[0, 21]] = True
+    groups = np.array(["goalkeeper", *(["centre_back", "midfield", "forward", "wide", "full_back"] * 4), "goalkeeper"])
+    return td.Tracking(
+        source="skillcorner",
+        match_id="synthetic",
+        fps=FPS,
+        period=np.ones(n, np.int8),
+        ball=ball,
+        pos=pos,
+        detected=np.ones((n, 22), bool),
+        player_ids=np.array([str(i) for i in range(22)]),
+        team=team,
+        is_gk=is_gk,
+        group=groups,
+    )
+
+
+@pytest.fixture
+def event(monkeypatch):
+    tr = _synthetic_track()
+    monkeypatch.setitem(g._TRACKS, "synthetic", tr)
+    aim = (float(tr.pos[RELEASE, 7, 0]), float(tr.pos[RELEASE, 7, 1]))
+    rp = td.RealPass("synthetic", RELEASE, 5, 7, True, False, 1, aim, aim)
+    return g.MovementEvent(rp, END, "arrival")
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Shared statistics
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def test_wilson_matches_the_textbook_interval():
+    lo, hi = wilson(5, 10)
+    assert lo == pytest.approx(0.2366, abs=1e-4)
+    assert hi == pytest.approx(0.7634, abs=1e-4)
+
+
+def test_paired_bootstrap_covers_a_known_mean():
+    x = np.random.default_rng(0).normal(1.0, 1.0, 400)
+    ci = paired_bootstrap(lambda i: float(x[i].mean()), len(x))
+    assert ci.low < 1.0 < ci.high
+    assert ci.high - ci.low == pytest.approx(2 * 1.96 / 20, rel=0.25)
+
+
+def test_safe_auc_equals_the_loop_auc_with_ties():
+    rng = np.random.default_rng(9)
+    p = np.round(rng.random(300), 1)
+    y = rng.random(300) < 0.5
+    assert safe_auc(p, y) == pytest.approx(auc(p, y), abs=1e-12)
+    assert math.isnan(safe_auc(p, np.ones(300, bool)))
+
+
+def test_auc_gain_is_positive_for_a_better_score():
+    rng = np.random.default_rng(1)
+    y = rng.random(500) < 0.4
+    good = y + rng.normal(0, 0.5, 500)
+    bad = rng.random(500)
+    assert auc_gain(good, bad, y).above_zero
+    assert not auc_gain(bad, good, y).above_zero
+
+
+def test_a_failed_check_carries_its_fallback(tmp_path):
+    result = g.CheckResult(2, "movement accuracy", "fail", "bar")
+    assert result.fallback == bars.FALLBACKS[2]
+    data = json.loads(result.write(tmp_path).read_text())
+    assert data["state"] == "fail" and data["fallback"] == bars.FALLBACKS[2]
+    assert "project lead" in g.CheckResult(6, "realism", "fail", "bar").fallback
+    assert g.CheckResult(6, "realism", "pass", "bar").fallback is None
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Check 2: movement accuracy
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def test_errors_are_zero_for_the_true_motion_and_the_run_distance_for_a_static_future(event):
+    cv = g.summarize_errors(g.player_errors(0, event, g.constant_velocity_factory))
+    static = g.summarize_errors(g.player_errors(0, event, g.static_factory))
+    assert cv["fde_bar_band"] == pytest.approx(0.0, abs=1e-4)
+    assert static["fde_bar_band"] == pytest.approx(2.0, abs=1e-4)  # 1 m/s for 2 s
+    assert static["bands"]["1-2s"]["all"]["ade"] == pytest.approx(1.05, abs=1e-3)  # mean of 0.1 ... 2.0 m
+    assert static["bands"]["1-2s"]["keeper"]["n"] == 2
+    assert cv["coverage"] is None
+
+
+def test_only_detected_players_count(event):
+    g._TRACKS["synthetic"].detected[END, :5] = False
+    assert len(g.player_errors(0, event, g.static_factory)) == 17
+
+
+@dataclass(frozen=True)
+class _OffsetFuture:
+    """The constant-velocity future shifted by ``offset`` metres in x, with an isotropic spread ``sigma``."""
+
+    scene: Scene
+    offset: float
+    sigma: float
+
+    def at(self, t):
+        moved = g.ConstantVelocityFuture(self.scene).at(t)
+        shift = np.array([self.offset, 0.0])
+        a, d = moved.attackers, moved.defenders
+        return Scene(
+            Team(a.pos + shift, a.vel, a.top_speed, a.max_acc, a.max_dec, a.is_gk),
+            Team(d.pos + shift, d.vel, d.top_speed, d.max_acc, d.max_dec, d.is_gk),
+            moved.passer,
+        )
+
+    def covariance(self, t):
+        n = len(self.scene.attackers) + len(self.scene.defenders)
+        return np.broadcast_to(np.eye(2) * self.sigma**2, (n, 2, 2))
+
+
+def test_coverage_counts_real_positions_inside_the_two_sigma_ellipse(event):
+    inside = g.summarize_errors(g.player_errors(0, event, lambda q: _OffsetFuture(q.scene, 1.0, 1.0)))
+    outside = g.summarize_errors(g.player_errors(0, event, lambda q: _OffsetFuture(q.scene, 3.0, 1.0)))
+    assert inside["coverage"] == 1.0  # Mahalanobis² 1 <= 4
+    assert outside["coverage"] == 0.0  # Mahalanobis² 9 > 4
+
+
+def test_movement_accuracy_passes_a_good_model_and_fails_a_bad_one():
+    assert g.decide_movement_accuracy(1.0, 2.0, 1.5, 0.86)[0] == "pass"
+    assert g.decide_movement_accuracy(1.4, 2.0, 1.5, 0.86)[0] == "fail"  # only 30% below constant velocity
+    assert g.decide_movement_accuracy(1.0, 2.0, 1.1, 0.86)[0] == "fail"  # only 9% below calibrated physics
+    assert g.decide_movement_accuracy(1.0, 2.0, 1.5, 0.95)[0] == "fail"  # spreads too wide
+    assert g.decide_movement_accuracy(None, 2.0, None, None)[0] == "waits"
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Checks 3, 4, 9: paired comparisons on AUC and Brier
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _outcomes(n=600, seed=2):
+    rng = np.random.default_rng(seed)
+    y = rng.random(n) < 0.7
+    return rng, y
+
+
+def test_movement_p_replaces_pass_p_only_when_it_wins_on_both():
+    rng, y = _outcomes()
+    sharp = np.clip(np.where(y, 0.85, 0.35) + rng.normal(0, 0.1, len(y)), 0.01, 0.99)
+    vague = np.clip(0.7 + rng.normal(0, 0.15, len(y)), 0.01, 0.99)
+    assert g.decide_movement_p(vague, sharp, y)[0] == "pass"
+    assert g.decide_movement_p(sharp, vague, y)[0] == "fail"
+
+
+def test_value_gain_needs_half_the_oracle_gain():
+    rng, y = _outcomes(seed=3)
+    frame = rng.random(len(y))
+    true = y + rng.normal(0, 0.6, len(y))
+    halfway = 0.5 * frame + 0.5 * (y + rng.normal(0, 0.6, len(y)))
+    assert g.decide_value_gain(frame, true, halfway, y)[0] == "pass"
+    assert g.decide_value_gain(frame, true, frame + rng.normal(0, 0.01, len(y)), y)[0] == "fail"
+    assert g.decide_value_gain(frame, true, halfway, y, oracle_go=False)[0] == "not_applicable"
+
+
+def test_lookahead_goes_only_with_a_ci_above_zero():
+    rng, y = _outcomes(seed=4)
+    v = rng.random(len(y))
+    assert g.decide_lookahead(v, v + y * 0.5, y)[0] == "pass"
+    assert g.decide_lookahead(v, v + rng.normal(0, 0.01, len(y)), y)[0] == "fail"
+
+
+def test_check_files_from_other_sessions_are_read(tmp_path):
+    rng, y = _outcomes(seed=5)
+    frame = rng.random(len(y))
+    true = y + rng.normal(0, 0.6, len(y))
+    gain = {
+        "oracle": {"v_go": True, "c_go": True},
+        "development": {
+            "v": {"frame": frame.tolist(), "true": true.tolist(), "model": true.tolist(), "own_shot_10s": y.tolist()}
+        },
+    }
+    (tmp_path / "value_gain.json").write_text(json.dumps(gain))
+    assert g.run_value_gain(tmp_path / "value_gain.json").state == "pass"
+    assert g.run_value_gain(tmp_path / "missing.json").state == "waits"
+    assert g.run_lookahead(tmp_path / "lookahead.json").state == "waits"
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Check 5: event shares
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def test_event_shares_must_lie_inside_the_measured_ci(tmp_path):
+    good = {"clean_interception": {"simulated": 0.62, "measured_k": 60, "measured_n": 100}}
+    bad = {**good, "corner_after_shot": {"simulated": 0.30, "measured_k": 10, "measured_n": 100}}
+    assert g.decide_event_shares(good)[0] == "pass"
+    assert g.decide_event_shares(bad)[0] == "fail"
+    assert g.decide_event_shares({})[0] == "fail"
+    (tmp_path / "event_shares.json").write_text(json.dumps({"shares": bad}))
+    result = g.run_event_shares(tmp_path / "event_shares.json")
+    assert result.state == "fail" and result.fallback == bars.FALLBACKS[5]
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Check 6: realism
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def test_realism_passes_a_classifier_at_chance_and_fails_a_separating_one():
+    rng = np.random.default_rng(6)
+    y = np.repeat([1, 0], 300)
+    assert g.decide_realism(rng.random(600), y)[0] == "pass"
+    assert g.decide_realism(y + rng.normal(0, 0.3, 600), y)[0] == "fail"
+
+
+def test_shape_features_read_the_scene(event):
+    q = g.build_query(event)
+    f = g.shape_features(q.scene, q.scene.ball)
+    names = dict(zip(g.SHAPE_FEATURES, f, strict=True))
+    assert len(f) == len(g.SHAPE_FEATURES)
+    assert names["att_width"] == pytest.approx(28.0, abs=1e-6)
+    shifted = g.shape_features(g.ConstantVelocityFuture(q.scene).at(2.0), q.scene.ball)
+    assert dict(zip(g.SHAPE_FEATURES, shifted, strict=True))["att_centroid_dx"] == pytest.approx(
+        names["att_centroid_dx"] + 2.0, abs=1e-6
+    )
+
+
+def test_realism_probe_separates_shifted_shapes_offline():
+    pytest.importorskip("sklearn")
+    from halo_sport.realism_probe import out_of_fold  # noqa: PLC0415  (scikit-learn lives outside the Halo env)
+
+    rng = np.random.default_rng(7)
+    groups = np.repeat(np.arange(10), 60)
+    same = rng.normal(0, 1, (600, 4))
+    y = np.tile(np.repeat([1, 0], 30), 10)
+    oof_same, _ = out_of_fold(same, y, groups)
+    shifted = same + y[:, None] * 1.5
+    oof_shifted, _ = out_of_fold(shifted, y, groups)
+    assert g.decide_realism(oof_same, y)[0] == "pass"
+    assert g.decide_realism(oof_shifted, y)[0] == "fail"
+
+
+def test_ghost_test_export_hides_the_key(event, tmp_path):
+    scenes_path, key_path = g.export_ghost_test([event], g.constant_velocity_factory, tmp_path)
+    scenes, key = json.loads(scenes_path.read_text()), json.loads(key_path.read_text())
+    assert len(scenes) == len(key) == 1
+    assert "real" not in json.dumps(scenes)
+    real = scenes[0][f"arrival_{key[0]['real']}"]
+    truth = g._turn(g._TRACKS["synthetic"].pos[END, 0], 1)  # the passer is in team 1, so column 0 defends
+    assert real["defenders"][0]["x"] == pytest.approx(truth[0], abs=0.01)
+    assert g.score_ghost_test({"ghost-01": key[0]["real"]}, key)["accuracy"] == 1.0
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Check 7: counterfactual tests
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _LeakyFuture:
+    """Moves every defender 2 m toward the real ball destination, read from the tracking after the release: the
+    leak a model trained on played passes can learn."""
+
+    query: g.MovementQuery
+
+    def at(self, t):
+        s = self.query.scene
+        dest = g._turn(self.query.track.ball[END, :2], self.query.attack_sign)
+        d = s.defenders
+        u = dest - d.pos
+        u /= np.linalg.norm(u, axis=1, keepdims=True)
+        moved = Team(d.pos + u * 2.0 * min(t, 1.0), d.vel, d.top_speed, d.max_acc, d.max_dec, d.is_gk)
+        return Scene(s.attackers, moved, s.passer)
+
+
+def test_anticipation_probe_flags_a_model_that_knows_the_played_pass(event):
+    assert g.anticipation_gap(event, g.static_factory) == pytest.approx(0.0)
+    assert g.anticipation_gap(event, _LeakyFuture) > 0.1
+    rng = np.random.default_rng(8)
+    assert g.decide_anticipation(rng.normal(0, 0.3, 400))[0] == "pass"
+    assert g.decide_anticipation(rng.normal(0.3, 0.3, 400))[0] == "fail"
+
+
+def test_mirrored_query_mirrors_the_ball_across_the_passer_line(event):
+    q = g.build_query(event)
+    m = q.mirrored_ball()
+    np.testing.assert_allclose(m.ball_xyz[:, 1] + q.ball_xyz[:, 1], 2 * q.scene.ball[1])
+    np.testing.assert_array_equal(m.ball_xyz[:, 0], q.ball_xyz[:, 0])
+
+
+def test_plausibility_review_export_and_bar(event, tmp_path):
+    scenes_path, key_path = g.export_plausibility([event, event], g.constant_velocity_factory, tmp_path)
+    scenes, key = json.loads(scenes_path.read_text()), json.loads(key_path.read_text())
+    assert sorted(k["played"] for k in key) == [False, True]
+    assert "played" not in json.dumps(scenes)
+    assert scenes[0]["response"][-1]["t"] == pytest.approx(2.0)
+    played = next(k["id"] for k in key if k["played"])
+    unplayed = next(k["id"] for k in key if not k["played"])
+    assert g.decide_plausibility({played: 4.0, unplayed: 3.6}, key)[0] == "pass"
+    assert g.decide_plausibility({played: 4.0, unplayed: 3.0}, key)[0] == "fail"
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Check 8: common random numbers; check 10: speed
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _ev_draws(common: float, own: float, seed: int, n: int = 12) -> np.ndarray:
+    """EV of 3 options: shared noise with weight ``common`` plus per-option noise with weight ``own``."""
+    rng = np.random.default_rng(seed)
+    shared = rng.normal(0, 1, (n, 1))
+    return np.array([10.0, 8.0, 0.0]) + common * shared + own * rng.normal(0, 1, (n, 3))
+
+
+def test_crn_passes_when_shared_draws_dominate_and_fails_when_they_do_not():
+    good = [g.crn_standard_errors(_ev_draws(3.0, 0.5, 2 * k), _ev_draws(3.0, 0.5, 2 * k + 1)) for k in range(200)]
+    bad = [g.crn_standard_errors(_ev_draws(0.0, 1.0, 2 * k), _ev_draws(0.0, 1.0, 2 * k + 1)) for k in range(200)]
+    state, numbers, _ = g.decide_crn(*zip(*good, strict=True))
+    assert state == "pass" and numbers["cut"] > 0.7
+    assert g.decide_crn(*zip(*bad, strict=True))[0] == "fail"
+
+
+def test_ev_samples_share_each_draw_across_options(event):
+    q = g.build_query(event)
+    options = g.decision_options(q.scene)
+    perception = g.perceive(g.decision_frame(q), np.random.default_rng(0), g.PerceptionConstants())
+    consts = g.PerceptionConstants(key_samples=3)
+    seen: list[int] = []
+
+    def label(engine, scene, opts, seed):
+        seen.append(seed)
+        return [g.OptionLabel(0.5, float(seed % 7), 0.0, float(seed % 7), False) for _ in opts]
+
+    ev = g.ev_samples(g.fitted_engine(), perception, options, label, 11, consts)
+    assert ev.shape == (3, len(options))
+    assert len(seen) == 3 and (ev == ev[:, :1]).all()
+
+
+def test_speed_bar_is_the_mean_of_one_eight_option_evaluation():
+    assert g.decide_speed([0.012, 0.018, 0.025])[0] == "pass"  # mean 18.3 ms
+    assert g.decide_speed([0.015, 0.030, 0.030])[0] == "fail"  # mean 25 ms
+    result = g.CheckResult(10, "8-option speed", "fail", "bar")
+    assert result.fallback.startswith("Cut 1: 4 deflection samples")
+
+
+def test_decision_options_hold_a_shot_near_goal_and_the_nearest_teammates(event):
+    scene = g.build_query(event).scene
+    options = g.decision_options(scene)
+    assert len(options) == bars.SPEED_OPTIONS  # 9 outfield teammates, far from goal: no shot
+    mates = {tuple(p) for i, p in enumerate(scene.attackers.pos) if i != scene.passer and not scene.attackers.is_gk[i]}
+    assert all(o.aim in mates for o in options)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

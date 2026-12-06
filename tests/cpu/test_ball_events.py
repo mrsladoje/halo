@@ -1,0 +1,109 @@
+"""Kicks and contacts from the ball track (PRD §6.1): a speed change over 3 m/s within 0.08 s, a player within 1.5 m."""
+
+import numpy as np
+import pytest
+
+from halo_sport.ball_events import detect, match_labels, window_frames
+from halo_sport.tracking_data import Tracking
+
+
+def _track(ball_xy: np.ndarray, players: np.ndarray, fps: float, z: np.ndarray | None = None) -> Tracking:
+    n = len(ball_xy)
+    ball = np.zeros((n, 3), np.float32)
+    ball[:, :2] = ball_xy
+    if z is not None:
+        ball[:, 2] = z
+    m = players.shape[1]
+    return Tracking(
+        source="synthetic",
+        match_id="t",
+        fps=fps,
+        period=np.ones(n, np.int8),
+        ball=ball,
+        pos=players.astype(np.float32),
+        detected=np.ones((n, m), bool),
+        player_ids=np.array([str(i) for i in range(m)]),
+        team=np.array([0, 1][:m], np.int8),
+        is_gk=np.zeros(m, bool),
+        group=np.array([""] * m),
+    )
+
+
+def _path(fps: float, segments: list[tuple[float, tuple[float, float]]], start=(30.0, 34.0)) -> np.ndarray:
+    """Ball positions from (duration, velocity) segments."""
+    out, here = [], np.array(start, float)
+    for duration, vel in segments:
+        for _ in range(round(duration * fps)):
+            out.append(here.copy())
+            here = here + np.array(vel) / fps
+    return np.array(out)
+
+
+def _players(n: int, *spots) -> np.ndarray:
+    pos = np.full((n, len(spots), 2), 80.0)
+    for j, spot in enumerate(spots):
+        pos[:, j] = spot
+    return pos
+
+
+@pytest.mark.parametrize("fps", [25.0, 10.0])
+def test_a_kick_from_rest_next_to_a_player_is_a_kick(fps):
+    ball = _path(fps, [(1.0, (0.0, 0.0)), (1.0, (15.0, 0.0))])
+    track = _track(ball, _players(len(ball), (30.0, 34.5), (60.0, 10.0)), fps)
+    events = detect(track)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev.kind == "kick" and ev.player == 0
+    assert abs(ev.frame - round(1.0 * fps)) <= window_frames(fps)
+    assert ev.speed_out == pytest.approx(15.0, abs=0.1)
+
+
+def test_a_deflection_is_a_contact_with_the_nearest_player():
+    fps = 25.0
+    ball = _path(fps, [(1.0, (10.0, 0.0)), (1.0, (7.0, 7.0))])
+    hit = ball[round(fps)]
+    track = _track(ball, _players(len(ball), (hit[0], hit[1] + 3.0), (hit[0] + 0.5, hit[1] - 0.8)), fps)
+    events = detect(track)
+    assert [(e.kind, e.player) for e in events] == [("contact", 1)]
+
+
+def test_no_event_without_a_player_or_a_large_enough_change():
+    fps = 25.0
+    ball = _path(fps, [(1.0, (10.0, 0.0)), (1.0, (0.0, 10.0))])
+    far = _track(ball, _players(len(ball), (30.0, 60.0), (0.0, 0.0)), fps)
+    assert detect(far) == []
+    slow = _path(fps, [(1.0, (10.0, 0.0)), (1.0, (8.0, 0.0))])
+    near = _track(slow, _players(len(slow), tuple(slow[round(fps)]), (0.0, 0.0)), fps)
+    assert detect(near) == []
+
+
+def test_a_bounce_is_not_a_contact():
+    fps = 25.0
+    ball = _path(fps, [(2.0, (12.0, 0.0))])
+    t = np.arange(len(ball)) / fps
+    z = np.abs(5.0 * (t - 1.0))  # vertical velocity flips at t = 1 s
+    track = _track(ball, _players(len(ball), tuple(ball[round(fps)]), (0.0, 0.0)), fps, z=z)
+    assert detect(track) == []
+
+
+def test_a_dead_ball_is_ignored():
+    fps = 25.0
+    ball = _path(fps, [(1.0, (0.0, 0.0)), (1.0, (15.0, 0.0))])
+    track = _track(ball, _players(len(ball), (30.0, 34.5), (60.0, 10.0)), fps)
+    alive = np.ones(len(ball), bool)
+    alive[round(fps) - 3 : round(fps) + 3] = False
+    assert detect(track, alive) == []
+
+
+def test_match_labels_gives_signed_offsets_within_the_window():
+    fps = 25.0
+    ball = _path(fps, [(1.0, (0.0, 0.0)), (1.0, (15.0, 0.0))])
+    track = _track(ball, _players(len(ball), (30.0, 34.5), (60.0, 10.0)), fps)
+    events = detect(track)
+    off = match_labels(events, np.array([events[0].frame - 10, events[0].frame + 100]), fps)
+    assert off[0] == pytest.approx(10 / fps)
+    assert np.isnan(off[1])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -248,7 +248,7 @@ def test_value_and_cost_read_the_predicted_scene():
     assert pass_value(scene, point, 1.5, CONSTS, model, FrameFuture(moved)) > pass_value(
         scene, point, 1.5, CONSTS, model, FrameFuture(scene)
     )
-    engine = Engine(CONSTS, model, PassFutures(MODELS[-1], CONSTS))
+    engine = Engine(CONSTS, model, futures=PassFutures(MODELS[-1], CONSTS))
     for label in engine.label(scene, [Option("ground", (70.0, 34.0)), Option("lofted:long", (85.0, 20.0))]):
         assert 0.0 <= label.v <= 95.0 and 0.0 <= label.c <= 95.0
 
