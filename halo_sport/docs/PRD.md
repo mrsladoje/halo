@@ -111,7 +111,7 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 - **G3:** Teach the model to estimate `P`, `V`, and `C` separately and choose by expected value, with direct supervision of every number. `P`, `V`, and `C` are the model's own output estimates. They never appear in the input, and no prompt defines them except the factored-prompt baseline (§5.2).
 - **G4:** Beat every simple rule (including "always shoot"), the base model, the risk-steered prompt, and frontier models on our full-pitch benchmark (M1); beat base, risk-steered, frontier models (both text-format and published), real players, and "always shoot" (0.48) on SportD (M3).
 - **G5:** Show zero-shot transfer to basketball and robot soccer decisions, with MMLU within 1.5 points, IFEval within 2 points, and 0% format leakage.
-- **G6:** Plan Tier 1 inside `$150` of HF Jobs. Spend more only when it raises the chance to win or the quality of a paper, with the cost stated first.
+- **G6:** Plan Tier 1 on HF Jobs, with `$150` as the guaranteed part. Spend more only when it raises the chance to win or the quality of a paper, with the cost stated first.
 
 ### 3.2 Non-goals
 
@@ -487,7 +487,7 @@ Every alarm and action is logged with its step.
 The format must appear only under the system prompt. Four measures work together:
 
 - General replay: 12% of SFT rows are general instruction rows without the system prompt (§6.4), so "no system prompt" means "answer normally".
-- Plain football rows: 300 SFT rows ask about a decision in plain words without the system prompt (§6.4). Their targets are prose.
+- Plain football rows: 1,200 SFT rows ask about a decision in plain words without the system prompt (§6.4). Their targets are prose.
 - KL penalty in GRPO (`beta: 0.02` on the environmental path, `kl_beta: 0.02` on the offline path): it keeps the trained model close to the base model.
 - Test: M6 looks for `<decision>` on 200 general prompts and 50 plain football questions. The target is 0%.
 
@@ -520,9 +520,9 @@ GRPO learns only from differences between the answers in one group. A model that
 - Purpose: the base model does not know the output format, and its numbers are close to random, so almost every GRPO answer would get the same low reward and give no signal. SFT shows the model prompt → correct-answer pairs. It learns the format and rough estimates of `P`, `V`, and `C`. GRPO then improves the choices from the model's own answers.
 - Targets come from the engine's answer key (§6.2), not from a teacher model.
 - Corpus:
-  - 6,000 football rows (balanced, 15% hidden speeds) with decision-only targets, under the system prompt.
-  - 300 plain football rows without the system prompt: the same prompt table, then a plain question such as "Where should I pass?". The target is a short prose answer that names the option. The base model writes it with the engine's best option given as a hint, so the prose style stays the model's own.
-  - 800 general Apache-2.0 instruction rows (12%) without the system prompt.
+  - 24,000 football rows (balanced, 15% hidden speeds) with decision-only targets, under the system prompt. The generator costs only CPU time, and every number has an exact label, so SFT gives more signal per row than GRPO. The row count is sized from the measured SFT step time (Gate 1c) to fit the §7.2 cap; when it does not fit, the row count falls, not the epoch count.
+  - 1,200 plain football rows without the system prompt: the same prompt table, then a plain question such as "Where should I pass?". The target is a short prose answer that names the option. The base model writes it with the engine's best option given as a hint, so the prose style stays the model's own.
+  - 3,400 general Apache-2.0 instruction rows (12%) without the system prompt.
 
 **Stage 2 — On-policy environmental GRPO (`scripts/training/grpo/environmental.py`), for models with a Halo environmental example**
 
@@ -638,13 +638,13 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Model probe: 4–5 candidates × 150 decisions × 16 answers | 1× H200 | 2.0 h |
 | Speed benchmark + 10-step SFT and GRPO smoke tests on 64 placeholder rows | 1× H200 | 1.0 h |
 | Frozen GPU baselines | 1× H200 | 3.5 h |
-| SFT + Gate 2 | 1× H200 | 2.5 h |
+| SFT (24,000 football rows, 2 epochs) + Gate 2 | 1× H200 | 6.0 h |
 | Difficulty pre-filter: 2 phases × ~2× pool × 16 answers on vLLM | 1× H200 | 1.0 h |
 | GRPO Round 1 + eval | 1× H200 | 5.5 h |
 | GRPO Round 2 + eval | 1× H200 | 5.5 h |
 | Final 3-seed eval + clean-clone checks | 1× H200 | 4.5 h |
 | Buffer (Tier 1 retries first, then Tier 2) | 1× H200 | 4.5 h |
-| **Total** | | **30.0 h, ≤ `$150`** |
+| **Total** | | **33.5 h**; the part over `$150` comes from the top-up (§7.1) |
 
 ### 7.3 Schedule
 
@@ -693,7 +693,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | No two-container topology on HF Jobs | Halo's trainer and vLLM server are separate containers; HF Jobs runs one image per job | Topology check first on Dec 6 (§6.4); rented multi-GPU machine; offline GRPO as the last fallback |
 | Merged adapter fails in vLLM | The merge or the vLLM load of the chosen model is untested | Gate 1c merge-and-load check; on failure, `model.generate` for that model and §7.2 recalculated |
 | Slow generation | `model.generate` is eager; no Halo engine serves `Inkling-2-Mini` | vLLM sampling for every other model; for `Inkling-2-Mini`, measure in Gate 1c and size from the measurement |
-| Format leakage | Training on the decision format spreads to normal prompts | System-prompt gating, 12% general replay, 300 plain football rows, KL 0.02, Gate 2 check |
+| Format leakage | Training on the decision format spreads to normal prompts | System-prompt gating, 12% general replay, 1,200 plain football rows, KL 0.02, Gate 2 check |
 | Football rules carry over to basketball | The model learns "a pass behind the last defender is bad" from offside labels | Every training row has the same football sport line, so training never teaches the model to switch rules on it; the switch relies on rule knowledge from pretraining only. Diagnostic in M5: the share of the model's basketball choices that football offside would forbid, against the share among the engine's best options. A lower share shows carryover (the model avoids passes that only football forbids), and the writeup reports it |
 | Basketball or robot soccer transfer fails | Football skill does not carry to another sport | M5 and M8 are reported as measured and are not promotion gates |
 | Robot soccer logs unusable | The log format needs its own parser, or few frames show a clear pass | Half a day is planned; if the parser fails by Dec 8 evening, M8 is dropped and the writeup says so |
