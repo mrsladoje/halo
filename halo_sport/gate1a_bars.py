@@ -1,7 +1,8 @@
 """The bars of the Gate 1a movement and event-tree checks (PRD §6.1 "Movement and event-tree checks", §8).
 
-Fixed from the PRD text before any result was measured. A bar never moves after a result is known: change one only
-with a PRD change that names the reason, never after a run. Checks 6 and 7 were redesigned on 2026-12-06 by the project
+Fixed from the PRD text before any result was measured. The PRD is a fixed spec and this module is the one home of
+the bars. A bar never moves after a result is known: change one only by the project lead's decision, recorded here
+with its reason, never after a run. Checks 6 and 7 were redesigned on 2026-12-06 by the project
 lead's decision, because constant velocity passed the absolute realism bar and real frame velocities failed the first
 anticipation probe; neither bar has been measured on a learned model.
 """
