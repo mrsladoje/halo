@@ -248,6 +248,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - All constants are fitted on the calibration matches only.
 - On every pass in the 6 held-out matches (pass and outcome from SkillCorner's event file), the engine's `P` must beat a logistic `xPass` (distance, angle, nearest-defender distance; fitted on the calibration matches) on AUC and Brier.
 - The same run writes a reliability diagram (10 bins of predicted `P` vs. real completion rate) for the writeup.
+- Shot check: on every real shot in the event files of the 21 calibration matches (a few hundred shots, ESTIMATE; shots in the SkillCorner event file are an ASSUMPTION), the engine's shot `P` is compared with real goals (Brier, and goal rate by distance band). A shot `P` that is clearly too high points to missing keeper or block physics. The writeup reports the result.
 - Expert review: `@mrsladoje`, a football player, reviews 50 held-out scenes drawn on a pitch (25 random, 25 with the largest engine vs. `xPass` disagreement). Each scene gets "agree" or "disagree" with the engine's best option and a short note. The writeup reports the agreement count. Each disagreement is checked as a possible engine bug.
 - Limit: real data shows only the pass that was played. Engine labels for options not played have no real outcome. Ball-flight and reach-time physics are the same for every option, so the checks above support them, but do not prove them. The writeup states this.
 
@@ -257,6 +258,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - `P` rises when a defender moves away from the lane and falls with larger execution spread.
 - A defender running away from the ball reaches it later than a standing defender at the same position.
 - A lofted ball is not interceptable in the middle of its flight.
+- A central shot from 30 m has `P` < 0.10; an unblocked central shot from 8 m has `P` > 0.30 (DEFAULT bounds).
 - Curve never exceeds the spin cap.
 - One decision with 8 options evaluates in ≤ 20 ms on CPU.
 
@@ -277,7 +279,8 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 **Decision moments**
 
-- Moments when a player has the ball, sampled over the whole pitch and all game phases (build-up, midfield, final third), not only near the goal.
+- The frame 0.2 s (DEFAULT) before a real pass or shot in the tracking data, sampled over the whole pitch and all game phases (build-up, midfield, final third), not only near the goal.
+- The real player has already chosen to pass or shoot, so the options are passes and shots only. Dribbling is out of scope.
 
 **Perception model (what the decision-maker sees)**
 
@@ -322,7 +325,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 ```
 Sport: football (offside applies)
 Pitch 105x68 m. You attack left to right. Coordinates in m, speeds in m/s.
-You have the ball. View direction 15 deg.
+You have the ball and pass or shoot now. View direction 15 deg.
 YOU 81.4 36.7 +2.8 -0.3
 TEAMMATES
 id role x y vx vy pos_err vel_err age_s
@@ -344,7 +347,7 @@ id target aim_x aim_y type dist_m
 Choose the best option.
 ```
 
-- **Prompt length (MEASURED, Qwen2.5 tokenizer as a proxy):** 981 tokens in the worst case (10 teammates, 11 opponents, 8 options), about 800 in a typical case. `max_prompt_length` is 1,024; Gate 1c checks the p99 on the chosen model's tokenizer.
+- **Prompt length (MEASURED, Qwen2.5 tokenizer as a proxy):** 986 tokens in the worst case (10 teammates, 11 opponents, 8 options), about 800 in a typical case. `max_prompt_length` is 1,024; Gate 1c checks the p99 on the chosen model's tokenizer.
 
 **Quality checks**
 
@@ -436,7 +439,7 @@ GRPO learns only from differences between the answers in one group. A model that
 - Sampling: 16 answers per question, T = 0.8, top-p = 0.95, scored with the full reward (§6.3).
 - Measurements per model: valid-format rate, mean EV regret, mean reward, and the **useful-group share**: the share of questions whose choice spread (§6.4) is ≥ 0.05 (DEFAULT). Format and decisions are measured apart: the useful-group share uses only valid answers, on questions with ≥ 8 valid answers, so the −1 format penalty does not create false spread or hide real spread. SFT fixes the format later. The mean alone is not used: a 50% mean can come from half "always right" and half "always wrong" questions.
 - Group size: G = 16. The prompt and the answer are short, so 16 answers stay affordable, and a larger group gives more useful groups and a more precise group mean. Cost grows in proportion to G.
-- Prompt size: the prompt lists only the perceived players (§6.2), about 800 tokens typical and 981 worst case (MEASURED on a mock prompt, Qwen2.5 tokenizer as a proxy; the probe measures the chosen tokenizer). Prefix caching shares the prompt across the 16 answers of a group.
+- Prompt size: the prompt lists only the perceived players (§6.2), about 800 tokens typical and 986 worst case (MEASURED on a mock prompt, Qwen2.5 tokenizer as a proxy; the probe measures the chosen tokenizer). Prefix caching shares the prompt across the 16 answers of a group.
 - Sampling engine: a vLLM 0.32.0 server from Halo's rollout image for every candidate it serves; `model.generate` only for `Inkling-2-Mini`.
 - Choice: the model with the highest useful-group share at G = 16. Within 5 points, prefer the less crowded track (§2.3), then on-policy GRPO support, then the lower GPU cost per round.
 - Data difficulty is a second control: option count and trap margin (§6.2) move a near-middle model into the zone. Changes apply to the generator, not to the eval sets.
