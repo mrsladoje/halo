@@ -192,13 +192,16 @@ Pure Python standard library and NumPy. No SciPy, no scikit-learn.
 Numerical integration at 0.01 s steps, vectorized in NumPy across options, launch-speed steps, and quadrature points in one array batch (no nested Python loops over trajectories) so one 8-option decision meets the ≤ 20 ms CPU target.
 
 - Ball: mass 0.43 kg, radius 0.11 m. Air density 1.2 kg/m³.
-- Forces in the air: gravity; drag `½ ρ C_d A v²` with `C_d = 0.25`; Magnus force `½ ρ C_L A v²`, perpendicular to velocity and spin axis, with `C_L = 1 / (2 + v / (r ω))`.
-- On the ground: rolling deceleration `μ_roll · g`, with `μ_roll = 0.06`.
-- Bounce: vertical restitution 0.6, horizontal speed kept at 0.75 per bounce.
+- Drag, in the air and on the ground: `½ ρ C_d(v) A v²`. `C_d` depends on speed: about 0.45 below 12 m/s, falling to 0.25 above it (start values). A rolling ball at 15 m/s loses about 3 m/s per second to drag alone, several times its rolling friction.
+- In the air also: gravity, and the Magnus force `½ ρ C_L A v²`, perpendicular to velocity and spin axis, with `C_L = 1 / (2 + v / (r ω))`.
+- On the ground also: rolling deceleration `μ_roll · g`, with `μ_roll = 0.06` (start value).
+- Bounce: vertical restitution 0.6 and horizontal speed kept at 0.75 per bounce (start values), set per ball type, because backspin takes more horizontal speed off the bounce. The ball can bounce several times before a player reaches it.
 - Spin: at most 50% of a professional maximum, so at most 5 rev/s (ASSUMPTION: professional maximum about 10 rev/s).
-- All constants are DEFAULTS and are checked against the IDSSE ball tracks (pass travel times, distances, and heights).
+- Fitted on the IDSSE ball tracks (optical, with ball height): `C_d(v)` and `μ_roll` on the speed loss of real ground passes; restitution and horizontal speed kept per bounce on the bounces of real lofted passes; launch speeds per ball type (below). Pass travel times, distances, and heights are then checked against the same tracks.
 
 **Ball types and launch values**
+
+Launch speeds are measured, not set by hand: the launch speed of each real pass and shot in the IDSSE ball tracks (from the first ball frames after the kick), with each ball type's range set to the 5th–95th percentile of its measured speeds. The table holds the start values.
 
 | Type | Launch speed (m/s) | Launch angle | Spin |
 | --- | --- | --- | --- |
@@ -211,11 +214,11 @@ Numerical integration at 0.01 s steps, vectorized in NumPy across options, launc
 | Shot: placed | 18–24 | 2–15° | optional sidespin |
 | Shot: power | 25–32 | 2–12° | none |
 
-For each aim point and type, the engine picks the launch values in the range that bring the ball to the aim point fastest without going over a defender-free path when one exists. Speeds are sampled in fixed steps so the engine stays fast.
+For each aim point and type, the engine picks the launch values in the range that bring the ball to the aim point fastest without going over a defender-free path when one exists. Speeds are sampled in 1 m/s steps so the engine stays fast. For a lofted ball, the aim point is where the ball first lands.
 
 **Execution error**
 
-- The ball arrives around the aim point with spread `σ = σ_0 + k · distance`, scaled by type (larger for lofted, curved, and power) and by pressure (nearest opponent within 3 m of the passer).
+- The ball arrives around the aim point with spread `σ = (σ_0 + k · distance) · (1 + a · (v − v_med) / v_med)`, where `v` is the launch speed, `v_med` the median launch speed of its type, and `a = 1` (DEFAULT). So a harder kick always misses more, inside a type as well as between types. The spread is also scaled by type (larger for lofted, curved, and power) and by pressure (nearest opponent within 3 m of the passer).
 - The success probability is the average over a 9-point quadrature of that spread.
 
 **Success probability of a pass**
@@ -223,8 +226,8 @@ For each aim point and type, the engine picks the launch values in the range tha
 `P = P(no interception) × P(receiver arrives first) × P(receiver controls)`
 
 - **No interception:** for each defender and each point on the ball path where the ball is playable, compare the defender's reach time with the ball time. The arrival chance is a logistic function of the time difference (scale σ_t, fitted on the 21 calibration matches, start value 0.45 s). Interception chances combine along the path.
-- **Receiver arrives first:** the best-placed teammate reaches the arrival point before every defender, with the same logistic function.
-- **Control:** a function of ball type, arrival speed, arrival height, and the receiver's own speed. Start values: ground 0.97, driven 0.92, lofted 0.85, falling for higher arrival speeds and heights. No source labels first-touch outcomes separately from other pass failures, so the start values stay and the writeup states this.
+- **Receiver arrives first:** the best-placed teammate reaches a playable point on the ball path before every defender, with the same logistic function. The receiver can take the ball at any playable point, also after the first, second, or third bounce, as with a lofted ball into space. The **arrival point** is the playable point where the receiver's chance of getting there first is highest.
+- **Control:** a function of ball type, arrival speed, arrival height, whether the ball is still bouncing at arrival (lower control), and the receiver's own speed. Start values: ground 0.97, driven 0.92, lofted 0.85, falling for higher arrival speeds and heights. No source labels first-touch outcomes separately from other pass failures, so the start values stay and the writeup states this.
 
 **Offside**
 
@@ -258,6 +261,8 @@ For each aim point and type, the engine picks the launch values in the range tha
 - `P` rises when a defender moves away from the lane and falls with larger execution spread.
 - A defender running away from the ball reaches it later than a standing defender at the same position.
 - A lofted ball is not interceptable in the middle of its flight.
+- A 15 m/s ground pass loses speed faster in its first second than in its last.
+- A lofted ball into space can be received after its second bounce, with `P` > 0, when no player reaches it earlier.
 - A central shot from 30 m has `P` < 0.10; an unblocked central shot from 8 m has `P` > 0.30 (DEFAULT bounds).
 - Curve never exceeds the spin cap.
 - One decision with 8 options evaluates in ≤ 20 ms on CPU.
