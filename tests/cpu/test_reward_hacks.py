@@ -156,3 +156,7 @@ def test_always_shoot_earns_no_choice_credit(decisions):
 
     cheat = _mean(score(answer(d), d).r_choice for d in with_shot)
     assert abs(cheat - _uniform_choice(with_shot)) <= 0.05
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

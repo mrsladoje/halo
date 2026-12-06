@@ -108,3 +108,7 @@ def test_choice_only_weights_read_only_the_choice():
     result = score(_block(*lines, "choice 3"), TRUTH, config)
     assert result.reward == pytest.approx(result.r_choice)
     assert result.reward == pytest.approx(1.0, abs=1e-6)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
