@@ -266,6 +266,17 @@ def real_future(source: str, rs: RealScene, consts: EngineConstants):
     return model.futures(rs.scene, [rs.path], rs.context, [rs.contest], consts)[0]
 
 
+def resolve_query_ball(query, grid: np.ndarray) -> np.ndarray:
+    """The query's ball on ``grid``, interpolated over the detected samples only (held flat past them); with no
+    detected sample, the ball stays at the scene's ball."""
+    times = np.asarray(query.ball_times, float)
+    xyz = np.asarray(query.ball_xyz, float)
+    seen = np.isfinite(xyz).all(axis=1)
+    if not seen.any():
+        return np.tile(np.append(query.scene.ball, 0.0), (len(grid), 1))
+    return np.column_stack([np.interp(grid, times[seen], xyz[seen, k]) for k in range(3)])
+
+
 class QueryFuture:
     """A ``factory(query) -> SceneFuture`` over a ``MovementQuery`` (``scene``, ``track``, ``frame``,
     ``attack_sign``, ``att_cols``, ``def_cols``, ``ball_times``, ``ball_xyz``): ``"learned"`` gives futures with
@@ -277,9 +288,8 @@ class QueryFuture:
         self.model = MovementModel.load(consts=consts) if source == "learned" else CalibratedPhysics.load()
 
     def __call__(self, query):
-        times = np.asarray(query.ball_times, float)
         grid = np.arange(N_PATH) * PATH_DT
-        xyz = np.column_stack([np.interp(grid, times, np.asarray(query.ball_xyz)[:, k]) for k in range(3)])
+        xyz = resolve_query_ball(query, grid)
         path = BallPath.from_samples(xyz, PATH_DT, float(grid[-1]), POSSESSION_OURS)
         context = scene_context(query.track.match_id, query.frame, query.attack_sign, query.att_cols, query.def_cols)
         if self.source == "learned":

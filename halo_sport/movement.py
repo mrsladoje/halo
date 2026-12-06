@@ -86,6 +86,8 @@ class BallPath:
         """Tokens every ``PATH_DT`` from a ball path sampled every ``sample_dt``; the ball is loose until
         ``control_time`` and belongs to ``owner`` from then on (the ball stays where it was controlled)."""
         xyz = np.asarray(xyz, float)
+        if not np.isfinite(xyz).all():
+            raise ValueError("a ball path sample is NaN or infinite: fill tracking gaps before building the path")
         t_src = np.arange(len(xyz)) * sample_dt
         times = np.arange(N_PATH) * PATH_DT
         pos = np.stack([np.interp(times, t_src, xyz[:, j]) for j in range(3)], axis=1)
