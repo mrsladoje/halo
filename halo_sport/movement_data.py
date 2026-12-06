@@ -85,7 +85,7 @@ class Match10:
     kicks: np.ndarray
 
 
-def _idsse_roster(match: str) -> dict[str, int]:
+def idsse_roster(match: str) -> dict[str, int]:
     """Player ID -> team index (0 home, 1 guest) from the match information; referees are not in it."""
     info = ET.parse(next(td.IDSSE.glob(f"DFL_02_01_*{match}.xml"))).getroot()
     out = {}
@@ -138,7 +138,7 @@ def _resample(x: np.ndarray, factor: float, n: int) -> np.ndarray:
 
 def idsse_match(match: str) -> Match10:
     tr = td.idsse_tracking(match)
-    roster = _idsse_roster(match)
+    roster = idsse_roster(match)
     cols = np.array([i for i, p in enumerate(tr.player_ids) if p in roster])
     owner_raw, live_raw = _idsse_ball_flags(match, len(tr.pos))
     factor = tr.fps / HZ

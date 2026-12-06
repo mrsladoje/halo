@@ -47,7 +47,7 @@ from halo_sport.movement import (
     MovementModel,
     SceneContext,
 )
-from halo_sport.movement_data import VEL_FRAMES, last_owner, skillcorner_match, slot_offsets
+from halo_sport.movement_data import HZ, VEL_FRAMES, idsse_roster, last_owner, load_match, slot_offsets
 
 OUT = Path(__file__).parent / "fitted" / "value_shape.json"
 SHOT_WINDOW = 100  # frames at 10 Hz: 10 s
@@ -164,13 +164,19 @@ _CACHE: dict = {}
 
 
 def match_state(match_id: str):
-    """Tracking, the 10 Hz match with slots and the transition clock, cached per process."""
+    """Tracking, the 10 Hz match's slots and transition clock, and the tracking column of each 10 Hz player column
+    (``-1`` for referees and the ball's own rows), cached per process. SkillCorner or IDSSE."""
     if match_id not in _CACHE:
-        track = td.skillcorner_tracking(match_id)
-        m = skillcorner_match(match_id)
+        idsse = match_id in td.IDSSE_MATCHES
+        track = td.idsse_tracking(match_id) if idsse else td.skillcorner_tracking(match_id)
+        m = load_match(match_id)
         lpt, clock = last_owner(m.owner)
         slots, _ = slot_offsets(m, lpt)
-        cols = np.flatnonzero(track.team >= 0)
+        if idsse:
+            roster = idsse_roster(match_id)
+            cols = np.array([i for i, p in enumerate(track.player_ids) if p in roster])
+        else:
+            cols = np.flatnonzero(track.team >= 0)
         to_m = np.full(len(track.team), -1)
         to_m[cols] = np.arange(len(cols))
         _CACHE[match_id] = (track, slots, clock, to_m)
@@ -202,17 +208,21 @@ class RealScene:
 
 
 def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) -> SceneContext:
-    """The movement model's context of a SkillCorner frame, turned by ``sign``; columns are tracking columns in scene
-    order."""
+    """The movement model's context of a tracking frame (SkillCorner or IDSSE, any frame rate), turned by ``sign``;
+    columns are tracking columns in scene order."""
     track, slots, clock, to_m = match_state(match_id)
-    prev = max(frame - VEL_FRAMES, 0)
-    ball_vel = (track.ball[frame] - track.ball[prev]).astype(float) * 10.0 / max(frame - prev, 1)
+    factor = track.fps / HZ
+    f10 = min(int(round(frame / factor)), len(slots) - 1)
+    prev = max(frame - int(round(VEL_FRAMES * factor)), 0)
+    ball_vel = (track.ball[frame] - track.ball[prev]).astype(float) * track.fps / max(frame - prev, 1)
     ball_vel = np.nan_to_num(ball_vel) * np.array([sign, sign, 1.0])
     att_m, def_m = to_m[np.asarray(att_cols)], to_m[np.asarray(def_cols)]
+    if (att_m < 0).any() or (def_m < 0).any():
+        raise ValueError(f"{match_id} frame {frame}: a scene column is not a rostered player")
     return SceneContext(
-        slots[frame, att_m] * sign,
-        slots[frame, def_m] * sign,
-        float(clock[frame]),
+        slots[f10, att_m] * sign,
+        slots[f10, def_m] * sign,
+        float(clock[f10]),
         ball_vel,
         float(np.nan_to_num(track.ball[frame, 2])),
     )
