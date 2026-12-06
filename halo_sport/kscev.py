@@ -29,6 +29,8 @@ GOAL_VALUE = 100.0
 BALL_MASS = 0.43
 BALL_RADIUS = 0.11
 BALL_AREA = math.pi * BALL_RADIUS**2
+# A ball crosses between the posts when its centre is this close to the goal centre.
+GOAL_INNER_HALF_WIDTH = GOAL_HALF_WIDTH - BALL_RADIUS
 AIR_DENSITY = 1.2
 GRAVITY = 9.81
 
@@ -126,6 +128,9 @@ class EngineConstants:
     # Execution error.
     spread_base: float = 0.3
     spread_per_metre: float = 0.04
+    # Shots have their own spread over the goal mouth, fitted on the calibration shots.
+    shot_spread_base: float = 0.3
+    shot_spread_per_metre: float = 0.04
     spread_speed_gain: float = 1.0
     pressure_radius: float = 3.0
     pressure_scale: float = 1.3
@@ -166,8 +171,22 @@ class EngineConstants:
     # Beta calibration of a pass P (Kull et al. 2017): sigmoid(c + a ln p - b ln(1 - p)), fitted on the calibration
     # passes. (1, 1, 0) is the identity.
     pass_p_map: tuple[float, float, float] = (1.0, 1.0, 0.0)
+    # The same map for a shot P, fitted on the calibration shots.
+    shot_p_map: tuple[float, float, float] = (1.0, 1.0, 0.0)
     recover_window: float = 3.0
     shot_outcomes: ShotOutcomes = field(default_factory=ShotOutcomes)
+
+
+def fitted_constants(fitted: dict) -> EngineConstants:
+    """``EngineConstants`` with the values of ``halo_sport/fitted/constants.json`` (already parsed): the pass fit, and
+    the shot fit under ``shot`` when it is there."""
+    return EngineConstants(
+        reaction=fitted["reaction"],
+        timing_scale=fitted["timing_scale"],
+        offside_tolerance=fitted["offside_tolerance"],
+        pass_p_map=tuple(fitted["pass_p_map"]),
+        **{k: tuple(v) if isinstance(v, list) else v for k, v in fitted.get("shot", {}).items()},
+    )
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -688,11 +707,67 @@ def place_paths(
 # Execution error
 # --------------------------------------------------------------------------------------------------------------------
 
-_GH_NODES = np.array([-math.sqrt(3.0), 0.0, math.sqrt(3.0)])
-_GH_WEIGHTS = np.array([1 / 6, 2 / 3, 1 / 6])
-QUAD_OFFSETS = np.array([(a, b) for a in _GH_NODES for b in _GH_NODES])
-QUAD_WEIGHTS = np.array([wa * wb for wa in _GH_WEIGHTS for wb in _GH_WEIGHTS])
+GH_NODES = np.array([-math.sqrt(3.0), 0.0, math.sqrt(3.0)])
+GH_WEIGHTS = np.array([1 / 6, 2 / 3, 1 / 6])
+QUAD_OFFSETS = np.array([(a, b) for a in GH_NODES for b in GH_NODES])
+QUAD_WEIGHTS = np.array([wa * wb for wa in GH_WEIGHTS for wb in GH_WEIGHTS])
+QUAD_INDEX = [(i, j) for i in range(3) for j in range(3)]
 _QUAD_CENTRE = 4
+_ERFC = np.frompyfunc(math.erfc, 1, 1)
+# Acklam's rational approximation of the normal quantile (relative error 1.2e-9 before the Halley step).
+_ACKLAM_A = (-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.3577518672690, -30.66479806614716,
+             2.506628277459239)  # fmt: skip
+_ACKLAM_B = (-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572)
+_ACKLAM_C = (-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968,
+             2.938163982698783)  # fmt: skip
+_ACKLAM_D = (0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416)
+_ACKLAM_LOW = 0.02425
+
+
+def normal_cdf(x) -> np.ndarray:
+    """The standard normal CDF, elementwise (by ``erfc``, so the lower tail keeps its relative precision)."""
+    return 0.5 * np.asarray(_ERFC(-np.asarray(x, float) / math.sqrt(2.0)), float)
+
+
+def normal_quantile(q) -> np.ndarray:
+    """The inverse standard normal CDF, elementwise, for ``0 < q < 1``: Acklam's approximation and one Halley step
+    (accurate to about 1e-15)."""
+    q = np.asarray(q, float)
+    a, b, c, d = _ACKLAM_A, _ACKLAM_B, _ACKLAM_C, _ACKLAM_D
+    tail = np.minimum(q, 1.0 - q)
+    r = np.sqrt(-2.0 * np.log(np.maximum(tail, 1e-300)))
+    x_tail = (((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) / (
+        (((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1.0
+    )
+    x_tail = np.where(q < 0.5, x_tail, -x_tail)
+    u = q - 0.5
+    t = u * u
+    x_mid = (
+        (((((a[0] * t + a[1]) * t + a[2]) * t + a[3]) * t + a[4]) * t + a[5])
+        * u
+        / (((((b[0] * t + b[1]) * t + b[2]) * t + b[3]) * t + b[4]) * t + 1.0)
+    )
+    x = np.where(tail < _ACKLAM_LOW, x_tail, x_mid)
+    e = normal_cdf(x) - q
+    step = e * math.sqrt(2.0 * math.pi) * np.exp(0.5 * x * x)
+    return x - step / (1.0 + 0.5 * x * step)
+
+
+# The quantiles of the Gauss-Hermite nodes; ``truncated_nodes`` keeps them inside the interval.
+_GH_QUANTILES = normal_cdf(GH_NODES)
+
+
+def truncated_nodes(centre, sigma, lo: float, hi: float) -> tuple[np.ndarray, np.ndarray]:
+    """The three-node quadrature of ``N(centre, sigma^2)`` restricted to ``[lo, hi]``: node positions ``(..., 3)`` at
+    the ``GH_NODES`` quantiles of the truncated normal (they carry ``GH_WEIGHTS``), and the normal's mass inside the
+    interval. Without truncation the nodes are ``centre + GH_NODES * sigma``."""
+    centre = np.asarray(centre, float)
+    sigma = np.asarray(sigma, float)
+    a = normal_cdf((lo - centre) / sigma)
+    b = normal_cdf((hi - centre) / sigma)
+    q = np.clip(a[..., None] + (b - a)[..., None] * _GH_QUANTILES, 1e-15, 1.0 - 1e-15)
+    return centre[..., None] + sigma[..., None] * normal_quantile(q), b - a
+
 
 # Samples a pass is read at: every 0.05 s for the first 2 s of flight, every 0.1 s after (the ball is slower then).
 # The launch choice reads half as many.
@@ -706,9 +781,12 @@ def execution_spread(
     """``sigma = (sigma_0 + k d)(1 + a (v - v_med) / v_med)``, scaled by ball type and by pressure."""
     ball = BALL_TYPES[ball_name]
     v_med = 0.5 * (ball.speeds[0] + ball.speeds[1])
-    sigma = (consts.spread_base + consts.spread_per_metre * distance) * (
-        1 + consts.spread_speed_gain * (speed - v_med) / v_med
+    base, per_metre = (
+        (consts.shot_spread_base, consts.shot_spread_per_metre)
+        if ball.is_shot
+        else (consts.spread_base, consts.spread_per_metre)
     )
+    sigma = (base + per_metre * distance) * (1 + consts.spread_speed_gain * (speed - v_med) / v_med)
     sigma *= ball.spread_scale
     if under_pressure:
         sigma *= consts.pressure_scale
@@ -872,7 +950,7 @@ def evaluate_passes(
     return PassOutcome(p, receiver, samples[arrival], weights, offside, samples, intercept, reach_p, ctrl, unclaimed)
 
 
-def calibrated_pass_p(p: float, mapping: tuple[float, float, float]) -> float:
+def calibrated_p(p: float, mapping: tuple[float, float, float]) -> float:
     """The beta calibration map; 0 and 1 stay 0 and 1, and the identity map changes nothing."""
     a, b, c = mapping
     if (a, b, c) == (1.0, 1.0, 0.0) or p <= 0.0 or p >= 1.0:
@@ -933,7 +1011,7 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     frac = np.clip((PITCH_X - x0) / np.maximum(x1 - x0, 1e-9), 0, 1)
     y_goal = xy[rows, k0, 1] + frac * (xy[rows, k1, 1] - xy[rows, k0, 1])
     z_goal = z[rows, k0] + frac * (z[rows, k1] - z[rows, k0])
-    on_target = crosses & (np.abs(y_goal - GOAL_Y) <= GOAL_HALF_WIDTH - BALL_RADIUS) & (z_goal <= CROSSBAR)
+    on_target = crosses & (np.abs(y_goal - GOAL_Y) <= GOAL_INNER_HALF_WIDTH) & (z_goal <= CROSSBAR)
 
     t = SAMPLE_TIMES[None, : paths.shape[1]]
     before_goal = (np.arange(paths.shape[1])[None] < cross[:, None]) | ~crosses[:, None]
@@ -973,6 +1051,15 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     return ShotOutcome(
         p, ~on_target * 1.0, on_target * block, on_target * (1 - block) * save, blocker, block_k, save_k
     )
+
+
+def on_target_share(aim: tuple[float, float], sigma: float) -> float:
+    """The share of a normal spread ``sigma`` around ``aim`` ``(y, z)`` that crosses between the posts and under the
+    bar."""
+    lateral = normal_cdf((GOAL_Y + GOAL_INNER_HALF_WIDTH - aim[0]) / sigma) - normal_cdf(
+        (GOAL_Y - GOAL_INNER_HALF_WIDTH - aim[0]) / sigma
+    )
+    return float(lateral * normal_cdf((CROSSBAR - aim[1]) / sigma))
 
 
 def default_shot_aims() -> list[tuple[float, float]]:
@@ -1364,7 +1451,7 @@ class Engine:
         arrival = path[arrival_k, :2]
         t_arr = float(SAMPLE_TIMES[arrival_k])
         offside = bool(nominal.offside[pick])
-        p = calibrated_pass_p(p, consts.pass_p_map)
+        p = calibrated_p(p, consts.pass_p_map)
         if offside:
             v = 0.0
             c = float(min(consts.value_cap, 100 * xt_opp_at(self.model.xt, *scene.attackers.pos[receiver])))
@@ -1420,8 +1507,8 @@ class Engine:
         return idx, place_paths(ball.name, idx, origin, target, self.consts).pos
 
     def _label_shot(self, scene: Scene, option: Option, ball: BallType, future: SceneFuture | None) -> OptionLabel:
-        """Shot label: the aim and speed with the highest nominal ``P``, then ``P`` and the failure modes averaged
-        over execution error in the goal plane."""
+        """Shot label: the aim and speed with the highest nominal ``P`` times the share of the spread on target, then
+        ``P`` and the failure modes averaged over execution error in the goal plane."""
         consts = self.consts
         origin = scene.ball.astype(float)
         aims = [option.aim] if option.aim is not None else default_shot_aims()
@@ -1430,19 +1517,26 @@ class Engine:
         if not found:
             return OptionLabel(0.0, 0.0, 0.0, 0.0, True, feasible=False)
         nominal = evaluate_shots(scene, np.concatenate([paths for _, _, paths in found]), consts)
-        owner = np.concatenate([np.full(len(idx), j) for j, (_, idx, _) in enumerate(found)])
-        rows = np.concatenate([idx for _, idx, _ in found])
-        pick = int(np.argmax(nominal.p))
-        aim, launch_idx = found[owner[pick]][0], int(rows[pick])
         grid, _ = launch_table(ball.name, consts)
-        launch = grid[launch_idx]
-        dist = float(np.hypot(PITCH_X - origin[0], aim[0] - origin[1]))
-        sigma = execution_spread(ball.name, dist, float(launch[0]), under_pressure(scene, consts), consts)
+        pressed = under_pressure(scene, consts)
+        aim_of = [aim for aim, idx, _ in found for _ in idx]
+        rows = np.concatenate([idx for _, idx, _ in found])
+        spread = [
+            execution_spread(ball.name, float(np.hypot(PITCH_X - origin[0], aim[0] - origin[1])), grid[r, 0], pressed,
+                             consts)
+            for aim, r in zip(aim_of, rows, strict=True)
+        ]  # fmt: skip
+        share = [on_target_share(aim, sigma) for aim, sigma in zip(aim_of, spread, strict=True)]
+        pick = int(np.argmax(nominal.p * np.array(share)))
+        aim, launch, sigma, on_target = aim_of[pick], grid[int(rows[pick])], spread[pick], share[pick]
 
+        # The spread over the goal mouth: the share off target in closed form, the rest on nodes inside the goal.
+        ys, _ = truncated_nodes(aim[0], sigma, GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH)
+        zs, _ = truncated_nodes(aim[1], sigma, -math.inf, CROSSBAR)
         weights, q_paths = [], []
-        missed = 0.0
-        for (a, b), w in zip(QUAD_OFFSETS, QUAD_WEIGHTS, strict=True):
-            idx, paths = self._shot_paths(ball, origin, (aim[0] + a * sigma, max(0.05, aim[1] + b * sigma)))
+        missed = 1.0 - on_target
+        for (i, j), w in zip(QUAD_INDEX, QUAD_WEIGHTS * on_target, strict=True):
+            idx, paths = self._shot_paths(ball, origin, (float(ys[i]), max(0.05, float(zs[j]))))
             if len(idx) == 0:
                 missed += w
                 continue
@@ -1458,6 +1552,11 @@ class Engine:
             modes["off_target"] += float(w @ out.off_target)
             modes["blocked"] = float(w @ out.blocked)
             modes["saved"] = float(w @ out.saved)
+        # The calibration map moves P; the failure modes keep their shares of what is left.
+        raw = p
+        p = calibrated_p(raw, consts.shot_p_map)
+        if raw < 1.0:
+            modes = {k: v * (1.0 - p) / (1.0 - raw) for k, v in modes.items()}
         if self.trees is None:
             c = shot_cost(scene, modes, consts, self.model)
         else:

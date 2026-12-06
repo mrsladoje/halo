@@ -33,7 +33,17 @@ from halo_sport import tracking_data as td
 from halo_sport.calibration import auc, engine_pass_p, usable
 from halo_sport.decision import DEFENDERS, Frame, PerceptionConstants, perceive, sample_scene
 from halo_sport.fit_value_shape import QueryFuture
-from halo_sport.kscev import GOAL_Y, PITCH_X, PITCH_Y, Engine, EngineConstants, Option, OptionLabel, Scene
+from halo_sport.kscev import (
+    GOAL_Y,
+    PITCH_X,
+    PITCH_Y,
+    Engine,
+    EngineConstants,
+    Option,
+    OptionLabel,
+    Scene,
+    fitted_constants,
+)
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, wilson
 
@@ -208,13 +218,7 @@ def fitted_engine() -> Engine:
     if not _ENGINE:
         consts = EngineConstants()
         if FITTED.exists():
-            f = json.loads(FITTED.read_text())
-            consts = EngineConstants(
-                reaction=f["reaction"],
-                timing_scale=f["timing_scale"],
-                offside_tolerance=f["offside_tolerance"],
-                pass_p_map=tuple(f["pass_p_map"]),
-            )
+            consts = fitted_constants(json.loads(FITTED.read_text()))
         _ENGINE.append(Engine(consts))
     return _ENGINE[0]
 

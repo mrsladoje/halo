@@ -13,6 +13,7 @@ import numpy as np
 
 from halo_sport.calibration import brier
 from halo_sport.gate1a_bars import BOOTSTRAP_DRAWS, CONFIDENCE
+from halo_sport.kscev import normal_quantile
 
 
 @dataclass(frozen=True)
@@ -98,20 +99,8 @@ def wilson(k: int, n: int, confidence: float = CONFIDENCE) -> tuple[float, float
     """Wilson score interval of a binomial share ``k / n``."""
     if n <= 0:
         return 0.0, 1.0
-    z = _normal_quantile(0.5 + confidence / 2)
+    z = float(normal_quantile(0.5 + confidence / 2))
     p = k / n
     centre = (p + z * z / (2 * n)) / (1 + z * z / n)
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
     return max(0.0, centre - half), min(1.0, centre + half)
-
-
-def _normal_quantile(q: float) -> float:
-    """Inverse standard normal CDF by bisection on ``math.erf`` (exact to 1e-12)."""
-    lo, hi = -10.0, 10.0
-    for _ in range(100):
-        mid = (lo + hi) / 2
-        if 0.5 * (1 + math.erf(mid / math.sqrt(2))) < q:
-            lo = mid
-        else:
-            hi = mid
-    return (lo + hi) / 2

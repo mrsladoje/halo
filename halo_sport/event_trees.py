@@ -34,7 +34,9 @@ from halo_sport.kscev import (
     BALL_RADIUS,
     CROSSBAR,
     DT_SAMPLE,
+    GH_WEIGHTS,
     GOAL_HALF_WIDTH,
+    GOAL_INNER_HALF_WIDTH,
     GOAL_VALUE,
     GOAL_Y,
     N_SAMPLES,
@@ -50,12 +52,14 @@ from halo_sport.kscev import (
     Team,
     ValueModel,
     _logistic,
+    calibrated_p,
     control_chance,
     evaluate_shots,
     execution_spread,
     in_own_box,
     keeper_need_time,
     reach_time_pairs,
+    truncated_nodes,
     xt_opp_at,
 )
 from halo_sport.scene_future import FrameFuture, SceneFuture
@@ -73,8 +77,6 @@ RACE_POINTS = 2
 REBOUND_SPEED = 21.0
 REBOUND_AIM_Z = 0.4
 REBOUND_RANGE = 35.0
-_GH_NODES = np.array([-math.sqrt(3.0), 0.0, math.sqrt(3.0)])
-_GH_WEIGHTS = np.array([1 / 6, 2 / 3, 1 / 6])
 _erf = np.vectorize(math.erf)
 
 
@@ -490,7 +492,8 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
 
 def rebound_shot_p(scene: Scene, points, times, keeper: KeeperState | None, consts: EngineConstants) -> np.ndarray:
     """The engine's shot ``P`` from each point against ``scene`` and the keeper's state at each time: a placed shot
-    at the better low corner, averaged over the lateral execution error. Points beyond ``REBOUND_RANGE`` get 0."""
+    at the better low corner, averaged over the lateral execution error, through the shot calibration map. Points
+    beyond ``REBOUND_RANGE`` get 0."""
     pts = np.atleast_2d(np.asarray(points, float))
     times = np.asarray(times, float)
     out = np.zeros(len(pts))
@@ -508,10 +511,14 @@ def rebound_shot_p(scene: Scene, points, times, keeper: KeeperState | None, cons
     sigma = np.array([execution_spread("shot:placed", d, REBOUND_SPEED, False, consts) for d in dist[near]])
     aims, owners, weights = [], [], []
     for corner in (GOAL_Y - inner, GOAL_Y + inner):
-        for node, w in zip(_GH_NODES, _GH_WEIGHTS, strict=True):
-            aims.append(np.stack([np.full(len(near), PITCH_X), corner + node * sigma], -1))
+        # The lateral spread: the share wide of the posts in closed form, the rest on nodes inside them.
+        ys, inside = truncated_nodes(
+            np.full(len(near), corner), sigma, GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH
+        )
+        for k, w in enumerate(GH_WEIGHTS):
+            aims.append(np.stack([np.full(len(near), PITCH_X), ys[:, k]], -1))
             owners.append(np.arange(len(near)) + (0 if corner < GOAL_Y else len(near)))
-            weights.append(np.full(len(near), w))
+            weights.append(w * inside)
     aim = np.concatenate(aims)
     origin = np.tile(pts[near], (len(aims), 1))
     span = aim - origin
@@ -529,7 +536,7 @@ def rebound_shot_p(scene: Scene, points, times, keeper: KeeperState | None, cons
         delay = np.maximum(0.0, keeper.free_time - t_shot) if keeper.dives else 0.0
     p = evaluate_shots(scene, paths, consts, keeper_delay=delay).p * np.concatenate(weights)
     per_corner = np.bincount(np.concatenate(owners), weights=p, minlength=2 * len(near)).reshape(2, -1)
-    out[near] = per_corner.max(axis=0)
+    out[near] = [calibrated_p(float(x), consts.shot_p_map) for x in per_corner.max(axis=0)]
     return out
 
 

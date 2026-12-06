@@ -59,13 +59,16 @@ def _say(text: str) -> None:
 
 @dataclass(frozen=True)
 class Shot:
-    """One IDSSE shot: tracking row of the event, the shooter, the result tag, and the keeper or blocker ID."""
+    """One IDSSE shot: tracking row of the event, the shooter, the result tag, the keeper or blocker ID, whether it
+    is a header, and the data provider's ``xG``."""
 
     row: int
     shooter: str
     result: str
     save_result: str
     other: str
+    header: bool
+    xg: float
 
 
 def idsse_shots(match: str) -> list[Shot]:
@@ -90,6 +93,8 @@ def idsse_shots(match: str) -> list[Shot]:
                 tag,
                 child.get("SaveResult", "") if child is not None else "",
                 other,
+                shot.get("TypeOfShot") == "head",
+                float(shot.get("xG", "nan")),
             )
         )
     return out

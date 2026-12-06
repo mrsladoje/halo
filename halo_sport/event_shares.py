@@ -234,7 +234,7 @@ def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[fl
     return float(np.linalg.norm(v)), (float(y), float(np.clip(z, 0.05, 4.0)))
 
 
-def _attack_sign(track: td.Tracking, row: int, shooter: int) -> int | None:
+def attack_sign(track: td.Tracking, row: int, shooter: int) -> int | None:
     """+1 when the shooter attacks towards ``x = PITCH_X`` (the defending keeper stands in that half)."""
     gk = np.flatnonzero(track.is_gk & (track.team != track.team[shooter]) & np.isfinite(track.pos[row, :, 0]))
     if len(gk) != 1:
@@ -285,7 +285,7 @@ def failed_shots(match_id: str, track: td.Tracking) -> list[FailedShot]:
             continue
         shooter = col[shot.shooter]
         row = kick_row(track, shot.row, KICK_SEARCH_S)
-        sign = _attack_sign(track, row, shooter)
+        sign = attack_sign(track, row, shooter)
         aim = shot_aim(track, row, sign) if sign is not None else None
         if aim is None:
             continue
