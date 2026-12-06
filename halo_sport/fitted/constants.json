@@ -61,5 +61,21 @@
    "parry_lambda": 0.2,
    "parry_restitution": 0.1
   }
+ },
+ "shot": {
+  "shot_spread_base": 0.45,
+  "shot_spread_per_metre": 0.05,
+  "block_reach": 0.9,
+  "block_reaction": 0.15,
+  "block_timing_scale": 0.45,
+  "keeper_reaction": 0.1,
+  "keeper_dive_reach": 2.75,
+  "keeper_dive_time": 0.5,
+  "keeper_timing_scale": 0.9,
+  "shot_p_map": [
+   1.0,
+   1.0,
+   -0.3696433685457959
+  ]
  }
 }
