@@ -19,6 +19,7 @@ from halo_sport.kscev import (
     Scene,
     Team,
     _spin_vectors,
+    defenders_beaten,
     evaluate_shots,
     fit_cell_normalizer,
     integrate_flight,
@@ -298,3 +299,22 @@ def test_one_decision_with_eight_options_is_fast(engine):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_deep_compact_defence_is_not_beaten():
+    """Six defenders 7-15 m deeper than the arrival point, centrally, are goal-side: DefendersBeaten is 0."""
+    a = np.array([70.0, 34.0])
+    deep = [(77.0, 31.0), (79.0, 37.0), (81.0, 34.0), (83.0, 31.0), (85.0, 37.0), (85.0, 34.0)]
+    scene = _scene([(60.0, 34.0)], deep)
+    consts = EngineConstants()
+    assert defenders_beaten(scene, a, consts.touch_time, consts) == 0
+
+
+def test_defenders_behind_or_wide_of_the_point_are_beaten():
+    a = np.array([70.0, 34.0])
+    scene = _scene([(60.0, 34.0)], [(60.0, 34.0), (75.0, 5.0), (65.0, 60.0)])
+    consts = EngineConstants()
+    assert defenders_beaten(scene, a, consts.touch_time, consts) == 3
+    # One step inside the widened triangle is goal-side.
+    scene = _scene([(60.0, 34.0)], [(80.0, 34.0 + 3.66 * 10 / 35 + 3.5)])
+    assert defenders_beaten(scene, a, consts.touch_time, consts) == 0

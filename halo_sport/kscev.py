@@ -160,6 +160,9 @@ class EngineConstants:
     # The receiver's first touch: with a predicted scene, DefendersBeaten counts defenders who cannot get goal-side
     # within this time from where they are at the arrival (DEFAULT).
     touch_time: float = 0.4
+    # Goal-side region of DefendersBeaten: the triangle from the point to the two posts, widened by this much on each
+    # side (DEFAULT).
+    goal_side_margin: float = 4.0
     # Beta calibration of a pass P (Kull et al. 2017): sigmoid(c + a ln p - b ln(1 - p)), fitted on the calibration
     # passes. (1, 1, 0) is the identity.
     pass_p_map: tuple[float, float, float] = (1.0, 1.0, 0.0)
@@ -974,15 +977,44 @@ def default_shot_aims() -> list[tuple[float, float]]:
 # --------------------------------------------------------------------------------------------------------------------
 
 
+def _closest_on_segment(q: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    ab = b - a
+    u = np.clip((q - a) @ ab / max(float(ab @ ab), 1e-12), 0.0, 1.0)
+    return a + u[:, None] * ab
+
+
+def goal_side_targets(points: np.ndarray, point: np.ndarray, margin: float) -> tuple[np.ndarray, np.ndarray]:
+    """For each of ``points`` ``(n, 2)``: whether it lies goal-side of ``point`` (in the triangle from ``point`` to the
+    two posts, widened by ``margin``, and not behind ``point``), and the nearest goal-side position to it."""
+    q = np.asarray(points, float).reshape(-1, 2)
+    a = np.asarray(point, float)
+    posts = (np.array([PITCH_X, GOAL_Y - GOAL_HALF_WIDTH]), np.array([PITCH_X, GOAL_Y + GOAL_HALF_WIDTH]))
+    corners = (a, *posts)
+    edges = [_closest_on_segment(q, corners[i], corners[(i + 1) % 3]) for i in range(3)]
+    sides = [
+        (corners[(i + 1) % 3] - corners[i])[0] * (q - corners[i])[:, 1]
+        - (corners[(i + 1) % 3] - corners[i])[1] * (q - corners[i])[:, 0]
+        for i in range(3)
+    ]
+    inside = np.all([sd >= 0 for sd in sides], axis=0) | np.all([sd <= 0 for sd in sides], axis=0)
+    d = np.stack([np.hypot(*(q - e).T) for e in edges])
+    near = np.stack(edges)[np.argmin(d, axis=0), np.arange(len(q))]
+    dist = np.where(inside, 0.0, d.min(axis=0))
+    toward = (q - near) / np.maximum(dist, 1e-9)[:, None]
+    target = np.where((dist <= margin)[:, None], q, near + toward * margin)
+    # Not behind the point: project onto the line through it, across the direction of the goal centre.
+    ahead = np.array([PITCH_X, GOAL_Y]) - a
+    ahead /= max(float(np.hypot(*ahead)), 1e-9)
+    behind = np.minimum((target - a) @ ahead, 0.0)
+    target = target - behind[:, None] * ahead
+    return (dist <= margin) & (behind == 0.0), target
+
+
 def defenders_beaten(scene: Scene, point: np.ndarray, time: float, consts: EngineConstants) -> int:
-    """Opponent outfield players who cannot reach a goal-side position of ``point`` within ``time`` seconds."""
+    """Opponent outfield players who are not goal-side of ``point`` and cannot get there within ``time`` seconds."""
     dfn = scene.defenders
-    goal = np.array([PITCH_X, GOAL_Y])
-    seg = goal - point
-    length = float(np.hypot(*seg))
-    u = np.clip((dfn.pos - point) @ seg / max(length**2, 1e-9), 0.0, 1.0)
-    targets = point + u[:, None] * seg + (seg / max(length, 1e-9)) * 0.5
-    times = np.diagonal(reach_time(dfn, targets, consts.reaction))
+    inside, targets = goal_side_targets(dfn.pos, point, consts.goal_side_margin)
+    times = np.where(inside, 0.0, np.diagonal(reach_time(dfn, targets, consts.reaction)))
     return int(np.sum(~dfn.is_gk & (times > time)))
 
 
