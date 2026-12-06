@@ -19,9 +19,11 @@ from halo_sport.kscev import (
     PITCH_Y,
     SAMPLE_TIMES,
     EngineConstants,
+    PassPlan,
     Scene,
     Team,
     _logistic,
+    loss_query_times,
     reach_time,
     reach_time_pairs,
 )
@@ -837,3 +839,47 @@ def contest_players(
 def _single(team: Team, i: int) -> Team:
     s = slice(i, i + 1)
     return Team(team.pos[s], team.vel[s], team.top_speed[s], team.max_acc[s], team.max_dec[s], team.is_gk[s])
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Futures of the pass options of one decision (``Engine(futures=...)``)
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class PassFutures:
+    """Builds ``Ŝ`` for every pass option of a decision from one movement source (the learned model or calibrated
+    physics) and one hidden-state draw shared by all options: the ball follows the option's nominal path to the
+    receiver, the contest players chase their points, and the times ``V`` and ``C`` query are computed in one batch.
+    """
+
+    source: MovementModel | CalibratedPhysics
+    consts: EngineConstants
+    context: SceneContext | None = None
+    draw: Draw | None = None
+
+    def __call__(self, scene: Scene, plans: list[PassPlan]) -> list[PlannedFuture]:
+        arrivals = [float(SAMPLE_TIMES[p.arrival]) for p in plans]
+        paths = [BallPath.from_samples(p.path, DT, t, POSSESSION_OURS) for p, t in zip(plans, arrivals, strict=True)]
+        contests = [
+            contest_players(scene, p.path, p.samples, p.fail_weights, p.receiver, p.arrival, self.consts)
+            for p in plans
+        ]
+        t_max = max(arrivals + [DT])
+        if isinstance(self.source, MovementModel):
+            futures = self.source.futures(scene, paths, self.context, self.draw, contests, t_max)
+        else:
+            futures = self.source.futures(scene, paths, self.context, contests, self.consts, t_max)
+        prefetch(futures, [_query_times(p, t) for p, t in zip(plans, arrivals, strict=True)])
+        return futures
+
+
+def _query_times(plan: PassPlan, arrival: float) -> list[float]:
+    """The arrival time and the loss-quantile times at which ``V`` and ``C`` read ``Ŝ``."""
+    w = np.asarray(plan.fail_weights, float)
+    keep = w > 1e-9
+    times = [arrival]
+    if keep.any():
+        t = SAMPLE_TIMES[np.asarray(plan.samples)[keep]]
+        times += np.unique(loss_query_times(t, w[keep] / w[keep].sum())).tolist()
+    return times

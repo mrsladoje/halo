@@ -153,6 +153,9 @@ class EngineConstants:
     beta_v: float = 0.25
     beta_c: float = 0.25
     value_cap: float = 95.0
+    # The receiver's first touch: with a predicted scene, DefendersBeaten counts defenders who cannot get goal-side
+    # within this time from where they are at the arrival (DEFAULT).
+    touch_time: float = 0.4
     # Beta calibration of a pass P (Kull et al. 2017): sigmoid(c + a ln p - b ln(1 - p)), fitted on the calibration
     # passes. (1, 1, 0) is the identity.
     pass_p_map: tuple[float, float, float] = (1.0, 1.0, 0.0)
@@ -961,11 +964,50 @@ def pitch_control(scene: Scene, point: np.ndarray, consts: EngineConstants) -> f
     return float(_logistic(np.array(t_def.min() - t_att.min()), consts.timing_scale))
 
 
-def pass_value(scene: Scene, point: np.ndarray, time: float, consts: EngineConstants, model: ValueModel) -> float:
-    """``V = min(cap, 100 xT PC exp(beta_v DefendersBeaten) / Z_v(cell))`` at the arrival point."""
-    beaten = defenders_beaten(scene, point, time, consts)
+def _disc_offsets(radius: float) -> tuple[np.ndarray, np.ndarray]:
+    """Points of a disc (centre, a ring of 6 at half the radius, a ring of 12 at the radius) and their area weights."""
+    rings = [(0.0, 1, 0.25 * radius), (0.5 * radius, 6, 0.75 * radius), (radius, 12, radius)]
+    pts, w = [], []
+    prev = 0.0
+    for r, n, outer in rings:
+        ang = np.arange(n) * 2 * math.pi / n
+        pts.append(np.column_stack([r * np.cos(ang), r * np.sin(ang)]))
+        w.append(np.full(n, (outer**2 - prev**2) / n))
+        prev = outer
+    w = np.concatenate(w)
+    return np.concatenate(pts), w / w.sum()
+
+
+PC_DISC_RADIUS = 5.0
+_PC_DISC, _PC_DISC_WEIGHTS = _disc_offsets(PC_DISC_RADIUS)
+
+
+def pitch_control_disc(scene: Scene, point: np.ndarray, consts: EngineConstants) -> float:
+    """Mean attacking pitch control over the 5 m disc around ``point`` (DEFAULT): the space after the reception."""
+    pts = np.clip(np.asarray(point, float) + _PC_DISC, (0.0, 0.0), (PITCH_X, PITCH_Y))
+    t_att = reach_time(scene.attackers, pts, consts.reaction).min(axis=0)
+    t_def = reach_time(scene.defenders, pts, consts.reaction).min(axis=0)
+    return float(_PC_DISC_WEIGHTS @ _logistic(t_def - t_att, consts.timing_scale))
+
+
+def pass_value(
+    scene: Scene, point: np.ndarray, time: float, consts: EngineConstants, model: ValueModel, future=None
+) -> float:
+    """``V = min(cap, 100 xT PC exp(beta_v DefendersBeaten) / Z_v(cell))`` at the arrival point.
+
+    ``future`` (a ``SceneFuture``) gives ``Ŝ(time)``: DefendersBeaten reads it with the first-touch window, and
+    PC_att is the mean over the 5 m disc around the arrival point. Without it both read the frame, with reach times
+    counted from the frame up to the arrival, and PC_att at the arrival point alone.
+    """
+    if future is None:
+        beaten = defenders_beaten(scene, point, time, consts)
+        control = pitch_control(scene, point, consts)
+    else:
+        shape = future.at(time)
+        beaten = defenders_beaten(shape, point, consts.touch_time, consts)
+        control = pitch_control_disc(shape, point, consts)
     ix, iy = xt_cell(point[0], point[1])
-    v = 100 * model.xt[ix, iy] * pitch_control(scene, point, consts) * math.exp(consts.beta_v * beaten)
+    v = 100 * model.xt[ix, iy] * control * math.exp(consts.beta_v * beaten)
     return float(min(consts.value_cap, v / model.z_v[ix, iy]))
 
 
@@ -974,29 +1016,59 @@ def turnover_cost(scene: Scene, point: np.ndarray, consts: EngineConstants, mode
     return float(turnover_costs(scene, np.asarray(point, float)[None], consts, model)[0])
 
 
-def turnover_costs(scene: Scene, points: np.ndarray, consts: EngineConstants, model: ValueModel) -> np.ndarray:
-    """``cost_opp(r) = min(cap, 100 xT_opp(r) exp(beta_c OOP(r)) / Z_c(cell))`` at each of ``points`` ``(m, 2)``."""
+def turnover_costs(
+    scene: Scene, points: np.ndarray, consts: EngineConstants, model: ValueModel, future=None, times=None
+) -> np.ndarray:
+    """``cost_opp(r, t) = min(cap, 100 xT_opp(r) exp(beta_c OOP(r; Ŝ(t))) / Z_c(cell))`` at each of ``points``
+    ``(m, 2)``. With a ``future`` our players start from ``future.at(times[j])``; without one, from the frame."""
     pts = np.asarray(points, float).reshape(-1, 2)
-    out = attackers_out_of_position_many(scene, pts, consts)
+    if future is None:
+        out = attackers_out_of_position_many(scene, pts, consts)
+    else:
+        times = np.broadcast_to(np.asarray(times, float), len(pts))
+        out = np.zeros(len(pts), int)
+        for t in np.unique(times):
+            rows = times == t
+            out[rows] = attackers_out_of_position_many(future.at(float(t)), pts[rows], consts)
     ix, iy = xt_cell(PITCH_X - pts[:, 0], PITCH_Y - pts[:, 1])
     c = 100 * model.xt[ix, iy] * np.exp(consts.beta_c * out) / model.z_c[ix, iy]
     return np.minimum(consts.value_cap, c)
 
 
+LOSS_QUANTILES = (0.125, 0.375, 0.625, 0.875)
+
+
 def pass_failure_cost(
-    scene: Scene, points: np.ndarray, weights: np.ndarray, consts: EngineConstants, model: ValueModel
+    scene: Scene,
+    points: np.ndarray,
+    weights: np.ndarray,
+    consts: EngineConstants,
+    model: ValueModel,
+    future=None,
+    times=None,
 ) -> float:
     """``C`` of a pass: the weighted mean of the turnover cost at each point where the ball can be lost.
 
     Every loss point keeps its own cost. The weighted mean of the points is never costed: the mean of two
-    interception lanes can be a point where nobody wins the ball.
+    interception lanes can be a point where nobody wins the ball. With a ``future`` each loss point at time
+    ``times[j]`` reads ``Ŝ`` at the nearest of the 4 quantiles of the loss mass over time (PRD §6.1 queries).
     """
     w = np.asarray(weights, float)
     keep = w > 1e-9
     if not keep.any():
         return 0.0
     w = w[keep] / w[keep].sum()
-    return float(max(0.0, w @ turnover_costs(scene, np.asarray(points, float)[keep], consts, model)))
+    pts = np.asarray(points, float)[keep]
+    if future is None:
+        return float(max(0.0, w @ turnover_costs(scene, pts, consts, model)))
+    snapped = loss_query_times(np.asarray(times, float)[keep], w)
+    return float(max(0.0, w @ turnover_costs(scene, pts, consts, model, future, snapped)))
+
+
+def loss_query_times(times: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Each loss time snapped to the nearest of the ``LOSS_QUANTILES`` of the loss mass over time (times ascending)."""
+    q = times[np.minimum(np.searchsorted(np.cumsum(weights), LOSS_QUANTILES), len(times) - 1)]
+    return q[np.argmin(np.abs(times[:, None] - q[None]), axis=1)]
 
 
 def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, model: ValueModel) -> float:
@@ -1037,12 +1109,26 @@ def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, mo
 # --------------------------------------------------------------------------------------------------------------------
 
 
-class Engine:
-    """Labels options of a scene; holds the constants and the value model."""
+@dataclass(frozen=True)
+class PassPlan:
+    """What a scene future needs from one labelled pass: its nominal path ``(N_SAMPLES, 3)``, the samples and loss
+    weights ``P`` used, the receiver and the arrival sample."""
 
-    def __init__(self, consts: EngineConstants | None = None, model: ValueModel | None = None):
+    path: np.ndarray
+    samples: np.ndarray
+    fail_weights: np.ndarray
+    receiver: int
+    arrival: int
+
+
+class Engine:
+    """Labels options of a scene; holds the constants, the value model, and optionally ``futures``: a callable
+    ``futures(scene, plans: list[PassPlan]) -> list[SceneFuture]`` whose ``Ŝ(t)`` the pass ``V`` and ``C`` read."""
+
+    def __init__(self, consts: EngineConstants | None = None, model: ValueModel | None = None, futures=None):
         self.consts = consts or EngineConstants()
         self.model = model or ValueModel()
+        self.futures = futures
 
     def label(self, scene: Scene, options: list[Option]) -> list[OptionLabel]:
         """Labels of every option. Pass options share one batched evaluation per stage."""
@@ -1114,12 +1200,21 @@ class Engine:
         q_p = quad.p.reshape(len(live), len(QUAD_WEIGHTS)) @ QUAD_WEIGHTS
 
         # The centre quadrature node is the nominal path: its arrival and loss points give V and C.
-        for k, ((i, *_), (_, launch), p) in enumerate(zip(live, picks, q_p, strict=True)):
-            row = k * len(QUAD_WEIGHTS) + _QUAD_CENTRE
-            labels[i] = self._pass_label(scene, q_placed.pos[row], quad, row, float(p), launch)
+        rows = [k * len(QUAD_WEIGHTS) + _QUAD_CENTRE for k in range(len(live))]
+        futures = [None] * len(live)
+        if self.futures is not None:
+            plans = [
+                PassPlan(
+                    q_placed.pos[r], quad.samples, quad.fail_weights[r], int(quad.receiver[r]), int(quad.arrival[r])
+                )
+                for r in rows
+            ]
+            futures = self.futures(scene, plans)
+        for (i, *_), (_, launch), p, row, future in zip(live, picks, q_p, rows, futures, strict=True):
+            labels[i] = self._pass_label(scene, q_placed.pos[row], quad, row, float(p), launch, future)
         return labels
 
-    def _pass_label(self, scene, path, nominal: PassOutcome, pick: int, p: float, launch) -> OptionLabel:
+    def _pass_label(self, scene, path, nominal: PassOutcome, pick: int, p: float, launch, future=None) -> OptionLabel:
         """``V`` at the arrival point and ``C`` over the places the ball can be lost, for the chosen launch."""
         consts = self.consts
         receiver = int(nominal.receiver[pick])
@@ -1132,8 +1227,11 @@ class Engine:
             v = 0.0
             c = float(min(consts.value_cap, 100 * xt_opp_at(self.model.xt, *scene.attackers.pos[receiver])))
         else:
-            v = pass_value(scene, arrival, t_arr, consts, self.model)
-            c = pass_failure_cost(scene, path[nominal.samples, :2], nominal.fail_weights[pick], consts, self.model)
+            v = pass_value(scene, arrival, t_arr, consts, self.model, future)
+            c = pass_failure_cost(
+                scene, path[nominal.samples, :2], nominal.fail_weights[pick], consts, self.model, future,
+                SAMPLE_TIMES[nominal.samples],
+            )  # fmt: skip
         return OptionLabel(
             p,
             v,
@@ -1222,4 +1320,4 @@ class Engine:
 
 def with_constants(engine: Engine, **changes) -> Engine:
     """A copy of ``engine`` with some constants changed (fits and tests use it)."""
-    return Engine(replace(engine.consts, **changes), engine.model)
+    return Engine(replace(engine.consts, **changes), engine.model, engine.futures)

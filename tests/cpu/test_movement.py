@@ -9,10 +9,14 @@ from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
     SAMPLE_TIMES,
+    Engine,
     EngineConstants,
+    Option,
     Scene,
     Team,
+    ValueModel,
     evaluate_passes,
+    pass_value,
     place_paths,
     reach_time_pairs,
 )
@@ -26,12 +30,13 @@ from halo_sport.movement import (
     Draw,
     MovementModel,
     Network,
+    PassFutures,
     contest_players,
     mirror_scene,
     random_weights,
     rollout,
 )
-from halo_sport.scene_future import PITCH_MARGIN
+from halo_sport.scene_future import PITCH_MARGIN, FrameFuture
 
 CONSTS = EngineConstants(reaction=0.0)
 TIMES = (0.05, 0.1, 0.2, 0.3, 0.45, 0.8, 1.3, 2.0, 2.7, 3.5, 4.0)
@@ -228,3 +233,21 @@ def test_contest_set_holds_the_receiver_and_the_defender_in_the_lane():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_value_and_cost_read_the_predicted_scene():
+    att = Team.build([(40.0, 34.0), (70.0, 34.0)], consts=CONSTS)
+    dfn = Team.build([(80.0, 34.0), (100.0, 34.0)], gk=1, consts=CONSTS)
+    scene = Scene(att, dfn, 0)
+    point = np.array([70.0, 34.0])
+    model = ValueModel()
+    legacy = pass_value(scene, point, 1.5, CONSTS, model)
+    assert pass_value(scene, point, 1.5, CONSTS, model, None) == legacy
+    # A defender goal-side of the arrival point who is far away at the arrival no longer counts as goal-side.
+    moved = Scene(att, Team.build([(30.0, 5.0), (100.0, 34.0)], gk=1, consts=CONSTS), 0)
+    assert pass_value(scene, point, 1.5, CONSTS, model, FrameFuture(moved)) > pass_value(
+        scene, point, 1.5, CONSTS, model, FrameFuture(scene)
+    )
+    engine = Engine(CONSTS, model, PassFutures(MODELS[-1], CONSTS))
+    for label in engine.label(scene, [Option("ground", (70.0, 34.0)), Option("lofted:long", (85.0, 20.0))]):
+        assert 0.0 <= label.v <= 95.0 and 0.0 <= label.c <= 95.0
