@@ -343,18 +343,35 @@ def cell_centred(x, y, counts) -> np.ndarray:
     return counts - mean[ix, iy]
 
 
-def fit_offset_logistic(x: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 50) -> tuple[float, float]:
-    """Intercept and slope of ``P(y) = sigmoid(c + offset + beta x)`` by Newton's method."""
+def fit_offset_logistic(x: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> tuple[float, float]:
+    """Intercept and slope of ``P(y) = sigmoid(c + offset + beta x)`` by maximum likelihood: Newton steps, each halved
+    until the log-likelihood rises. Raises on a non-finite offset or an input that does not identify the slope."""
+    x, offset, y = (np.asarray(a, float) for a in (x, offset, y))
+    if not np.isfinite(offset).all():
+        raise ValueError(f"{int((~np.isfinite(offset)).sum())} offsets are not finite (log of a zero xT or PC)")
+    if np.std(x) < 1e-9 or y.min() == y.max():
+        raise ValueError("the slope is not identified: the counts or the outcomes are constant")
     z = np.column_stack([np.ones(len(x)), x])
+
+    def nll(w):
+        eta = z @ w + offset
+        return float(np.sum(np.logaddexp(0.0, eta) - y * eta))
+
     w = np.zeros(2)
+    current = nll(w)
     for _ in range(iters):
-        p = 1 / (1 + np.exp(-(z @ w + offset)))
+        p = 1 / (1 + np.exp(-np.clip(z @ w + offset, -500, 500)))
         grad = z.T @ (p - y)
-        hess = (z * (p * (1 - p))[:, None]).T @ z + 1e-9 * np.eye(2)
-        step = np.linalg.solve(hess, grad)
-        w -= step
-        if np.abs(step).max() < 1e-10:
+        hess = (z * (p * (1 - p))[:, None]).T @ z
+        step = np.linalg.solve(hess + 1e-9 * np.trace(hess) * np.eye(2), grad)
+        scale = 1.0
+        while scale > 1e-6 and nll(w - scale * step) > current:
+            scale /= 2
+        w = w - scale * step
+        new = nll(w)
+        if current - new < 1e-10 * max(1.0, abs(current)):
             break
+        current = new
     return float(w[0]), float(w[1])
 
 
