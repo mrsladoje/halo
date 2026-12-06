@@ -11,10 +11,14 @@ tracking rows; ``match_labels`` pairs labelled events with detections within ``Â
 
 from __future__ import annotations
 
+import argparse
+import csv
+import json
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 
@@ -224,3 +228,74 @@ def match_labels(
         if j is not None:
             out[i] = (frames[j] - int(row)) / fps
     return out
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Report: python -m halo_sport.ball_events [--out FILE]
+# --------------------------------------------------------------------------------------------------------------------
+
+# Labels are also matched after this shift, so the report shows how often a detection falls in the window by chance.
+NULL_SHIFT_S = 37.0
+
+
+def _offsets(detections: list[BallEvent], rows: np.ndarray, fps: float) -> dict:
+    off = match_labels(detections, rows, fps)
+    null = match_labels(detections, rows + round(NULL_SHIFT_S * fps), fps)
+    hit = off[np.isfinite(off)]
+    return {
+        "labels": int(len(rows)),
+        "matched": int(len(hit)),
+        "matched_by_chance": int(np.isfinite(null).sum()),
+        "offset_median_s": float(np.median(hit)) if len(hit) else None,
+        "offset_iqr_s": [float(x) for x in np.percentile(hit, [25, 75])] if len(hit) else None,
+    }
+
+
+def _skillcorner_rows(match_id: str) -> dict[str, np.ndarray]:
+    with (td._sc_dir(match_id) / f"{match_id}_dynamic_events.csv").open() as f:
+        rows = [r for r in csv.DictReader(f) if r["event_type"] == "player_possession"]
+    return {
+        "pass_release": np.array([int(r["frame_end"]) for r in rows if r["end_type"] == "pass"]),
+        "pass_reception": np.array([int(r["frame_start"]) for r in rows if r["start_type"] == "pass_reception"]),
+        "pass_interception": np.array([int(r["frame_start"]) for r in rows if r["start_type"] == "pass_interception"]),
+    }
+
+
+def report() -> dict:
+    """Detection counts per calibration match, and the offset of each labelled event to its nearest detection."""
+    out = {}
+    for match in td.IDSSE_MATCHES:
+        track = td.idsse_tracking(match)
+        clock = idsse_clock(match, track)
+        found = detect(track, clock.alive)
+        events = idsse_events(match, track, clock)
+        labels = {tag: np.array([e.row for e in events if tag in e.tags], int) for tag in CONTACT_LABELS}
+        labels["Play"] = np.array([e.row for e in events if "Play" in e.tags], int)
+        out[f"idsse:{match}"] = {
+            "kicks": sum(e.kind == "kick" for e in found),
+            "contacts": sum(e.kind == "contact" for e in found),
+            "minutes_in_play": float(clock.alive.sum() / track.fps / 60),
+            "labels": {tag: _offsets(found, rows, track.fps) for tag, rows in labels.items()},
+        }
+    for match in td.SC_CALIBRATION:
+        track = td.skillcorner_tracking(match)
+        found = detect(track)
+        out[f"skillcorner:{match}"] = {
+            "kicks": sum(e.kind == "kick" for e in found),
+            "contacts": sum(e.kind == "contact" for e in found),
+            "ball_missing_share": float(np.isnan(track.ball[track.period > 0, 0]).mean()),
+            "labels": {k: _offsets(found, rows, track.fps) for k, rows in _skillcorner_rows(match).items()},
+        }
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Kick and contact detection report on the calibration matches.")
+    ap.add_argument("--out", type=Path, default=td.CACHE / "oracle" / "ball_events.json")
+    path = ap.parse_args().out
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report(), indent=1))
+
+
+if __name__ == "__main__":
+    main()

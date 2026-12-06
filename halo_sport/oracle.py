@@ -363,6 +363,42 @@ def decide(kind: str, feats: dict[str, np.ndarray], y: np.ndarray, model: ValueM
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# corner_goal_rate
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def corners_and_goals(source: str, match_id: str) -> tuple[int, int]:
+    """Corners in the match, and those followed by a goal of the corner team within ``SHOT_WINDOW_S``."""
+    track = load_track(source, match_id)
+    window = round(SHOT_WINDOW_S * track.fps)
+    if source == "idsse":
+        events = be.idsse_events(match_id, track, be.idsse_clock(match_id, track))
+        corners = [(e.row, e.team) for e in events if "CornerKick" in e.tags]
+        goals = [(e.row, e.team) for e in events if "SuccessfulShot" in e.tags]
+    else:
+        col = {pid: i for i, pid in enumerate(track.player_ids)}
+        rows = [r for r in skillcorner_possessions(match_id) if r["player_id"] in col]
+        team = [int(track.team[col[r["player_id"]]]) for r in rows]
+        # The first possession after a corner marks it: ``corner_for`` for the taking team, ``corner_against`` else.
+        corners = [(int(r["frame_start"]), t if r["game_interruption_before"] == "corner_for" else 1 - t)
+                   for r, t in zip(rows, team, strict=True)
+                   if r["game_interruption_before"] in ("corner_for", "corner_against")]  # fmt: skip
+        goals = [(int(r["frame_end"]), t) for r, t in zip(rows, team, strict=True)
+                 if r["game_interruption_after"] == "goal_for"]  # fmt: skip
+    scored = sum(any(gt == ct and c <= g <= c + window for g, gt in goals) for c, ct in corners)
+    return len(corners), scored
+
+
+def measure_corner_goal_rate() -> dict:
+    """``corner_goal_rate`` (PRD §6.1): goals within 10 s of a corner, over the 18 calibration matches."""
+    per = {f"{src}:{m}": corners_and_goals(src, m) for src, m in calibration_matches()}
+    corners = sum(c for c, _ in per.values())
+    goals = sum(g for _, g in per.values())
+    return {"corners": corners, "goals": goals, "rate": goals / corners if corners else None,
+            "per_match": {k: {"corners": c, "goals": g} for k, (c, g) in per.items()}}  # fmt: skip
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # Run
 # --------------------------------------------------------------------------------------------------------------------
 
@@ -426,6 +462,8 @@ def main() -> None:
         results[term]["by_source"] = dict(Counter(jobs[i].source for i in rows))
         _say(f"{term}: {json.dumps(results[term])}")
     log["results"] = results
+    log["corner_goal_rate"] = measure_corner_goal_rate()
+    _say(f"corner_goal_rate: {json.dumps({k: v for k, v in log['corner_goal_rate'].items() if k != 'per_match'})}")
     log["rule"] = {"bootstrap_draws": BOOTSTRAP_DRAWS, "confidence": CONFIDENCE, "shot_window_s": SHOT_WINDOW_S,
                    "go": "true-frame AUC minus frame-at-the-pass AUC, paired bootstrap CI lower bound > 0"}  # fmt: skip
     (args.out / "oracle.json").write_text(json.dumps(log, indent=1))
