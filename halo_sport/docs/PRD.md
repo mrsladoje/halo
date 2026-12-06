@@ -11,7 +11,7 @@
 | **Repositories** | Work: `mrsladoje/halo-private` (branch `work`). Submission: public fork `mrsladoje/halo` |
 | **Base commit** | `2ffbfc15639dc288163214618e17a2e76d63c1fa` |
 | **Cutoff** | Dec 10, 2026, 11:59 PM CET. Final push by Dec 10, 5:00 PM CET |
-| **Budget** | `$150` Hugging Face Jobs (guaranteed), `$15` OpenRouter, the project lead's Claude and ChatGPT subscriptions (frontier few-shot and searched-prompt baselines), `$500` White Circle (optional). Not a hard cap: the project lead adds €100–300 or more when the spend raises the chance to win or the quality of a paper |
+| **Budget** | `$150` Hugging Face Jobs (guaranteed), `$15` OpenRouter, topped up for the frontier baselines after the pilot cost check (§6.5), `$500` White Circle (optional). Not a hard cap: the project lead adds €100–300 or more when the spend raises the chance to win or the quality of a paper |
 
 Status labels in this document: **MEASURED** = executed, with a log or a reproducible script. **DEFAULT** = a chosen constant that Gate 1 diagnostics can change. **ASSUMPTION** = an external fact not yet verified.
 
@@ -134,7 +134,7 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 
 ### 5.1 Metrics
 
-All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000). Frontier models through a subscription client take no seed; 3 independent samples stand in for the 3 seeds.
+All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000). Frontier models run 1 sample per item on fixed stratified subsets (§6.5); their CIs come from the bootstrap over items only.
 
 - **Primary metric:** M1 skill. **Key secondary metrics:** M3 skill and M4 ρ. All other metrics are secondary and reported as measured.
 - **Multiple comparisons:** within each metric, the p-values of the comparisons against the §5.2 baselines are Holm-corrected. The claim "p < 0.05" always means the corrected value.
@@ -145,7 +145,7 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000). Fr
 | **M1** | **Own benchmark skill:** 1,000 fresh decisions generated from the 6 held-out tracking matches, with an unseen generator seed. Skill, top-1 accuracy, Brier of `P`, MAE of `V` and `C`. Also reported: skill on 200 of these decisions asked in plain words without the system prompt, with the chosen option read from the prose answer (the skill must not depend on the format). | Every §5.2 baseline, including few-shot and searched prompts | Beat all of them, p < 0.05 |
 | **M2** | **Real-outcome calibration:** on every real pass in the 6 held-out matches (about 5,000 passes, ESTIMATE), the model's `P` for the pass that was played vs. real completion (Brier and AUC), and its `V` (goals per 100 possessions) vs. a real shot within 10 seconds (AUC only). | Base, logistic `xPass` (for `P`), base and frontier models with the factored, few-shot, and searched prompts (the prompts that give numeric `P` and `V`) | Beat base and `xPass` on `P` (Brier and AUC); beat base on `V` (AUC) |
 | **M3** | **SportD skill (outside check):** 1,421 decisions converted to text (§6.5). | "Always shoot" 0.48 (MEASURED, men's), players 0.335, GPT 5.6 Sol risk-steered 0.37, text-format frontier baselines with every §5.2 prompt (few-shot and searched included), other simple rules, base with every §5.2 prompt | Beat base, risk-steered, text-format and published frontier models, real players, and "always shoot" (0.48), p < 0.05. Report men's and women's separately. |
-| **M4** | **Belief repair:** SportD standalone belief prompt, Spearman ρ between perceived `P` and perceived EV. | Published frontier +0.30 to +0.52, ground truth −0.08, base and our 2 frontier models with the factored, few-shot, and searched prompts | ρ in [−0.16, 0.00] (DEFAULT band). Every prompting baseline's ρ is reported next to it: a prompting baseline that stays above 0.00 did not cure the conflation |
+| **M4** | **Belief repair:** SportD standalone belief prompt, Spearman ρ between perceived `P` and perceived EV. | Published frontier +0.30 to +0.52, ground truth −0.08, base and our 2 frontier models with the plain belief prompt and with the few-shot and searched preambles (§6.5) | ρ in [−0.16, 0.00] (DEFAULT band). Every prompting baseline's ρ is reported next to it: a prompting baseline that stays above 0.00 did not cure the conflation |
 | **M5** | **Basketball transfer:** 200 basketball decisions in the same text format, labeled by the engine (§6.5), half traps. Zero basketball training rows. Graded on the chosen option (skill, top-1) and Brier of `P` only, because basketball `V` and `C` use another unit. | Simple rules, base and 2 frontier models with every §5.2 prompt | Beat base and risk-steered, p < 0.05. Reported as measured, also when it fails; not a promotion gate |
 | **M6** | **General ability:** 500-question stratified MMLU, IFEval (541 prompts, instruction following), 250 GSM8K questions (reported, not gated); `<decision>` leakage on 200 general prompts and 50 plain football questions without the system prompt. | Base | \|ΔMMLU\| ≤ 1.5 points, \|ΔIFEval\| ≤ 2 points (DEFAULT), 0% leakage |
 | **M8** | **Robot soccer transfer:** 200 RoboCup Small Size League decisions from public match logs, labeled by the engine with robot constants (§6.5). Zero robot soccer training rows. Also: `P` vs. real pass outcomes in the logs (Brier, AUC), and skill vs. the choice the robot team's own planner made. | Simple rules, base and 2 frontier models with every §5.2 prompt, the robot team's planner | Beat base and risk-steered, p < 0.05. Reported as measured, also when it fails; not a promotion gate |
@@ -162,9 +162,9 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000). Fr
 6. Base model (the probe's choice), neutral prompt.
 7. Base, risk-steered prompt (SportD wording).
 8. Base, factored `(P, V, C)` prompt only.
-9. Base, few-shot: the factored prompt plus 32 engine-labeled training decisions (DEFAULT) with their full answers (§6.5).
+9. Base, few-shot: the factored prompt plus 8 engine-labeled training decisions (DEFAULT) with their full answers (§6.5).
 10. Base, searched prompt: the best prompt an automatic prompt search finds on training decisions, with a fixed budget (§6.5).
-11. Two frontier models at their highest reasoning setting: GPT 6.2 Astra and Claude Opus 5.5. Each runs with the neutral, risk-steered, factored, few-shot, and searched prompts, evaluated on M1, M2, M3 (same text format), M4, M5, and M8. On SportD, the published image-input frontier results are reported alongside.
+11. Two frontier models at their highest reasoning setting: GPT 6.2 Astra and Claude Opus 5.5. Both run through one API (OpenRouter) on the fixed subsets and prompt plan in §6.5. On SportD, the published image-input frontier results are reported alongside.
 
 The baseline prompts, the few-shot set, the searched prompts, and the held-out eval seed are committed before GRPO Round 1. The writeup cites that commit hash and time, so a reader can check that no baseline changed after training.
 
@@ -627,11 +627,15 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
   - Labels: the football engine with robot constants: field size, kick-speed limit, golf-ball rolling friction, and robot top speed, acceleration, and reaction delay measured from the logs. `V` and `C` use an xT grid fitted on the same logs (DEFAULT), or the football grid scaled to the field if the logs are too few.
   - Real outcomes: the logs show which pass the robot played and whether a teammate received it. These give the `P` check (Brier, AUC) and the planner comparison in M8.
 - **Prompting baselines (§5.2 items 9–11):** the evidence that prompting cannot do what post-training does.
-  - Few-shot set: 32 decisions (DEFAULT) from the training generator (calibration matches only), stratified by difficulty band, half traps, in random option order. Each example shows the full target answer: the engine's `P`, `V`, `C` per option and the chosen option. One fixed set serves every model. For M3 and M4, the set uses hidden-speed rows (§6.2), so it matches the SportD layout.
-  - Searched prompt: GEPA (reflective prompt evolution, through DSPy), run in a separate environment outside the repository, so no package changes. It starts from the factored prompt and may add instructions and examples. Search set: 200 training decisions; selection set: 100 other training decisions; metric: skill. Budget: 1,500 metric calls per target model (DEFAULT). It runs once for the base model and once for each frontier model. The reflection model is the Claude frontier model.
-  - Frontier route: the neutral, risk-steered, and factored prompts run through OpenRouter (partner track). The few-shot and searched prompts and the prompt search run through the project lead's Claude and ChatGPT subscriptions (command-line clients), with the same model and reasoning setting. A 50-item check confirms that both routes give the same scores within seed noise.
-  - Size: every prompting baseline runs on the full sets (1,000 M1 decisions, all M2 passes, all 1,421 SportD decisions), with no subsample.
-  - Cost per 1,000 decisions: GPU hours × the `hf jobs hardware` price for open models; list API price for the same tokens for frontier models, also when a subscription paid for them.
+  - Few-shot set: 8 decisions (DEFAULT) from the training generator (calibration matches only), stratified by difficulty band, half traps, in random option order. Each example shows the full target answer: the engine's `P`, `V`, `C` per option and the chosen option. One example is about 1,000 tokens, so the prompt is about 9,000 tokens. One fixed set serves every model. For M3 and M4, the set uses hidden-speed rows (§6.2), so it matches the SportD layout.
+  - Searched prompt: GEPA (reflective prompt evolution, through DSPy), run in a separate environment outside the repository, so no package changes. It starts from the factored prompt and may add instructions and examples. Search set: 200 training decisions; selection set: 100 other training decisions; metric: skill. Budget (DEFAULT): 1,500 metric calls for the base model, 400 for each frontier model. The reflection model is Claude Opus 5.5.
+  - Frontier route: every frontier call goes through one API, OpenRouter (partner track), with no system prompt other than ours and no tools. Consumer command-line clients are not used: they add hidden system prompts and tool definitions, which would confound the prompt comparison. Reasoning is set to the highest level; temperature 0 where the model accepts it.
+  - Frontier subsets: fixed stratified subsets, drawn once with a fixed seed and committed with the baseline prompts. M1: 500 decisions, stratified by difficulty band and trap. M3 and M4: the same 500 SportD decisions, stratified by men's and women's sets. M2: 500 real passes, stratified by completion. M5 and M8: all 200 decisions each.
+  - Frontier prompt plan, per model, 1 sample per item: all 5 prompts on M1 and M3 (5,000 calls); factored, few-shot, and searched on M2 (1,500); plain, few-shot, and searched on M4 (1,500); factored and the better of few-shot and searched on M1 on M5 and M8 (800). Total about 8,800 calls per model and 17,600 for both, plus the prompt search.
+  - Base model: every prompt on the full M1 and M3 sets with 3 seeds, because the promotion rule (§5.3) needs them; on M2, M4, M5, and M8 it uses the frontier subsets and prompt plan. The comparison with the trained model is paired on the same items.
+  - M4 with a prompting baseline: the SportD standalone belief question stays word for word. The few-shot examples or the searched instructions come before it as a preamble, as in M3; nothing else changes. The plain belief prompt without a preamble is the standard M4 row, as published.
+  - Pilot cost check: before the full frontier run, a 50-item pilot per model and prompt measures input, cached-input, and output tokens. The cost for the full plan is computed from it and approved by the project lead before the run (G6). If the cost is too high, the M1 and M3 subsets shrink to 300 first.
+  - Cost per 1,000 decisions: GPU hours × the `hf jobs hardware` price for open models; list API price, with prompt caching, for frontier models.
   - Prompting-ceiling figure: the x-axis shows prompt effort (neutral, risk-steered, factored, few-shot, searched); the y-axis shows M1 skill with its 95% CI. One line per frontier model and one for base; the final model and the SFT-only checkpoint are horizontal bands. Two more panels show M3 skill and M4 ρ the same way.
 - **Blind expert comparison (M9):** after the adapter is frozen, a method like the blind expert study of TacticAI (DeepMind with Liverpool FC, 2024).
   - Frames: real-pass frames from the 6 held-out matches (the M2 set), never in the Gate 1a expert test set. Each prompt holds the played pass as one option.
@@ -658,8 +662,7 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 | Platform | Amount | Use |
 | --- | --- | --- |
 | Hugging Face Jobs | `$150` | All Tier 1 GPU work |
-| OpenRouter | `$15`, topped up as needed | Frontier baselines with the neutral, risk-steered, and factored prompts on M1, M2, M3 (text-format SportD), M4, M5, and M8 |
-| Claude and ChatGPT subscriptions (project lead) | Included; weekly limits are well above the planned use | Frontier few-shot and searched-prompt baselines, and the prompt search |
+| OpenRouter | `$15`, topped up by the project lead after the pilot cost check (§6.5) | All frontier baselines and the frontier prompt search |
 | White Circle | `$500` | Optional policy check (§6.3) |
 | Modal / Baseten | `$200` each, pending | Tier 2 only, if activated |
 | Top-up by the project lead | €100–300 or more, on request | On-policy GRPO GPUs, extra GRPO rounds, Tier 2, retries |
@@ -692,7 +695,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | --- | --- |
 | **Dec 5** | PRD. `hf jobs hardware`. Ball flight and player kinematics in `kscev.py`, with unit tests. Download the 27 tracking matches (IDSSE 7, SkillCorner 20) and the SportD women's set; measure SportD women's option counts and all simple rules on both sets. |
 | **Dec 6** | Calibrate on the 21 calibration matches; Gate 1a on the 6 held-out matches. Perception model and generator; Gate 1b balance check; leakage check; manual review. Model probe and model choice at G = 16 (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and OpenRouter). |
-| **Dec 7** | SFT warm-start and Gate 2. Prompt search and few-shot runs for the prompting baselines; commit all baseline prompts before GRPO Round 1. Phase 1 pre-filter. GRPO Round 1 sampling and update. |
+| **Dec 7** | SFT warm-start and Gate 2. Prompt search, frontier pilot cost check, and few-shot runs for the prompting baselines; commit all baseline prompts and subsets before GRPO Round 1. Phase 1 pre-filter. GRPO Round 1 sampling and update. |
 | **Dec 8** | GRPO Round 1 eval. GRPO Round 2 and its eval. GRPO Round 3 overnight when Round 2 is promoted. Basketball and robot soccer sets on CPU while GRPO runs. Tier 2 only with spare budget. |
 | **Dec 9** | Round 3 eval and promotion by noon. Freeze the adapter. Final 3-seed eval. Blind expert comparison (M9, about 30 minutes for the two raters). Clean-clone check of `run.command` and `eval_command`. |
 | **Dec 10** | Space writeup, public dataset and adapter, X post, manifest and `SUBMISSION.md`, `ruff` and convention tests. Final push by 5:00 PM CET. |
@@ -722,6 +725,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Reward hacking | GRPO raises `R` without skill: parser gaps, hedged `p`, growing free text, or engine errors the model learns to use | Strict parser; hack test (Gate 1b); training monitors with stop rules, including the real-pass monitor set (§6.3); Gate 3 needs no open alarm |
 | Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot `C` over measured failure outcomes, split by attackers near goal; `C` of a shot can be negative (§6.1) |
 | Defence shape ignored after the pass | xT is an average and does not see this defence | Normalized `DefendersBeaten` term in `V`, capped below a goal (§6.1); `V` checked against SkillCorner EPV (§6.2) |
+| Frontier baseline cost | Highest-reasoning calls with long few-shot prompts cost more than planned | Fixed subsets, 1 sample per item, 8 examples, prompt caching; a pilot measures the cost before the full run, and the subsets shrink to 300 first |
 | Weak prompting baselines | A judge says the frontier models lost only because they got weak prompts | Few-shot engine examples, a searched prompt, and the highest reasoning setting (§5.2); the prompting claim is also shown on M2, M3, and M4, which the engine does not label |
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; promotion needs all three |
 | Broadcast tracking noise | SkillCorner positions come from video; off-camera players are extrapolated | Kinematics fitted on optical IDSSE only; decision moments need detected players near the ball (§6.2) |
@@ -772,6 +776,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Sport line in every prompt | It names the rules for the model's pretraining knowledge; training does not teach the switch, so M5 measures offside carryover |
 | Decision-only targets by default, with Gate 2 fallback to two-line templates | Every number is checkable by the reward; two-line rationales activate only if `R_arith` < 0.85 |
 | Own benchmark as the main result, SportD as the outside check | Our benchmark is realistic and redistributable; SportD is independent and has published frontier scores |
+| One API route for every frontier prompt | Consumer clients add hidden system prompts and tools, so mixed routes would confound the prompting-ceiling figure |
 | Few-shot and searched-prompt baselines with our own data | Only a prompt that gets the same data as training tests "prompting cannot do it"; instructions alone do not |
 | Deterministic labels, not frontier-model rationales | Frontier models carry the bias this project removes |
 | Model chosen by a measured probe, not by default | GRPO needs reward spread inside each group; only a measurement shows which model has it |
