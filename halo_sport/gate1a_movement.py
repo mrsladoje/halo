@@ -249,6 +249,7 @@ BUILT_IN = {"static": static_factory, "constant_velocity": constant_velocity_fac
 # Session A's movement sources, through its ``QueryFuture(source, consts)`` adapter over ``MovementQuery``.
 MOVEMENT_SOURCES = {"calibrated_physics": "physics", "learned": "learned"}
 MOVEMENT_ADAPTER = "halo_sport.fit_value_shape"
+MOVEMENT_FILES = {"calibrated_physics": "PHYSICS", "learned": "WEIGHTS"}  # path constants of halo_sport.movement
 _RESOLVED: dict[str, Callable] = {}
 
 
@@ -256,8 +257,11 @@ def available(spec: str) -> bool:
     """Whether ``spec`` resolves here: A's sources need its module and their fitted files."""
     if spec in BUILT_IN:
         return True
-    module = MOVEMENT_ADAPTER if spec in MOVEMENT_SOURCES else spec.partition(":")[0]
-    return importlib.util.find_spec(module) is not None
+    if spec in MOVEMENT_SOURCES:
+        if importlib.util.find_spec(MOVEMENT_ADAPTER) is None:
+            return False
+        return Path(getattr(importlib.import_module("halo_sport.movement"), MOVEMENT_FILES[spec])).exists()
+    return importlib.util.find_spec(spec.partition(":")[0]) is not None
 
 
 def resolve(spec: str | None):
