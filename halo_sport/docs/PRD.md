@@ -243,11 +243,13 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 **Value and cost** (unit: goals per 100 possessions; a goal = 100)
 
-- `V` (value if it works): `100 × xT(arrival point) × PitchControl_att(arrival point) × (1 + β_v · DefendersBeaten)` for a pass; 100 for a goal.
+- `V` (value if it works): `min(95, 100 × xT(arrival point) × PitchControl_att(arrival point) × exp(β_v · (DefendersBeaten − DB̄)))` for a pass; 100 for a goal.
   - `DefendersBeaten`: the number of opponent outfield players who cannot reach a goal-side position (on the line from the arrival point to the centre of the goal) before the receiver's first touch, with the reach-time model above.
-  - `β_v` is fitted on completed passes against an own shot within 10 s on the 21 calibration matches (start 0.25).
+  - `DB̄` is the mean `DefendersBeaten` of completed passes that arrive in the same xT cell, measured on the 21 calibration matches. xT already holds the average defence of its cell, so the term is centred: an average pass keeps its xT value, and only a better or worse defence shape than the cell average changes it. The exponential keeps `V` positive.
+  - `β_v` is fitted by logistic regression of an own shot within 10 s on the centred count, with `ln(xT × PitchControl)` as a fixed offset, on completed passes in the 21 calibration matches (start 0.25).
+  - The cap of 95 (DEFAULT) keeps every pass below a goal.
 - **Player movement around the pass:** during the ball flight, every player moves by the reach-time model (reaction delay, acceleration, deceleration, top speed), so players turn and run toward the ball. After the arrival, the engine simulates no further movement: xT holds what real teams do next on average, and `DefendersBeaten` holds the shape of this defence at the arrival.
-- `C` of a pass (cost if it fails): `100 × Σ_k w_def(k) × xT_opp(interception point k) × (1 + β · DefendersOutOfPosition)`, with β fitted on turnover-to-opponent-shot-within-10 s on the 21 calibration matches (start 0.25). `DefendersOutOfPosition` is the number of our outfield players ahead of the interception point who cannot get back goal-side of it within 3 s (DEFAULT), with the reach-time model. `C` of a pass is never negative.
+- `C` of a pass (cost if it fails): `min(95, 100 × Σ_k w_def(k) × xT_opp(interception point k) × exp(β · (DefendersOutOfPosition − DOP̄)))`. `DOP̄` is the mean `DefendersOutOfPosition` of turnovers in the same xT cell, and β is fitted the same way as `β_v`, on turnover-to-opponent-shot-within-10 s on the 21 calibration matches (start 0.25). `DefendersOutOfPosition` is the number of our outfield players ahead of the interception point who cannot get back goal-side of it within 3 s (DEFAULT), with the reach-time model. `C` of a pass is never negative.
 - `C` of a shot is the expected result over the ways a shot fails, and it can be negative: a failed shot near goal often still gains, through a corner or a rebound that an attacker reaches.
   - `C_shot = Σ_o q_o × cost_o`, where `q_o` is the share of outcome `o` given how the shot fails (off target, blocked, or saved; the engine gives the chance of each).
   - Outcomes and their costs:
@@ -255,7 +257,7 @@ For each aim point and type, the engine picks the launch values in the range tha
     | Outcome | `cost_o` |
     | --- | --- |
     | Goal kick, or the keeper holds the ball | `100 × xT_opp(the keeper's position)` |
-    | Loose ball or rebound to an opponent | `100 × xT_opp(rebound point) × (1 + β · DefendersOutOfPosition)` |
+    | Loose ball or rebound to an opponent | `min(95, 100 × xT_opp(rebound point) × exp(β · (DefendersOutOfPosition − DOP̄)))` |
     | Corner kick | `−100 × (goals within 10 s of a corner)` |
     | Loose ball or rebound to an attacker | `−100 × (goals from rebound shots per rebound)` |
 
@@ -289,6 +291,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - The same shot with 2 attackers within 11 m of goal has a lower `C` than with none.
 - `C` of a pass is never negative; `C` of a shot from 8 m with 2 attackers near goal is negative.
 - `V` of a pass rises when a defender who was goal-side of the arrival point is moved out of reach.
+- `V` and `C` of a pass stay in [0, 95]. On the calibration passes, the mean of `exp(β_v · (DefendersBeaten − DB̄))` in each xT cell is within 1 ± 0.05.
 - Curve never exceeds the spin cap.
 - One decision with 8 options evaluates in ≤ 20 ms on CPU.
 
@@ -468,9 +471,9 @@ On a failure: fix the parser rule, or rescale the reward part that the cheat exp
 | Monitor | Measure | Alarm (DEFAULT) | Action |
 | --- | --- | --- | --- |
 | Engine vs. reality | Brier of `p` on the monitor set, beside the mean `R` | At 2 checks in a row, the paired bootstrap 95% CI (B = 2,000) of the Brier change against the best checkpoint so far lies above 0, while mean `R` rises. A fixed threshold is not used: on 300 passes, Brier noise is about 0.01 | Stop the phase and keep the checkpoint with the best monitor Brier. Review the 20 monitor passes whose `p` error grew most as possible engine errors; fix the engine, then regenerate the pool |
-| Position | Share of choices at each displayed position, against the share of best options at that position | Difference > 0.10 at any position | Stop. If the pool's best-option positions are uniform, the bias comes from the model: resume from the last checkpoint without the alarm and check the SFT corpus for the same bias |
-| Hedged `P` | Mean over valid answers of `std(p̂) / std(P)` across the options of one decision, only on decisions with `std(P)` ≥ 0.05, so a near-zero true spread does not divide by almost 0 | Below 0.5, or falling at 3 checks in a row | Stop; sharpen the `R_p` scale from 0.035 to 0.02 and resume from the last checkpoint |
-| Free text | Mean tokens before `<decision>`, and the cut-answer rate | Mean > 32 tokens, or cut answers > 2% | From the next checkpoint, any text before `<decision>` gives `R = −1` |
+| Position | Share of choices at each displayed position, against the share of best options at that position. Position `j` uses only episodes with `K ≥ j`, because positions 7 and 8 exist only in larger prompts | Difference > 0.10 and its bootstrap 95% CI (B = 2,000) above 0, with at least 200 episodes at that position. A position with fewer episodes waits for the next windows until it has 200 | Stop. If the pool's best-option positions are uniform, the bias comes from the model: resume from the last checkpoint without the alarm and check the SFT corpus for the same bias |
+| Hedged `P` | Mean over valid answers of `std(p̂) / std(P)` across the options of one decision, only on decisions with `std(P)` ≥ 0.05, so a near-zero true spread does not divide by almost 0 | Below 0.5; or below 1.0 and falling at 3 checks in a row. A ratio above 1.0 means too much spread, so a ratio that falls from above 1.0 toward 1.0 is a model that improves, not an alarm | Stop; sharpen the `R_p` scale from 0.035 to 0.02 and resume from the last checkpoint |
+| Free text | Mean visible tokens before `<decision>`, and the cut-answer rate. For `gpt-oss-20b`, the reasoning channel is not counted; the cap and the cut-answer rate already cover it | Mean > 32 tokens (DEFAULT), or cut answers > 2%. With the Gate 2 rationale fallback active, the limit is the p99 rationale length of the SFT targets + 32 tokens | From the next checkpoint, any visible text before `<decision>` gives `R = −1`. With the fallback active, only text longer than its limit does |
 | Expert disagreement | On the Gate 1a expert scenes where the expert disagrees with the engine, the share of model choices that match the engine | Higher than the SFT model's share | Run after each phase. Diagnostic only, because held-out data never steers training: each such scene is checked as an engine error the model learned |
 
 Every alarm and action is logged with its step.
@@ -678,7 +681,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Shortcut learning | The model learns "pick riskiest", "go forward", "shoot", or "pick option 1" | Balanced traps; random option order; 5-rule and position-rule check (Gate 1b); `R_vc` supervises `V` and `C` directly |
 | Reward hacking | GRPO raises `R` without skill: parser gaps, hedged `p`, growing free text, or engine errors the model learns to use | Strict parser; hack test (Gate 1b); training monitors with stop rules, including the real-pass monitor set (§6.3); Gate 3 needs no open alarm |
 | Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot `C` over measured failure outcomes, split by attackers near goal; `C` of a shot can be negative (§6.1) |
-| Defence shape ignored after the pass | xT is an average and does not see this defence | `DefendersBeaten` term in `V` (§6.1); `V` checked against SkillCorner EPV (§6.2) |
+| Defence shape ignored after the pass | xT is an average and does not see this defence | Centred `DefendersBeaten` term in `V`, capped below a goal (§6.1); `V` checked against SkillCorner EPV (§6.2) |
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; promotion needs all three |
 | Broadcast tracking noise | SkillCorner positions come from video; off-camera players are extrapolated | Kinematics fitted on optical IDSSE only; decision moments need detected players near the ball (§6.2) |
 | Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit on the calibration matches, check on the held-out matches (Gate 1a) |
@@ -741,4 +744,5 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Measured per-player acceleration, not role guesses | Tracking data gives the real values |
 | Shot cost over measured failure outcomes, sign allowed | Corners and rebounds make some failed shots a gain; a cost that is never negative would push the model away from good shots |
 | Defence shape through `DefendersBeaten`, not a formation model | A formation model needs its own validation; the reach-time model already gives who can get goal-side |
+| Defence terms centred on the xT cell average and multiplied with an exponential | xT already holds the average defence, so an uncentred term counts it twice and can lift a pass above a goal |
 | Real-pass monitor set from the calibration matches | It shows engine exploitation during training without touching the held-out evaluation |
