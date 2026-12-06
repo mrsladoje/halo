@@ -1,0 +1,187 @@
+"""Fit the 12 x 8 expected-threat grid (Singh 2019) on the event files of the 18 calibration matches.
+
+    python -m halo_sport.xt_fit [--out halo_sport/fitted/xt_grid.json]
+
+``xT(x) = s(x) g(x) + m(x) sum_z T(x, z) xT(z)``, solved by value iteration. ``s`` and ``m`` are the shares of shots
+and moves among the actions that start in cell ``x``; ``T(x, z)`` is the share of moves from ``x`` that reach ``z``
+in our possession (a failed move adds nothing). Thin cells borrow from their neighbours: the action counts behind
+``s`` and the rows of ``T`` with fewer than ``MIN_MOVES`` moves are smoothed with a Gaussian of one cell, and ``g``
+is a logistic of shot distance and angle fitted on all shots, because a cell holds only a few goals.
+
+Moves: SkillCorner player possessions give a carry (start to end) and a pass (end to the next possession's start);
+IDSSE plays give a pass plus the receiver's carry (play to the next event of the same team).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from halo_sport import ball_events as be
+from halo_sport import tracking_data as td
+from halo_sport.calibration import fit_logistic
+from halo_sport.kscev import GOAL_HALF_WIDTH, GOAL_Y, PITCH_X, PITCH_Y, XT_SHAPE, xt_cell
+from halo_sport.oracle import idsse_signs, skillcorner_possessions
+
+OUT = Path(__file__).parent / "fitted" / "xt_grid.json"
+MIN_MOVES = 20
+SMOOTH_CELLS = 1.0
+MIN_CARRY_M = 1.0
+CONVERGED = 1e-9
+
+
+@dataclass(frozen=True)
+class Actions:
+    """Actions in the attacking frame (towards ``x = PITCH_X``). ``moves``: ``(n, 4)`` start and end, end NaN for a
+    failed move. ``shots``: ``(k, 2)`` positions; ``goals``: ``(k,)`` bool."""
+
+    moves: np.ndarray
+    shots: np.ndarray
+    goals: np.ndarray
+
+
+def _clip(x: float, y: float) -> tuple[float, float]:
+    return min(max(x, 0.0), PITCH_X), min(max(y, 0.0), PITCH_Y)
+
+
+def skillcorner_actions(match_id: str) -> Actions:
+    rows = [r for r in skillcorner_possessions(match_id) if r["x_start"] and r["x_end"]]
+    moves, shots, goals = [], [], []
+    for cur, nxt in zip(rows, rows[1:] + [None], strict=True):
+        start = _clip(float(cur["x_start"]) + PITCH_X / 2, float(cur["y_start"]) + PITCH_Y / 2)
+        end = _clip(float(cur["x_end"]) + PITCH_X / 2, float(cur["y_end"]) + PITCH_Y / 2)
+        if math.dist(start, end) >= MIN_CARRY_M:
+            moves.append((*start, *end))
+        if cur["end_type"] == "shot":
+            shots.append(end)
+            goals.append(cur["game_interruption_after"] == "goal_for")
+        elif cur["end_type"] == "pass":
+            if cur["pass_outcome"] == "successful" and nxt is not None and nxt["team_id"] == cur["team_id"]:
+                to = _clip(float(nxt["x_start"]) + PITCH_X / 2, float(nxt["y_start"]) + PITCH_Y / 2)
+                moves.append((*end, *to))
+            else:
+                moves.append((*end, math.nan, math.nan))
+        elif cur["end_type"] in ("possession_loss", "clearance"):
+            moves.append((*end, math.nan, math.nan))
+    return Actions(np.array(moves, float).reshape(-1, 4), np.array(shots, float).reshape(-1, 2), np.array(goals, bool))
+
+
+def idsse_actions(match_id: str) -> Actions:
+    track = td.idsse_tracking(match_id)
+    clock = be.idsse_clock(match_id, track)
+    signs = idsse_signs(track)
+    info = ET.parse(td._idsse_file("02_01", match_id)).getroot()
+    home = info.find(".//General").get("HomeTeamId")
+    events = []
+    for ev in ET.parse(td._idsse_file("03_02", match_id)).getroot().iter("Event"):
+        if ev.get("X-Position") is None:
+            continue
+        tags = [el.tag for el in ev.iter()][1:]
+        team_id = next((el.get("Team") for el in ev.iter() if el.get("Team")), None)
+        if team_id is None:
+            continue
+        team = 0 if team_id == home else 1
+        half = 2 if be._epoch(ev.get("EventTime")) >= clock.half_time[2] - 60 else 1
+        sign = signs[(half, team)]
+        x = (float(ev.get("X-Position")) - PITCH_X / 2) * sign + PITCH_X / 2
+        y = (float(ev.get("Y-Position")) - PITCH_Y / 2) * sign + PITCH_Y / 2
+        play = next((el for el in ev.iter("Play")), None)
+        events.append((tags, team, half, _clip(x, y), play.get("Evaluation") if play is not None else None))
+    moves, shots, goals = [], [], []
+    for i, (tags, team, half, here, evaluation) in enumerate(events):
+        if "ShotAtGoal" in tags:
+            shots.append(here)
+            goals.append("SuccessfulShot" in tags)
+        elif "Play" in tags and evaluation == "successfullyCompleted":
+            nxt = next((e for e in events[i + 1 : i + 4] if e[2] == half), None)
+            if nxt is not None and nxt[1] == team:
+                moves.append((*here, *nxt[3]))
+        elif "Play" in tags and evaluation == "unsuccessful":
+            moves.append((*here, math.nan, math.nan))
+    return Actions(np.array(moves, float).reshape(-1, 4), np.array(shots, float).reshape(-1, 2), np.array(goals, bool))
+
+
+def _blur(grid: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian smoothing over the first two (cell) axes, renormalized at the pitch edge."""
+    out = grid.astype(float)
+    for axis, n in ((0, XT_SHAPE[0]), (1, XT_SHAPE[1])):
+        k = np.arange(n)
+        w = np.exp(-0.5 * ((k[:, None] - k[None]) / sigma) ** 2)
+        w /= w.sum(axis=1, keepdims=True)
+        out = np.moveaxis(np.tensordot(w, np.moveaxis(out, axis, 0), axes=1), 0, axis)
+    return out
+
+
+def shot_features(pos: np.ndarray) -> np.ndarray:
+    """Distance to the goal centre and the angle the goal mouth subtends."""
+    dx = PITCH_X - pos[:, 0]
+    dy = np.abs(pos[:, 1] - GOAL_Y)
+    dist = np.hypot(dx, dy)
+    angle = np.arctan2(2 * GOAL_HALF_WIDTH * dx, dx**2 + dy**2 - GOAL_HALF_WIDTH**2)
+    return np.stack([dist, np.mod(angle, np.pi)], axis=1)
+
+
+def fit_grid(acts: Actions) -> tuple[np.ndarray, dict]:
+    """The xT grid ``(12, 8)`` and the fit's counts."""
+    ncell = XT_SHAPE[0] * XT_SHAPE[1]
+    sx, sy = xt_cell(acts.shots[:, 0], acts.shots[:, 1])
+    mx, my = xt_cell(acts.moves[:, 0], acts.moves[:, 1])
+    shots = np.zeros(XT_SHAPE)
+    moves = np.zeros(XT_SHAPE)
+    np.add.at(shots, (sx, sy), 1)
+    np.add.at(moves, (mx, my), 1)
+    s_shots, s_moves = _blur(shots, SMOOTH_CELLS), _blur(moves, SMOOTH_CELLS)
+    total = s_shots + s_moves
+    s = s_shots / np.maximum(total, 1e-12)
+    m = s_moves / np.maximum(total, 1e-12)
+
+    g_model = fit_logistic(shot_features(acts.shots), acts.goals.astype(float))
+    gx, gy = np.meshgrid((np.arange(XT_SHAPE[0]) + 0.5) * PITCH_X / XT_SHAPE[0],
+                         (np.arange(XT_SHAPE[1]) + 0.5) * PITCH_Y / XT_SHAPE[1], indexing="ij")  # fmt: skip
+    g = g_model.predict(shot_features(np.stack([gx.ravel(), gy.ravel()], axis=1))).reshape(XT_SHAPE)
+
+    ok = np.isfinite(acts.moves[:, 2])
+    ex, ey = xt_cell(acts.moves[ok, 2], acts.moves[ok, 3])
+    counts = np.zeros(XT_SHAPE + XT_SHAPE)
+    np.add.at(counts, (mx[ok], my[ok], ex, ey), 1)
+    raw = counts / np.maximum(moves, 1e-12)[..., None, None]
+    smooth = _blur(counts, SMOOTH_CELLS) / np.maximum(s_moves, 1e-12)[..., None, None]
+    trans = np.where((moves >= MIN_MOVES)[..., None, None], raw, smooth).reshape(ncell, ncell)
+
+    xt = np.zeros(ncell)
+    for _ in range(1000):
+        new = (s * g).ravel() + m.ravel() * (trans @ xt)
+        done = np.abs(new - xt).max() < CONVERGED
+        xt = new
+        if done:
+            break
+    info = {"moves": int(len(acts.moves)), "successful_moves": int(ok.sum()), "shots": int(len(acts.shots)),
+            "goals": int(acts.goals.sum()), "thin_cells": int((moves < MIN_MOVES).sum())}  # fmt: skip
+    return xt.reshape(XT_SHAPE), info
+
+
+def calibration_actions() -> Actions:
+    parts = [idsse_actions(m) for m in td.IDSSE_MATCHES] + [skillcorner_actions(m) for m in td.SC_CALIBRATION]
+    return Actions(
+        np.concatenate([p.moves for p in parts]),
+        np.concatenate([p.shots for p in parts]),
+        np.concatenate([p.goals for p in parts]),
+    )
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", type=Path, default=OUT)
+    path = ap.parse_args().out
+    grid, info = fit_grid(calibration_actions())
+    path.write_text(json.dumps({"shape": list(XT_SHAPE), "xt": np.round(grid, 6).tolist(), "fit": info}, indent=1))
+
+
+if __name__ == "__main__":
+    main()
