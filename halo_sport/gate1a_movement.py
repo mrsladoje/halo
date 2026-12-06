@@ -303,10 +303,12 @@ class PlayerError:
     mahalanobis_sq: float
 
 
-def player_errors(event_id: int, event: MovementEvent, factory: Factory) -> list[PlayerError]:
+def player_errors(event_id: int, event: MovementEvent, factory: Factory, coverage: bool = True) -> list[PlayerError]:
     """Errors of ``factory``'s future against the real positions, detected players only.
 
     FDE is at the event's end; ADE is the mean over the frames from the kick to the end where the player is detected.
+    With ``coverage``, a future that has ``covariance(t)`` also gives each player's Mahalanobis²; the coverage bar is
+    the model's, so the baselines are not asked.
     """
     q = build_query(event)
     tr = q.track
@@ -321,7 +323,7 @@ def player_errors(event_id: int, event: MovementEvent, factory: Factory) -> list
         err = np.linalg.norm(pred - real, axis=1)
         errors[k] = np.where(tr.detected[f, cols], err, np.nan)
     horizon = (last - q.frame) / tr.fps
-    cov = future.covariance(horizon) if hasattr(future, "covariance") else None
+    cov = future.covariance(horizon) if coverage and hasattr(future, "covariance") else None
     real_end = _turn(tr.pos[last, cols], q.attack_sign)
     pred_end = _scene_positions(future.at(horizon))
     out = []
@@ -402,8 +404,8 @@ def decide_movement_accuracy(
 
 
 def _errors_job(args) -> list[PlayerError]:
-    event_id, event, spec = args
-    return player_errors(event_id, event, resolve(spec))
+    event_id, event, spec, coverage = args
+    return player_errors(event_id, event, resolve(spec), coverage)
 
 
 def run_movement_accuracy(events, specs: dict[str, str | None], workers: int) -> CheckResult:
@@ -412,7 +414,7 @@ def run_movement_accuracy(events, specs: dict[str, str | None], workers: int) ->
         for name, spec in specs.items():
             if spec is None:
                 continue
-            jobs = [(i, e, spec) for i, e in enumerate(events)]
+            jobs = [(i, e, spec, name == "model") for i, e in enumerate(events)]
             rows = [r for part in ex.map(_errors_job, jobs, chunksize=16) for r in part]
             summaries[name] = summarize_errors(rows)
     fde = {n: s["fde_bar_band"] for n, s in summaries.items()}
@@ -1060,7 +1062,11 @@ def _verify_inner_matches() -> None:
 def future_row(events, spec: str, ex: ProcessPoolExecutor, workers: int, realism_json: Path | None) -> dict:
     """Check 2, 6 and 7 metrics of one future on ``events``."""
     rows = [
-        r for part in ex.map(_errors_job, [(i, e, spec) for i, e in enumerate(events)], chunksize=16) for r in part
+        r
+        for part in ex.map(
+            _errors_job, [(i, e, spec, spec not in SCOREBOARD_BASELINES) for i, e in enumerate(events)], chunksize=16
+        )
+        for r in part
     ]
     summary = summarize_errors(rows)
     lo, hi = bars.FDE_BAR_BAND
