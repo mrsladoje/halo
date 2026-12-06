@@ -249,6 +249,18 @@ For each aim point and type, the engine picks the launch values in the range tha
   - Shape: the map lifts low values strongly. Raw 0.01 gives 0.36, raw 0.10 gives 0.50, raw 0.30 gives 0.66, raw 0.50 gives 0.80, raw 0.90 gives 0.99. A raw value above 0 never maps below about 0.10. A raw `P` of exactly 0 or 1 does not change, so an offside pass keeps `P = 0`.
   - Development check: on the 2,442 development passes, a logistic refit of the mapped `P` gives slope 0.82 and intercept 0.20. So the mapped `P` is slightly too sharp there, but it still beats `xPass` (AUC 0.861 vs. 0.858, Brier 0.0950 vs. 0.0975).
 
+**Shot fit (MEASURED, `halo_sport/fit_shots.py`, values in `halo_sport/fitted/constants.json` under `shot`)**
+
+- Data: every shot in the event files of the 18 calibration matches: 455 shots and 48 goals (IDSSE 154 with 16 goals, SkillCorner 301 with 32 goals). The fit and the check use the 391 foot shots; headers are left out.
+- The start values gave a cliff, not a curve: a central placed shot had `P` = 0.83 at 8 m and 0 from 20 m. Two causes: the off-target share was a quadrature artifact (1/6 at every distance), and the keeper timing scale was 0.08 s. Now the off-target share is the closed-form normal mass outside the goal mouth, the quadrature nodes lie inside it, and the aim choice weighs the share on target.
+- Fitted by likelihood over goal, saved, blocked, and off target (IDSSE) and goal or no goal (SkillCorner): shot spread `0.45 + 0.05 m per m` of distance; keeper reaction 0.1 s (the smallest grid value), keeper timing scale 0.9 s, dive reach 2.75 m in 0.5 s; block reach 0.9 m, block reaction 0.15 s, block timing scale 0.45 s.
+- Calibration map: an intercept shift `c = −0.37` on the logit of shot `P`. The free beta map is not monotone, and a free logistic map breaks the 8 m bound of the tests, so the shift is chosen by two-fold log loss among the monotone maps that keep the bounds.
+- Effect on the foot shots (95% match-cluster CIs): Brier 0.147 (0.124–0.170) before, 0.090 (0.068–0.115) after. AUC 0.767 before, 0.775 after. Mean `P` 0.110, against a goal rate of 0.110. For comparison: a logistic model on distance and angle gives Brier 0.091 and AUC 0.754; the IDSSE provider xG gives 0.075 and 0.822 on its 126 shots.
+- Goal rate and mean `P` by distance band: 0–8 m 0.36 and 0.32; 8–12 m 0.16 and 0.19; 12–16 m 0.14 and 0.13; 16–20 m 0.10 and 0.09; 20–25 m 0.03 and 0.05; 25 m and more 0.02 and 0.03.
+- Central, unblocked, placed shot with a set keeper: 0.32, 0.24, 0.17, 0.12, 0.06, 0.03 at 8, 12, 16, 20, 25, 30 m. The off-target share rises from 0.33 to 0.53 over that range.
+- Still wrong: on IDSSE, the model gives saves 0.12 (real 0.25) and off target 0.51 (real 0.41). The goal share fits, but the keeper is too weak and the spread too wide. These model forms cannot fit a better split.
+- Labels use the fitted engine: `Engine(load_fitted_constants())`. `EngineConstants()` alone holds the start values.
+
 **Offside**
 
 - A pass fails when its receiver is in an offside position at the moment of the pass: in the opponent half, ahead of the ball and of the second-last opponent. Then `P = 0`, and `C` is the opponent's threat from a free kick at the receiver's position. A pass into space counts the teammate who reaches the ball first as the receiver.
