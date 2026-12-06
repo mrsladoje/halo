@@ -23,8 +23,11 @@ from halo_sport.kscev import (
     fit_cell_normalizer,
     integrate_flight,
     launch_table,
+    pass_failure_cost,
     reach_time,
     simulate_reach_time,
+    turnover_cost,
+    turnover_costs,
     with_constants,
     xt_cell,
 )
@@ -195,6 +198,20 @@ def test_pass_cost_is_never_negative_and_values_stay_capped(engine):
         for label in engine.label(scene, [Option("ground", tuple(att[i])) for i in range(1, 6)]):
             assert 0.0 <= label.c <= 95.0
             assert 0.0 <= label.v <= 95.0
+
+
+def test_split_interception_mass_gets_the_mean_of_the_lane_costs_not_the_midpoint_cost(engine):
+    # Two interception lanes on the flanks in front of our own goal; their midpoint is the centre, where nobody
+    # wins the ball and the opponent's threat is highest.
+    scene = _scene([(30.0, 34.0), (60.0, 30.0), (62.0, 40.0)], [(25.0, 10.0), (25.0, 58.0), (1.0, GOAL_Y)], def_gk=2)
+    lanes = np.array([[20.0, 8.0], [20.0, 60.0]])
+    lane_costs = turnover_costs(scene, lanes, engine.consts, engine.model)
+    split = pass_failure_cost(scene, lanes, np.array([0.5, 0.5]), engine.consts, engine.model)
+    midpoint = turnover_cost(scene, lanes.mean(axis=0), engine.consts, engine.model)
+    assert split == pytest.approx(lane_costs.mean(), abs=1e-9)
+    assert abs(midpoint - split) > 0.1 * split
+    for point, cost in zip(lanes, lane_costs, strict=True):
+        assert turnover_cost(scene, point, engine.consts, engine.model) == pytest.approx(cost, abs=1e-9)
 
 
 def test_value_rises_when_a_goal_side_defender_is_out_of_reach(engine):

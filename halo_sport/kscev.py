@@ -936,15 +936,22 @@ def defenders_beaten(scene: Scene, point: np.ndarray, time: float, consts: Engin
 
 def attackers_out_of_position(scene: Scene, point: np.ndarray, consts: EngineConstants) -> int:
     """Our outfield players ahead of ``point`` who cannot get back goal-side of it within the recovery window."""
+    return int(attackers_out_of_position_many(scene, np.asarray(point, float)[None], consts)[0])
+
+
+def attackers_out_of_position_many(scene: Scene, points: np.ndarray, consts: EngineConstants) -> np.ndarray:
+    """``attackers_out_of_position`` for each of ``points`` ``(m, 2)``, in one batched reach-time call."""
     att = scene.attackers
-    own_goal = np.array([0.0, GOAL_Y])
-    seg = own_goal - point
-    target = point + seg / max(float(np.hypot(*seg)), 1e-9) * 2.0
-    ahead = (att.pos[:, 0] > point[0]) & ~att.is_gk
-    if not ahead.any():
-        return 0
-    times = reach_time(att, target[None], consts.reaction)[:, 0]
-    return int(np.sum(ahead & (times > consts.recover_window)))
+    pts = np.asarray(points, float).reshape(-1, 2)
+    seg = np.array([0.0, GOAL_Y]) - pts
+    targets = pts + seg / np.maximum(np.hypot(seg[:, 0], seg[:, 1]), 1e-9)[:, None] * 2.0
+    ahead = (att.pos[:, 0][:, None] > pts[:, 0][None]) & ~att.is_gk[:, None]
+    out = np.zeros(len(pts), int)
+    cols = np.nonzero(ahead.any(axis=0))[0]
+    if len(cols):
+        times = reach_time(att, targets[cols], consts.reaction)
+        out[cols] = np.sum(ahead[:, cols] & (times > consts.recover_window), axis=0)
+    return out
 
 
 def pitch_control(scene: Scene, point: np.ndarray, consts: EngineConstants) -> float:
@@ -964,10 +971,32 @@ def pass_value(scene: Scene, point: np.ndarray, time: float, consts: EngineConst
 
 def turnover_cost(scene: Scene, point: np.ndarray, consts: EngineConstants, model: ValueModel) -> float:
     """The opponent's threat after winning the ball at ``point``, with our players caught out of position."""
-    out = attackers_out_of_position(scene, point, consts)
-    ix, iy = xt_cell(PITCH_X - point[0], PITCH_Y - point[1])
-    c = 100 * model.xt[ix, iy] * math.exp(consts.beta_c * out)
-    return float(min(consts.value_cap, c / model.z_c[ix, iy]))
+    return float(turnover_costs(scene, np.asarray(point, float)[None], consts, model)[0])
+
+
+def turnover_costs(scene: Scene, points: np.ndarray, consts: EngineConstants, model: ValueModel) -> np.ndarray:
+    """``cost_opp(r) = min(cap, 100 xT_opp(r) exp(beta_c OOP(r)) / Z_c(cell))`` at each of ``points`` ``(m, 2)``."""
+    pts = np.asarray(points, float).reshape(-1, 2)
+    out = attackers_out_of_position_many(scene, pts, consts)
+    ix, iy = xt_cell(PITCH_X - pts[:, 0], PITCH_Y - pts[:, 1])
+    c = 100 * model.xt[ix, iy] * np.exp(consts.beta_c * out) / model.z_c[ix, iy]
+    return np.minimum(consts.value_cap, c)
+
+
+def pass_failure_cost(
+    scene: Scene, points: np.ndarray, weights: np.ndarray, consts: EngineConstants, model: ValueModel
+) -> float:
+    """``C`` of a pass: the weighted mean of the turnover cost at each point where the ball can be lost.
+
+    Every loss point keeps its own cost. The weighted mean of the points is never costed: the mean of two
+    interception lanes can be a point where nobody wins the ball.
+    """
+    w = np.asarray(weights, float)
+    keep = w > 1e-9
+    if not keep.any():
+        return 0.0
+    w = w[keep] / w[keep].sum()
+    return float(max(0.0, w @ turnover_costs(scene, np.asarray(points, float)[keep], consts, model)))
 
 
 def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, model: ValueModel) -> float:
@@ -1104,15 +1133,7 @@ class Engine:
             c = float(min(consts.value_cap, 100 * xt_opp_at(self.model.xt, *scene.attackers.pos[receiver])))
         else:
             v = pass_value(scene, arrival, t_arr, consts, self.model)
-            w = nominal.fail_weights[pick]
-            pts = path[nominal.samples, :2]
-            lost_at = (w[:, None] * pts).sum(axis=0)
-            xt_terms = 100 * xt_opp_at(self.model.xt, pts[:, 0], pts[:, 1])
-            out = attackers_out_of_position(scene, lost_at, consts)
-            ix, iy = xt_cell(PITCH_X - lost_at[0], PITCH_Y - lost_at[1])
-            c = float(
-                min(consts.value_cap, np.sum(w * xt_terms) * math.exp(consts.beta_c * out) / self.model.z_c[ix, iy])
-            )
+            c = pass_failure_cost(scene, path[nominal.samples, :2], nominal.fail_weights[pick], consts, self.model)
         return OptionLabel(
             p,
             v,
