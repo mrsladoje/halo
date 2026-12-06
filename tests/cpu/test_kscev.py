@@ -2,6 +2,7 @@
 
 import math
 import time
+from statistics import NormalDist
 
 import numpy as np
 import pytest
@@ -25,12 +26,16 @@ from halo_sport.kscev import (
     fit_cell_normalizer,
     integrate_flight,
     launch_table,
+    normal_quantile,
+    on_target_share,
     pass_failure_cost,
     pass_value,
     pitch_control,
     pitch_control_disc,
     reach_time,
+    reach_time_pairs,
     simulate_reach_time,
+    truncated_nodes,
     turnover_cost,
     turnover_costs,
     with_constants,
@@ -104,6 +109,18 @@ def test_defender_running_away_reaches_the_ball_later():
     assert reach_time(running_away, point, reaction)[0, 0] > reach_time(standing, point, reaction)[0, 0]
 
 
+def test_reach_time_of_a_pair_does_not_depend_on_its_batch():
+    """Each pair's turning rounds use its own state only, so a batch gives every pair the bits it gets alone: the
+    batched callers (and the bit-equal label check) rely on it."""
+    rng = np.random.default_rng(2)
+    team = Team.build(rng.uniform(0, 60, (11, 2)), rng.uniform(-8, 8, (11, 2)))
+    who = rng.integers(0, 11, 300)
+    targets = rng.uniform(0, 60, (300, 2))
+    batch = reach_time_pairs(team, who, targets, 0.2)
+    alone = np.array([reach_time_pairs(team, who[i : i + 1], targets[i : i + 1], 0.2)[0] for i in range(300)])
+    np.testing.assert_array_equal(batch, alone)
+
+
 def test_closed_form_reach_time_matches_the_step_simulation():
     """The closed form agrees with the 0.05 s step simulation on realistic states.
 
@@ -173,6 +190,26 @@ def test_shot_at_the_keeper_is_saved_more_often(engine):
     assert (
         evaluate_shots(scene, at_body, engine.consts).saved[0] > evaluate_shots(scene, aside, engine.consts).saved[0]
     )
+
+
+def test_normal_quantile_matches_the_standard_library():
+    q = np.array([1e-12, 1e-6, 0.0241, 0.0243, 0.3, 0.5, 0.9, 0.999])
+    want = [NormalDist().inv_cdf(x) for x in q]
+    assert np.allclose(normal_quantile(q), want, rtol=1e-12, atol=1e-12)
+
+
+def test_truncated_nodes_stay_inside_and_carry_the_mass_inside():
+    free, mass = truncated_nodes(0.0, 1.0, -math.inf, math.inf)
+    assert np.allclose(free, [-math.sqrt(3.0), 0.0, math.sqrt(3.0)]) and mass == pytest.approx(1.0)
+    nodes, mass = truncated_nodes(3.0, 1.5, -3.55, 3.55)
+    assert np.all((nodes > -3.55) & (nodes < 3.55)) and np.all(np.diff(nodes) > 0)
+    assert mass == pytest.approx(NormalDist(3.0, 1.5).cdf(3.55) - NormalDist(3.0, 1.5).cdf(-3.55))
+
+
+def test_on_target_share_falls_smoothly_with_the_spread():
+    aim = (GOAL_Y + 3.0, 0.4)
+    shares = [on_target_share(aim, s) for s in np.linspace(0.2, 3.0, 30)]
+    assert np.all(np.diff(shares) < 0) and 0.0 < shares[-1] < shares[0] < 1.0
 
 
 def test_shot_probability_bounds(engine):

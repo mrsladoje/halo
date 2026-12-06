@@ -38,6 +38,7 @@ from halo_sport.kscev import (
     attackers_out_of_position,
     defenders_beaten,
     fit_cell_normalizer,
+    fitted_constants,
     pitch_control_disc,
     xt_at,
     xt_cell,
@@ -420,8 +421,7 @@ def _samples_job(args) -> tuple[list[Sample], Counter]:
 
 def fitted_engine() -> tuple[EngineConstants, dict]:
     fit = json.loads(FITTED.read_text())
-    consts = EngineConstants(reaction=fit["reaction"], timing_scale=fit["timing_scale"],
-                             offside_tolerance=fit["offside_tolerance"], pass_p_map=tuple(fit["pass_p_map"]))  # fmt: skip
+    consts = fitted_constants(fit)
     kin = {k: tuple(v) for k, v in fit["group_kinematics"].items()}
     return consts, kin
 

@@ -7,7 +7,6 @@ contact point, so a deflection costs no integration.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from functools import cache
 
@@ -23,6 +22,7 @@ from halo_sport.kscev import (
     PITCH_X,
     EngineConstants,
     integrate_flight,
+    normal_quantile,
 )
 
 POST_RADIUS = 0.06
@@ -68,23 +68,12 @@ class ContactConstants:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def _normal_quantile(u: float) -> float:
-    lo, hi = -10.0, 10.0
-    for _ in range(80):
-        mid = 0.5 * (lo + hi)
-        if 0.5 * (1 + math.erf(mid / math.sqrt(2))) < u:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
-
-
 @cache
 def normal_nodes(n: int) -> np.ndarray:
     """``n`` equal-mass standard normal nodes (the quantiles at ``(j + 0.5) / n``) in a fixed shuffled order, so a
     stratified sample ``j`` of a branch and its angle node are not tied together. The same for every option (common
     random numbers)."""
-    q = np.array([_normal_quantile((j + 0.5) / n) for j in range(n)])
+    q = normal_quantile((np.arange(n) + 0.5) / n)
     return q[np.random.default_rng(0).permutation(n)]
 
 

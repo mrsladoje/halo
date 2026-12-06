@@ -136,3 +136,13 @@ def test_race_rejects_bad_input():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_cost_opp_batches_one_scene_bit_equal_to_one_point_at_a_time():
+    scene = _scene(forward_x=90.0)
+    rng = np.random.default_rng(3)
+    pts = rng.uniform((5.0, 5.0), (100.0, 63.0), (40, 2))
+    times = rng.choice([0.3, 0.6, 0.9, 1.2, 1.5], 40)
+    got = cost_opp(FrameFuture(scene), pts, times, CONSTS, MODEL)
+    one = np.array([turnover_costs(scene, p[None], CONSTS, MODEL)[0] for p in pts])
+    np.testing.assert_array_equal(got, one)

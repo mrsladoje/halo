@@ -14,7 +14,7 @@ from halo_sport.calibration import (
     reliability,
     two_fold,
 )
-from halo_sport.kscev import calibrated_pass_p
+from halo_sport.kscev import calibrated_p
 from halo_sport.tracking_data import Tracking, lead_aim, played_aim, player_kinematics, savgol_coefficients
 
 
@@ -63,8 +63,8 @@ def test_beta_map_fixes_a_biased_probability_and_keeps_the_order():
     order = np.argsort(biased)
     assert np.all(np.diff(fixed[order]) >= -1e-12)
     for p in (0.0, 0.3, 0.9, 1.0):
-        assert calibrated_pass_p(p, mapping) == pytest.approx(float(apply_beta_map(np.array([p]), mapping)[0]))
-    assert calibrated_pass_p(0.37, (1.0, 1.0, 0.0)) == 0.37
+        assert calibrated_p(p, mapping) == pytest.approx(float(apply_beta_map(np.array([p]), mapping)[0]))
+    assert calibrated_p(0.37, (1.0, 1.0, 0.0)) == 0.37
     out = two_fold(fit_beta_map, apply_beta_map, biased, y)
     assert brier(out, y) < brier(biased, y)
 

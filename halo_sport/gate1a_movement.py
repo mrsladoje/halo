@@ -32,7 +32,18 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc, engine_pass_p, usable
 from halo_sport.decision import DEFENDERS, Frame, PerceptionConstants, perceive, sample_scene
-from halo_sport.kscev import GOAL_Y, PITCH_X, PITCH_Y, Engine, EngineConstants, Option, OptionLabel, Scene
+from halo_sport.fit_value_shape import QueryFuture
+from halo_sport.kscev import (
+    GOAL_Y,
+    PITCH_X,
+    PITCH_Y,
+    Engine,
+    EngineConstants,
+    Option,
+    OptionLabel,
+    Scene,
+    fitted_constants,
+)
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, wilson
 
@@ -173,7 +184,8 @@ def shot_within(shots: np.ndarray, frame: int, fps: float, window: float = bars.
 
 def track(match_id: str) -> td.Tracking:
     if match_id not in _TRACKS:
-        _TRACKS[match_id] = td.skillcorner_tracking(match_id)
+        idsse = match_id in td.IDSSE_MATCHES
+        _TRACKS[match_id] = td.idsse_tracking(match_id) if idsse else td.skillcorner_tracking(match_id)
     return _TRACKS[match_id]
 
 
@@ -206,13 +218,7 @@ def fitted_engine() -> Engine:
     if not _ENGINE:
         consts = EngineConstants()
         if FITTED.exists():
-            f = json.loads(FITTED.read_text())
-            consts = EngineConstants(
-                reaction=f["reaction"],
-                timing_scale=f["timing_scale"],
-                offside_tolerance=f["offside_tolerance"],
-                pass_p_map=tuple(f["pass_p_map"]),
-            )
+            consts = fitted_constants(json.loads(FITTED.read_text()))
         _ENGINE.append(Engine(consts))
     return _ENGINE[0]
 
@@ -247,16 +253,19 @@ class MovementQuery:
 
 def build_query(event: MovementEvent) -> MovementQuery:
     rp = event.rp
-    tr = track(rp.match_id)
-    sm = td.scene_at(tr, rp.frame, rp.passer, rp.attack_sign, fitted_engine().consts, fitted_kinematics())
+    return query_at(rp.match_id, rp.frame, rp.passer, rp.attack_sign)
+
+
+def query_at(match_id: str, frame: int, kicker: int, attack_sign: int) -> MovementQuery:
+    """The query of a ball kicked by player column ``kicker`` at ``frame`` (a pass or a shot)."""
+    tr = track(match_id)
+    sm = td.scene_at(tr, frame, kicker, attack_sign, fitted_engine().consts, fitted_kinematics())
     step = max(1, round(BALL_STEP_S * tr.fps))
-    frames = np.arange(rp.frame, min(len(tr.ball), rp.frame + int(bars.MAX_HORIZON_S * tr.fps) + 1), step)
-    frames = frames[tr.period[frames] == tr.period[rp.frame]]
+    frames = np.arange(frame, min(len(tr.ball), frame + int(bars.MAX_HORIZON_S * tr.fps) + 1), step)
+    frames = frames[tr.period[frames] == tr.period[frame]]
     ball = tr.ball[frames].astype(float)
-    xyz = np.column_stack([_turn(ball[:, :2], rp.attack_sign), ball[:, 2]])
-    return MovementQuery(
-        sm.scene, tr, rp.frame, rp.attack_sign, sm.att_cols, sm.def_cols, (frames - rp.frame) / tr.fps, xyz
-    )
+    xyz = np.column_stack([_turn(ball[:, :2], attack_sign), ball[:, 2]])
+    return MovementQuery(sm.scene, tr, frame, attack_sign, sm.att_cols, sm.def_cols, (frames - frame) / tr.fps, xyz)
 
 
 Factory = Callable[[MovementQuery], SceneFuture]
@@ -271,14 +280,22 @@ def constant_velocity_factory(query: MovementQuery) -> SceneFuture:
 
 
 BUILT_IN = {"static": static_factory, "constant_velocity": constant_velocity_factory}
+# Session A's movement futures by source, loaded once per process (SkillCorner queries only).
+MOVEMENT_SOURCES = ("learned", "physics")
+_QUERY_FUTURES: dict[str, QueryFuture] = {}
 
 
 def resolve(spec: str | None):
-    """A built-in factory by name, or ``module:callable``; ``None`` stays ``None``."""
+    """A built-in factory by name, a movement source (``learned``, ``physics``), or ``module:callable``; ``None``
+    stays ``None``."""
     if spec is None:
         return None
     if spec in BUILT_IN:
         return BUILT_IN[spec]
+    if spec in MOVEMENT_SOURCES:
+        if spec not in _QUERY_FUTURES:
+            _QUERY_FUTURES[spec] = QueryFuture(spec, fitted_engine().consts)
+        return _QUERY_FUTURES[spec]
     module, _, name = spec.partition(":")
     return getattr(importlib.import_module(module), name)
 
