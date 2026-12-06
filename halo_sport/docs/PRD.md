@@ -243,10 +243,20 @@ For each aim point and type, the engine picks the launch values in the range tha
 - **No interception:** for each defender and each point on the ball path where the ball is playable, compare the defender's reach time with the ball time. The arrival chance is a logistic function of the time difference (scale σ_t, fitted on the 18 calibration matches, start value 0.45 s). Interception chances combine along the path.
 - **Receiver arrives first:** the best-placed teammate reaches a playable point on the ball path before every defender, with the same logistic function. The receiver can take the ball at any playable point, also after the first, second, or third bounce, as with a lofted ball into space. The **arrival point** is the playable point where the receiver's chance of getting there first is highest.
 - **Control:** a function of ball type, arrival speed, arrival height, whether the ball is still bouncing at arrival (lower control), and the receiver's own speed. Start values: ground 0.97, driven 0.92, lofted 0.85, falling for higher arrival speeds and heights. No source labels first-touch outcomes separately from other pass failures, so the start values stay and the writeup states this.
+- **Calibration map (MEASURED, `halo_sport/gate1a.py`).** The raw `P` is too low on real passes. A beta calibration map (Kull et al. 2017) corrects it: `P = sigmoid(c + a · ln p − b · ln(1 − p))`, where `p` is the raw `P`. Fitted values: `a = 0.173`, `b = 1.916`, `c = 0.194` (`pass_p_map` in `halo_sport/fitted/constants.json`).
+  - Fit: on the 9,170 usable passes of the 11 SkillCorner calibration matches only. The reaction delay τ, the timing scale σ_t, and the offside tolerance (below) are chosen by grid search on the two-fold log loss after the map. Then the map is fitted on all calibration passes. Results: τ = 0.0 s and σ_t = 0.30 s. τ = 0.0 s is the smallest grid value (grid 0, 0.1, 0.2, 0.3 s).
+  - Effect on the calibration passes: Brier 0.144 raw, 0.090 after the map (two-fold). The map keeps the order of `P`, so it does not change AUC (0.874).
+  - Shape: the map lifts low values strongly. Raw 0.01 gives 0.36, raw 0.10 gives 0.50, raw 0.30 gives 0.66, raw 0.50 gives 0.80, raw 0.90 gives 0.99. A raw value above 0 never maps below about 0.10. A raw `P` of exactly 0 or 1 does not change, so an offside pass keeps `P = 0`.
+  - Development check: on the 2,442 development passes, a logistic refit of the mapped `P` gives slope 0.82 and intercept 0.20. So the mapped `P` is slightly too sharp there, but it still beats `xPass` (AUC 0.861 vs. 0.858, Brier 0.0950 vs. 0.0975).
 
 **Offside**
 
 - A pass fails when its receiver is in an offside position at the moment of the pass: in the opponent half, ahead of the ball and of the second-last opponent. Then `P = 0`, and `C` is the opponent's threat from a free kick at the receiver's position. A pass into space counts the teammate who reaches the ball first as the receiver.
+- **Tolerance (MEASURED, `halo_sport/gate1a.py`): 3.0 m.** A receiver is in an offside position only when he is more than 3.0 m beyond the line (`offside_tolerance` in `halo_sport/fitted/constants.json`). Tracked positions near the line carry errors, so a hard line at 0 m marks real completed passes as offside.
+  - Fit: on the calibration passes, at the fitted τ and σ_t, by the same two-fold log loss after the calibration map. Grid 0.5, 1.0, 2.0, 3.0 m; log loss 0.3078, 0.3040, 0.2988, 0.2979.
+  - 3.0 m is the largest grid value, and the loss still falls from 2.0 to 3.0 m. So the best tolerance can be larger than 3.0 m. A wider grid is not run: the gain from 2.0 to 3.0 m is only 0.0009.
+  - Development check: the rule gives `P = 0` to 17 of the 2,442 development passes, and 5 of those 17 were completed.
+  - The same tolerance applies in every generated label. So a pass to a receiver up to 3.0 m beyond the line is labeled as onside.
 
 **Success probability of a shot**
 
