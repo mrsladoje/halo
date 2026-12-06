@@ -819,6 +819,13 @@ def in_own_box(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return (x >= PITCH_X - BOX_DEPTH) & (np.abs(y - GOAL_Y) <= BOX_HALF_WIDTH)
 
 
+def playable_heights(is_gk: np.ndarray, in_box: np.ndarray, consts: EngineConstants) -> np.ndarray:
+    """The highest ball a player can play: the defending keeper inside his own box ``keeper_playable_height``, every
+    other player ``playable_height``. A ball above it passes the player untouched, so a contested aerial ball is a
+    loose ball. One rule for the engine's interceptions and races and for the measured reaches of check 5."""
+    return np.where(is_gk & in_box, consts.keeper_playable_height, consts.playable_height)
+
+
 def second_last_defender_x(scene: Scene) -> float:
     """The offside line. With fewer than 2 defenders in the scene (a perceived scene can hide them) no line is known,
     so the line is the goal line and no receiver is offside."""
@@ -906,7 +913,7 @@ def evaluate_passes(
     t_def = _reach_where_relevant(dfn, xy, needed, t_ball, consts)
 
     box = in_own_box(xy[..., 0], xy[..., 1])
-    def_height = np.where(dfn.is_gk[:, None, None] & box[None], consts.keeper_playable_height, consts.playable_height)
+    def_height = playable_heights(dfn.is_gk[:, None, None], box[None], consts)
     def_play = (z[None] <= def_height) & in_play[None]
     att_play = np.broadcast_to((z <= consts.playable_height) & in_play, (len(att), n, s)).copy()
     att_play[scene.passer] = False

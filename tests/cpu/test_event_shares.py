@@ -46,19 +46,35 @@ def _rebound_track(attacker_at: float, defender_at: float) -> td.Tracking:
 
 def test_the_first_player_to_reach_a_rebound_wins_it():
     tr = _rebound_track(attacker_at=55.0, defender_at=60.0)
-    assert es._recovery(tr, np.ones(100, bool), 0, 2) == 0
+    assert es._recovery(tr, np.ones(100, bool), 0, 2, 1, 1, EngineConstants()) == 0
     tr = _rebound_track(attacker_at=60.0, defender_at=55.0)
-    assert es._recovery(tr, np.ones(100, bool), 0, 2) == 1
+    assert es._recovery(tr, np.ones(100, bool), 0, 2, 1, 1, EngineConstants()) == 1
 
 
 def test_the_blocker_counts_only_after_his_own_contact_and_a_dead_ball_ends_the_race():
     tr = _rebound_track(attacker_at=90.0, defender_at=90.0)
     # The ball starts at the blocker: his reach in the first CONTACT_ACTION_S is his contact, not a recovery.
-    assert es._recovery(tr, np.ones(100, bool), 0, 2) is None
+    assert es._recovery(tr, np.ones(100, bool), 0, 2, 1, 1, EngineConstants()) is None
     tr = _rebound_track(attacker_at=60.0, defender_at=90.0)
     alive = np.ones(100, bool)
     alive[10:] = False
-    assert es._recovery(tr, alive, 0, 2) is None
+    assert es._recovery(tr, alive, 0, 2, 1, 1, EngineConstants()) is None
+
+
+def test_a_ball_above_the_playable_height_is_not_reached_except_by_the_keeper_in_his_box():
+    """The engine's height rule on the measured side: at 2.4 m only the defending keeper inside his own box reaches
+    the ball; the same ball outside the box, or at an outfield player, passes over."""
+    consts = EngineConstants()
+    pos = np.array([[[PITCH_X - 5.0, GOAL_Y]] * 3, [[60.0, GOAL_Y]] * 3], float)  # all three players at the ball
+    ball = np.array([[PITCH_X - 5.0, GOAL_Y, 2.4], [60.0, GOAL_Y, 2.4]])
+    tr = _track(ball, pos)
+    tr.is_gk[1] = True
+    assert es.reaching(tr, 0, 1, 1, consts).tolist() == [False, True, False]
+    assert not es.reaching(tr, 1, 1, 1, consts).any()
+    # Attacking towards x = 0, the same spot is the far end: the keeper is outside his box.
+    assert not es.reaching(tr, 0, 1, -1, consts).any()
+    tr.ball[:, 2] = 1.9
+    assert es.reaching(tr, 0, 1, 1, consts).all()
 
 
 def test_shot_aim_projects_the_first_flight_to_the_goal_line():

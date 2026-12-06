@@ -31,13 +31,22 @@ from halo_sport.ball_events import column_of, idsse_clock, idsse_events
 from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES, usable
 from halo_sport.event_trees import FITTED, EventTrees, LooseBallRace, PassTrees, ShotTree, TreeConstants
 from halo_sport.fit_event_trees import idsse_shots, kick_row
-from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, Option
+from halo_sport.kscev import (
+    GOAL_Y,
+    PITCH_X,
+    Engine,
+    EngineConstants,
+    Option,
+    in_own_box,
+    load_fitted_constants,
+    playable_heights,
+)
 from halo_sport.scene_future import FrameFuture, SceneFuture
 from halo_sport.validation_stats import wilson
 
-# A defender this close to a playable ball (at most this high) has reached it; the q_ctrl fit uses the same rule.
+# A player this close to a ball he can play (``kscev.playable_heights``) has reached it; the q_ctrl fit uses the
+# same radius.
 REACH_RADIUS = 1.5
-PLAYABLE_Z = 2.0
 # A team that keeps the ball this long after its first contact controlled it.
 KEPT_S = 1.0
 # The next possession must start this soon after the kick, in the same period.
@@ -127,15 +136,30 @@ class FailedPass:
     recovered_own: bool | None
 
 
-def first_reach(track: td.Tracking, start: int, end: int, team: int) -> int | None:
-    """The first frame in ``start..end`` where a detected player of ``team`` is within ``REACH_RADIUS`` of a playable
-    ball."""
+def _turned(xy: np.ndarray, sign: int) -> np.ndarray:
+    centre = np.array([PITCH_X / 2, GOAL_Y])
+    return (np.asarray(xy, float) - centre) * sign + centre
+
+
+def reaching(track: td.Tracking, f: int, defending: int, sign: int, consts: EngineConstants) -> np.ndarray:
+    """Per player, whether he reaches the ball at frame ``f``: within ``REACH_RADIUS`` of it, and the ball no higher
+    than he can play by the engine's rule (``kscev.playable_heights``: the keeper of ``defending``, whose opponents
+    attack with ``sign``, plays higher inside his box). An aerial ball over a player is not reached, so a header won
+    over the ball counts as a loose ball, as the engine's unclaimed branch counts it."""
+    b = track.ball[f]
+    if np.isnan(b).any():
+        return np.zeros(len(track.team), bool)
+    x, y = _turned(b[:2], sign)
+    keeper = track.is_gk & (track.team == defending)
+    d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
+    return (d <= REACH_RADIUS) & (b[2] <= playable_heights(keeper, in_own_box(x, y), consts))
+
+
+def first_reach(track: td.Tracking, start: int, end: int, team: int, sign: int, consts: EngineConstants) -> int | None:
+    """The first frame in ``start..end`` where a detected player of ``team`` reaches the ball (``reaching``); the
+    opponents of ``team`` attack with ``sign``."""
     for f in range(start, min(end, len(track.ball) - 1) + 1):
-        b = track.ball[f]
-        if np.isnan(b).any() or b[2] > PLAYABLE_Z:
-            continue
-        d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
-        if ((track.team == team) & track.detected[f] & (d <= REACH_RADIUS)).any():
+        if ((track.team == team) & track.detected[f] & reaching(track, f, team, sign, consts)).any():
             return f
     return None
 
@@ -153,6 +177,7 @@ def kept_from(poss: list[Possession], k: int, team: int) -> int:
 def failed_passes(match_id: str, track: td.Tracking) -> list[FailedPass]:
     """Every unsuccessful pass with a next possession. A pass whose possession ends in a restart went out of play;
     the others count only when the next possession starts within ``NEXT_WITHIN_S`` in the same period."""
+    consts = load_fitted_constants()
     poss = possessions(match_id, track)
     out = []
     for i, p in enumerate(poss):
@@ -167,7 +192,7 @@ def failed_passes(match_id: str, track: td.Tracking) -> list[FailedPass]:
         if track.period[nxt.frame_start] != track.period[p.frame_end]:
             continue
         them = 1 - p.team
-        contact = first_reach(track, p.frame_end + 1, nxt.frame_start, them)
+        contact = first_reach(track, p.frame_end + 1, nxt.frame_start, them, p.attack_sign, consts)
         clean = None
         if contact is not None:
             kept = kept_from(poss, i + 1, them) if nxt.team == them else contact
@@ -209,11 +234,6 @@ class FailedShot:
     rebound_goal: bool | None
 
 
-def _turned(xy: np.ndarray, sign: int) -> np.ndarray:
-    centre = np.array([PITCH_X / 2, GOAL_Y])
-    return (np.asarray(xy, float) - centre) * sign + centre
-
-
 def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[float, float]] | None:
     """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its first 0.3 s of flight under
     gravity. ``None`` when the ball does not move towards the goal."""
@@ -251,8 +271,16 @@ def _contact_frame(track: td.Tracking, kick: int, player: int) -> int | None:
     return kick + 2 + int(hit[0]) if len(hit) else None
 
 
-def _recovery(track: td.Tracking, alive: np.ndarray, contact: int, player: int) -> int | None:
-    """The team of the first player within ``REACH_RADIUS`` of a playable ball after a contact (the contact player
+def _recovery(
+    track: td.Tracking,
+    alive: np.ndarray,
+    contact: int,
+    player: int,
+    defending: int,
+    sign: int,
+    consts: EngineConstants,
+) -> int | None:
+    """The team of the nearest player who first reaches the ball (``reaching``) after a contact (the contact player
     only after ``CONTACT_ACTION_S``); ``None`` when the ball goes dead first or nobody reaches it in
     ``NEXT_WITHIN_S``."""
     start = contact + round(LEAVE_S * track.fps)
@@ -260,14 +288,12 @@ def _recovery(track: td.Tracking, alive: np.ndarray, contact: int, player: int) 
     for f in range(start, min(contact + round(NEXT_WITHIN_S * track.fps), len(track.ball))):
         if not alive[f]:
             return None
-        b = track.ball[f]
-        if np.isnan(b).any() or b[2] > PLAYABLE_Z:
-            continue
-        d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
+        d = np.linalg.norm(track.pos[f] - track.ball[f, :2], axis=1)
+        d[~reaching(track, f, defending, sign, consts)] = np.inf
         if f < own_until:
             d[player] = np.inf
-        if np.nanmin(d) <= REACH_RADIUS:
-            return int(track.team[int(np.nanargmin(d))])
+        if np.isfinite(d).any():
+            return int(track.team[int(np.argmin(d))])
     return None
 
 
@@ -276,6 +302,7 @@ def failed_shots(match_id: str, track: td.Tracking) -> list[FailedShot]:
     ``SaveResult``, else missed); the shot frame from ``CalculatedFrame``, since the event clock runs late. After a
     block or a parry, the tracking gives who reaches the ball first while it is alive; the first restart event gives
     a corner, and a goal event of the attackers before the next restart within ``REBOUND_GOAL_S`` a rebound goal."""
+    consts = load_fitted_constants()
     clock = idsse_clock(match_id, track)
     events = idsse_events(match_id, track, clock)
     col = column_of(track)
@@ -296,7 +323,11 @@ def failed_shots(match_id: str, track: td.Tracking) -> list[FailedShot]:
         recovery, goal = None, None
         if rebound and shot.other in col:
             contact = _contact_frame(track, row, col[shot.other])
-            got = _recovery(track, clock.alive, contact, col[shot.other]) if contact is not None else None
+            got = (
+                _recovery(track, clock.alive, contact, col[shot.other], 1 - team, sign, consts)
+                if contact is not None
+                else None
+            )
             recovery = None if got is None else got == team
         # A restart event carries the time it is taken; a goal counts on the event clock, at most SHOT_MATCH_S late.
         restart = next((e for e in events if e.row > row and e.tags[0] in RESTARTS), None)

@@ -58,6 +58,7 @@ from halo_sport.kscev import (
     execution_spread,
     in_own_box,
     keeper_need_time,
+    playable_heights,
     reach_time_pairs,
     truncated_nodes,
     xt_opp_at,
@@ -437,8 +438,7 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
         grounded[i] = balls.times[i] < keeper.free_time
 
     box = in_own_box(xy[..., 0], xy[..., 1])
-    gk_mask = ref.defenders.is_gk[:, None, None] & box[None]
-    def_ok = alive[None] & (z[None] <= np.where(gk_mask, consts.keeper_playable_height, consts.playable_height))
+    def_ok = alive[None] & (z[None] <= playable_heights(ref.defenders.is_gk[:, None, None], box[None], consts))
     # A keeper on the ground plays no ball until he is up: no timing spread before that.
     if len(gk):
         def_ok[gk[0]] &= ~grounded
