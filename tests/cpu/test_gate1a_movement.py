@@ -457,3 +457,15 @@ def test_inner_matches_are_calibration_matches_and_scopes_never_hold_held_out_on
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_chase_scene_starts_each_defender_from_his_predicted_state():
+    att = Team.build([[50.0, 30.0], [60.0, 30.0]], gk=None)
+    frame = Scene(att, Team.build([[70.0, 30.0], [80.0, 40.0]], [[0.0, 0.0], [0.0, 0.0]], gk=None), 0)
+    predicted = Scene(att, Team.build([[71.0, 31.0], [79.0, 40.0]], [[4.0, 0.0], [0.0, -20.0]], gk=None), 0)
+    moved = g.chase_scene(frame, predicted, reaction=0.25, clamp=11.5)
+    d = moved.defenders
+    np.testing.assert_allclose(d.pos[0] + 0.25 * d.vel[0], [71.0, 31.0])
+    np.testing.assert_allclose(d.vel[0], [4.0, 0.0])
+    assert np.hypot(*d.vel[1]) <= 11.5 + 1e-9
+    np.testing.assert_allclose(moved.attackers.pos, frame.attackers.pos)

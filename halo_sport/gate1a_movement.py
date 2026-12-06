@@ -25,7 +25,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +33,7 @@ import numpy as np
 from halo_sport import gate1a_bars as bars
 from halo_sport import oracle
 from halo_sport import tracking_data as td
-from halo_sport.calibration import auc, engine_pass_p, usable
+from halo_sport.calibration import auc, brier, scene_pass_p, usable
 from halo_sport.decision import DEFENDERS, Frame, PerceptionConstants, perceive, sample_scene
 from halo_sport.fit_value_shape import QueryFuture
 from halo_sport.kscev import (
@@ -48,7 +48,7 @@ from halo_sport.kscev import (
     fitted_constants,
 )
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
-from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, wilson
+from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, safe_auc, wilson
 
 OUT = td.CACHE / "gate1a_movement"
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
@@ -463,25 +463,42 @@ def decide_lookahead(v, v_look, own_shot, groups=None) -> tuple[str, dict, list[
     return _state(gain.above_zero), {"auc_gain": gain, "n": len(own_shot)}, [f"AUC gain {gain.as_list()}"]
 
 
+def chase_scene(scene: Scene, predicted: Scene, reaction: float, clamp: float) -> Scene:
+    """``scene`` with each defender put where the reach model's reaction drift lands him on his predicted state at
+    ``reaction``: velocity ``v̂(τ)``, position ``x̂(τ) - τ v̂(τ)``, so his chase starts from ``(x̂(τ), v̂(τ))``."""
+    d = predicted.defenders
+    speed = np.hypot(*d.vel.T)[:, None]
+    vel = d.vel * np.minimum(1.0, clamp / np.maximum(speed, 1e-9))
+    return replace(scene, defenders=replace(scene.defenders, pos=d.pos - reaction * vel, vel=vel))
+
+
+def movement_pass_p(engine: Engine, query: MovementQuery, future: SceneFuture, rp) -> float:
+    """The movement-based ``P`` (PRD check 3): the pass ``P`` with every defender chasing from his predicted state
+    at the reaction time."""
+    c = engine.consts
+    return scene_pass_p(engine, chase_scene(query.scene, future.at(c.reaction), c.reaction, c.speed_clamp), rp)
+
+
 def _movement_p_job(args) -> tuple[float, float]:
     event, factory_spec, p_spec = args
     q = build_query(event)
     engine = fitted_engine()
-    p_pass = engine_pass_p(engine, q.track, event.rp, fitted_kinematics())
-    p_move = resolve(p_spec)(engine, q, resolve(factory_spec)(q), event.rp)
+    p_pass = scene_pass_p(engine, q.scene, event.rp)
+    p_move = (resolve(p_spec) if p_spec else movement_pass_p)(engine, q, resolve(factory_spec)(q), event.rp)
     return p_pass, p_move
 
 
 def run_movement_p(events, model: str | None, movement_p: str | None, workers: int) -> CheckResult:
     bar = "movement P beats pass P on AUC and on Brier, each with a paired bootstrap 95% CI above 0"
-    if model is None or movement_p is None:
-        return CheckResult(
-            3, "P with the movement model", "waits", bar, log=["waits for session A: --model, --movement-p"]
-        )
+    if model is None:
+        return CheckResult(3, "P with the movement model", "waits", bar, log=["waits for a movement future: --model"])
     with ProcessPoolExecutor(workers) as ex:
         pairs = np.array(list(ex.map(_movement_p_job, [(e, model, movement_p) for e in events], chunksize=16)))
     y = np.array([e.rp.completed for e in events], float)
     state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y)
+    numbers["model"] = model
+    numbers["auc"] = {"pass": safe_auc(pairs[:, 0], y), "movement": safe_auc(pairs[:, 1], y)}
+    numbers["brier"] = {"pass": brier(pairs[:, 0], y), "movement": brier(pairs[:, 1], y)}
     return CheckResult(3, "P with the movement model", state, bar, numbers, lines)
 
 
