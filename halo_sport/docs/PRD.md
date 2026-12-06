@@ -768,6 +768,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Weak prompting baselines | A judge says the frontier models lost only because they got weak prompts | Few-shot engine examples, a searched prompt, and the highest reasoning setting (§5.2); the prompting claim is also shown on M2, M3, and M4, which the engine does not label |
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; promotion needs all three |
 | Broadcast tracking noise | SkillCorner positions come from video; off-camera players are extrapolated | Kinematics fitted on optical IDSSE only; decision moments need detected players near the ball (§6.2) |
+| Silent label bug | One engine or data bug labels thousands of rows wrong, and the model learns it | Error analysis loop (§6.6): six detectors, agent triage, expert rounds, a unit test per fix, rescoring of archived answers; detector precision and the label fault rate are reported |
 | Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit on the calibration matches, check on the held-out matches (Gate 1a) |
 | Missing head direction | View direction is inferred from motion | Stated as an assumption; perception radii are DEFAULTS and are tested for effect in Gate 2 |
 | Model outside the learning zone | The base model is too strong or too weak on the decisions, so GRPO groups have no reward spread | Model probe (Gate 1d) on useful-group share; data difficulty as a second control |
@@ -831,4 +832,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Shot cost over measured failure outcomes, sign allowed | Corners and rebounds make some failed shots a gain; a cost that is never negative would push the model away from good shots |
 | Defence shape through `DefendersBeaten`, not a formation model | A formation model needs its own validation; the reach-time model already gives who can get goal-side |
 | Defence terms as an exponential divided by its xT cell mean | xT already holds the average defence, so an unnormalized term counts it twice and can lift a pass above a goal; dividing by the mean of the exponential keeps each cell mean at exactly 1 |
+| Agent triage before expert review | Expert time is the scarcest resource; data faults need no football judgment |
+| Detector precision against a random-sample base rate | It turns bug hunting into a measured result and shows which signal finds label errors |
+| Option-only features in the learned shortcut check | A shortcut is a way to choose without reading the players; scene features would only relearn the engine |
 | Real-pass monitor set from the calibration matches | It shows engine exploitation during training without touching the held-out evaluation |
