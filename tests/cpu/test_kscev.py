@@ -200,6 +200,14 @@ def test_pass_cost_is_never_negative_and_values_stay_capped(engine):
             assert 0.0 <= label.v <= 95.0
 
 
+def test_scenes_with_fewer_than_two_defenders_are_labeled(engine):
+    options = [Option("ground", (80.0, 30.0)), Option("shot:placed")]
+    for dfn in ([], [(90.0, 30.0)]):
+        scene = _scene([(60.0, 34.0), (80.0, 30.0)], np.reshape(dfn, (-1, 2)))
+        for label in engine.label(scene, options):
+            assert math.isfinite(label.p) and not label.offside
+
+
 def test_split_interception_mass_gets_the_mean_of_the_lane_costs_not_the_midpoint_cost(engine):
     # Two interception lanes on the flanks in front of our own goal; their midpoint is the centre, where nobody
     # wins the ball and the opponent's threat is highest.

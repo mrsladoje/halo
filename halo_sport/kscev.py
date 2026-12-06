@@ -716,8 +716,10 @@ def in_own_box(x: np.ndarray, y: np.ndarray) -> np.ndarray:
 
 
 def second_last_defender_x(scene: Scene) -> float:
+    """The offside line. With fewer than 2 defenders in the scene (a perceived scene can hide them) no line is known,
+    so the line is the goal line and no receiver is offside."""
     xs = np.sort(scene.defenders.pos[:, 0])[::-1]
-    return float(xs[1]) if len(xs) > 1 else float(xs[0])
+    return float(xs[1]) if len(xs) > 1 else PITCH_X
 
 
 def offside_mask(scene: Scene, tolerance: float = 0.0) -> np.ndarray:
@@ -1005,6 +1007,8 @@ def pitch_control(scene: Scene, point: np.ndarray, consts: EngineConstants) -> f
     """Attacking pitch control at ``point``: the logistic of the fastest defender's minus the fastest attacker's time."""
     t_att = reach_time(scene.attackers, point[None], consts.reaction)[:, 0]
     t_def = reach_time(scene.defenders, point[None], consts.reaction)[:, 0]
+    if len(t_def) == 0:
+        return 1.0
     return float(_logistic(np.array(t_def.min() - t_att.min()), consts.timing_scale))
 
 
