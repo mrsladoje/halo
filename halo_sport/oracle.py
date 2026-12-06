@@ -7,7 +7,8 @@ counted from it, as the engine does today), constant velocity at the arrival tim
 every real turnover, ``OOP`` from the same three scenes at the true interception time and point. ``beta_v`` and
 ``beta_c`` are fitted per scene, then ``V`` and ``C`` are scored by AUC for an own (``V``) or opponent (``C``) shot
 within 10 s. **Go** for a term when the true-frame AUC beats the frame-at-the-pass AUC with a paired bootstrap 95% CI
-above 0. The two terms are decided separately; the rule is fixed here before any result.
+above 0; the bootstrap resamples whole matches. The two terms are decided separately. ``C`` also reports a secondary
+outcome, the opponent's xT gain within 10 s, by Harrell's C; it does not decide.
 
 Passes and turnovers: SkillCorner from its dynamic events (release ``frame_end``, reception or interception
 ``frame_start``); IDSSE from its event file, with the kick, arrival, and interception rows from the ball track
@@ -29,7 +30,6 @@ import numpy as np
 
 from halo_sport import ball_events as be
 from halo_sport import tracking_data as td
-from halo_sport.calibration import auc
 from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
@@ -236,8 +236,45 @@ def end_point(track: td.Tracking, s: Sample) -> np.ndarray:
     return np.clip((xy - centre) * s.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
 
 
-def features(s: Sample, consts: EngineConstants, kin: dict) -> dict[str, float]:
-    """The count (``DB`` or ``OOP``) and, for a pass, ``PC_att`` from each of the three scenes."""
+_POSSESSION: dict[str, np.ndarray] = {}
+
+
+def possession_rows(s: Sample, track: td.Tracking) -> np.ndarray:
+    """Per tracking row, the team in possession: 0 home, 1 away, -1 none or unknown."""
+    if s.match_id not in _POSSESSION:
+        owner = np.full(len(track.period), -1, np.int8)
+        if s.source == "idsse":
+            poss = be.idsse_clock(s.match_id, track).possession
+            owner[poss == 1], owner[poss == 2] = 0, 1
+        else:
+            col = {pid: i for i, pid in enumerate(track.player_ids)}
+            for r in skillcorner_possessions(s.match_id):
+                if r["player_id"] in col:
+                    owner[int(r["frame_start"]) : int(r["frame_end"]) + 1] = track.team[col[r["player_id"]]]
+        _POSSESSION[s.match_id] = owner
+    return _POSSESSION[s.match_id]
+
+
+def opponent_xt_gain(s: Sample, track: td.Tracking, point: np.ndarray, model: ValueModel) -> float:
+    """The secondary ``C`` outcome: the opponent's highest xT at the ball while they hold it within
+    ``SHOT_WINDOW_S`` after the interception, minus their xT at the interception point."""
+    them = 1 - int(track.team[s.passer])
+    hi = min(s.end_row + round(SHOT_WINDOW_S * track.fps), len(track.period) - 1)
+    rows = np.arange(s.end_row, hi + 1)
+    rows = rows[(track.period[rows] == track.period[s.end_row]) & (possession_rows(s, track)[rows] == them)]
+    start = float(xt_opp_at(model.xt, point[0], point[1]))
+    ball = track.ball[rows, :2].astype(float)
+    ball = ball[np.isfinite(ball).all(axis=1)]
+    if len(ball) == 0:
+        return 0.0
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    turned = (ball - centre) * s.sign + centre
+    return float(max(xt_opp_at(model.xt, turned[:, 0], turned[:, 1]).max() - start, 0.0))
+
+
+def features(s: Sample, consts: EngineConstants, kin: dict, model: ValueModel) -> dict[str, float]:
+    """The count (``DB`` or ``OOP``) and, for a pass, ``PC_att`` from each of the three scenes; for a turnover also
+    the opponent's xT gain."""
     track = load_track(s.source, s.match_id)
     point = end_point(track, s)
     t_end = (s.end_row - s.kick_row) / track.fps
@@ -257,13 +294,15 @@ def features(s: Sample, consts: EngineConstants, kin: dict) -> dict[str, float]:
             out[f"pc_{name}"] = pitch_control(scene, point, consts)
         else:
             out[f"count_{name}"] = attackers_out_of_position(scene, point, consts)
+    if s.kind == "turnover":
+        out["xt_gain"] = opponent_xt_gain(s, track, point, model)
     return out
 
 
 def _features_job(args) -> dict[str, float] | None:
-    s, consts, kin = args
+    s, consts, kin, model = args
     try:
-        return features(s, consts, kin)
+        return features(s, consts, kin, model)
     except (IndexError, ValueError):
         return None
 
@@ -327,38 +366,80 @@ def scores(kind: str, feats: dict[str, np.ndarray], scene: str, y: np.ndarray, m
     return beta, np.minimum(cap, 100 * base * np.exp(beta * count) / z[ix, iy])
 
 
-def paired_bootstrap(a: np.ndarray, b: np.ndarray, y: np.ndarray, draws: int, seed: int) -> np.ndarray:
-    """``AUC(a) - AUC(b)`` on ``draws`` resamples of the events, the same resample for both."""
+def fast_auc(score: np.ndarray, y: np.ndarray) -> float:
+    """AUC by the rank-sum formula with average ranks for ties (``calibration.auc``, vectorized for the bootstrap)."""
+    _, inverse, counts = np.unique(score, return_inverse=True, return_counts=True)
+    ends = np.cumsum(counts)
+    ranks = (ends - (counts - 1) / 2)[inverse]
+    n_pos = int(y.sum())
+    return float((ranks[y].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * (len(y) - n_pos)))
+
+
+def concordance(score: np.ndarray, outcome: np.ndarray) -> float:
+    """The share of event pairs with different outcomes that ``score`` orders the same way (ties count half): AUC for
+    a binary outcome, Harrell's C for a continuous one."""
+    o = np.asarray(outcome, float)
+    sc = np.asarray(score, float)
+    if set(np.unique(o)) <= {0.0, 1.0}:
+        return fast_auc(sc, o.astype(bool))
+    d_o = np.sign(o[:, None] - o[None])
+    d_s = np.sign(sc[:, None] - sc[None])
+    pairs = d_o != 0
+    return float(((d_o * d_s > 0) + 0.5 * (d_s == 0))[pairs].sum() / pairs.sum())
+
+
+def cluster_bootstrap(
+    a: np.ndarray, b: np.ndarray, outcome: np.ndarray, groups: np.ndarray, draws: int, seed: int
+) -> np.ndarray:
+    """``concordance(a) - concordance(b)`` on ``draws`` resamples of whole groups (matches), the same for both."""
     rng = np.random.default_rng(seed)
-    out = np.empty(draws)
-    n = len(y)
+    names = np.unique(groups)
+    members = [np.flatnonzero(groups == g) for g in names]
+    out = np.full(draws, np.nan)
     for i in range(draws):
-        idx = rng.integers(0, n, n)
-        if y[idx].all() or not y[idx].any():
-            out[i] = np.nan
+        idx = np.concatenate([members[k] for k in rng.integers(0, len(names), len(names))])
+        if np.unique(outcome[idx]).size < 2:
             continue
-        out[i] = auc(a[idx], y[idx]) - auc(b[idx], y[idx])
+        out[i] = concordance(a[idx], outcome[idx]) - concordance(b[idx], outcome[idx])
     return out[np.isfinite(out)]
 
 
-def decide(kind: str, feats: dict[str, np.ndarray], y: np.ndarray, model: ValueModel, cap: float) -> dict:
-    """The oracle result of one term: ``beta`` and AUC per scene, the paired CIs against the frame, and go/no-go."""
-    fitted = {name: scores(kind, feats, name, y, model, cap) for name in SCENES}
-    result = {
-        "events": int(len(y)),
-        "shots": int(y.sum()),
-        "beta": {name: fitted[name][0] for name in SCENES},
-        "auc": {name: auc(fitted[name][1], y) for name in SCENES},
-    }
+def compare(
+    scored: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndarray, draws: int = BOOTSTRAP_DRAWS
+) -> dict:
+    """Concordance per scene, and each scene's gain over the frame at the pass with its cluster-bootstrap CI."""
+    result = {"concordance": {name: concordance(scored[name], outcome) for name in SCENES}}
     lo_q, hi_q = (1 - CONFIDENCE) / 2, 1 - (1 - CONFIDENCE) / 2
     for name in ("true", "constant_velocity"):
-        diff = paired_bootstrap(fitted[name][1], fitted["frame"][1], y, BOOTSTRAP_DRAWS, SEED)
+        diff = cluster_bootstrap(scored[name], scored["frame"], outcome, groups, draws, SEED)
         result[f"gain_{name}"] = {
-            "auc_gain": result["auc"][name] - result["auc"]["frame"],
+            "gain": result["concordance"][name] - result["concordance"]["frame"],
             "ci": [float(np.quantile(diff, lo_q)), float(np.quantile(diff, hi_q))],
             "draws": int(len(diff)),
         }
-    result["go"] = bool(result["gain_true"]["ci"][0] > 0)
+    return result
+
+
+def decide(
+    kind: str,
+    feats: dict[str, np.ndarray],
+    y: np.ndarray,
+    groups: np.ndarray,
+    model: ValueModel,
+    cap: float,
+    secondary: np.ndarray | None = None,
+    draws: int = BOOTSTRAP_DRAWS,
+) -> dict:
+    """The oracle result of one term: ``beta`` per scene, AUC per scene for the shot outcome, the cluster-bootstrap
+    CIs against the frame, and go/no-go. ``secondary`` (a continuous outcome) is scored with the same ``beta`` and
+    reported only."""
+    fitted = {name: scores(kind, feats, name, y, model, cap) for name in SCENES}
+    scored = {name: fitted[name][1] for name in SCENES}
+    result = {"events": int(len(y)), "shots": int(y.sum()), "matches": int(np.unique(groups).size),
+              "beta": {name: fitted[name][0] for name in SCENES}, "primary": compare(scored, y, groups, draws)}  # fmt: skip
+    result["go"] = bool(result["primary"]["gain_true"]["ci"][0] > 0)
+    if secondary is not None:
+        result["secondary"] = compare(scored, secondary, groups, draws)
     return result
 
 
@@ -448,7 +529,7 @@ def main() -> None:
 
     jobs = sorted(samples, key=lambda s: s.match_id)
     with ProcessPoolExecutor(args.workers) as ex:
-        feats = list(ex.map(_features_job, [(s, consts, kin) for s in jobs], chunksize=64))
+        feats = list(ex.map(_features_job, [(s, consts, kin, model) for s in jobs], chunksize=64))
     keep = [i for i, f in enumerate(feats) if f is not None]
     log["feature_failures"] = len(jobs) - len(keep)
     results = {}
@@ -456,16 +537,18 @@ def main() -> None:
         rows = [i for i in keep if jobs[i].kind == kind]
         table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}
         y = np.array([jobs[i].shot for i in rows])
-        np.savez_compressed(args.out / f"oracle_{term}.npz", shot=y, **table,
-                            match=np.array([jobs[i].match_id for i in rows]))  # fmt: skip
-        results[term] = decide(kind, table, y, model, consts.value_cap)
+        groups = np.array([jobs[i].match_id for i in rows])
+        np.savez_compressed(args.out / f"oracle_{term}.npz", shot=y, match=groups, **table)
+        results[term] = decide(kind, table, y, groups, model, consts.value_cap, table.get("xt_gain"))
         results[term]["by_source"] = dict(Counter(jobs[i].source for i in rows))
         _say(f"{term}: {json.dumps(results[term])}")
     log["results"] = results
     log["corner_goal_rate"] = measure_corner_goal_rate()
     _say(f"corner_goal_rate: {json.dumps({k: v for k, v in log['corner_goal_rate'].items() if k != 'per_match'})}")
     log["rule"] = {"bootstrap_draws": BOOTSTRAP_DRAWS, "confidence": CONFIDENCE, "shot_window_s": SHOT_WINDOW_S,
-                   "go": "true-frame AUC minus frame-at-the-pass AUC, paired bootstrap CI lower bound > 0"}  # fmt: skip
+                   "bootstrap": "whole matches resampled (cluster bootstrap)",
+                   "go": "true-frame AUC minus frame-at-the-pass AUC, bootstrap CI lower bound > 0",
+                   "secondary_C": "opponent xT gain within 10 s, Harrell's C, reported only"}  # fmt: skip
     (args.out / "oracle.json").write_text(json.dumps(log, indent=1))
     (args.out / "samples.json").write_text(json.dumps([asdict(s) for s in jobs]))
 
