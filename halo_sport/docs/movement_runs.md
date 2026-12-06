@@ -1,0 +1,33 @@
+# Movement model runs
+
+Every training attempt of the learned movement model and its inner-validation score. Fit data: the 6 IDSSE and 10
+SkillCorner calibration matches. Inner validation: IDSSE J03WR9 and SkillCorner 2006229, whole matches (every
+anchor every 1 s plus every kick). Development matches are a checkpoint only, once per candidate; held-out matches are
+never read.
+
+Score: `python -m halo_sport.validate_movement --weights <npz>`. FDE 1-3 s is the mean displacement error over every
+0.1 s horizon from 1.1 s to 3.0 s, detected players only. `model` is the most likely mode (what `at(t)` returns);
+`mean` is the probability-weighted mean of the 6 modes.
+
+## Bars (fixed before any learned result)
+
+PRD Gate 1a: FDE 1-3 s at least 40% below constant velocity and at least 20% below calibrated physics. On the
+inner-validation matches that is at most 0.6 x 2.60 = 1.56 m and at most 0.8 x 2.21 = 1.77 m, so 1.56 m binds. On
+the development matches session D's bar is at most 1.36 m (constant velocity there is 2.27 m).
+
+## Baselines (inner validation, all 8,452 anchors)
+
+| Source | FDE 1-3 s | ADE 0-3 s | Attackers FDE | Defenders FDE | Goalkeepers FDE |
+|---|---|---|---|---|---|
+| Static | 4.42 | 3.36 | 4.45 | 4.69 | 2.10 |
+| Constant velocity | 2.60 | 1.85 | 2.53 | 2.83 | 1.43 |
+| Calibrated physics (lead 2.0 s, pull 0, shift 1.0) | 2.21 | 1.60 | 2.21 | 2.31 | 1.48 |
+
+The first calibrated physics (players run at full effort to their 60 s slot) scored 6.12 m on the kick anchors, worse
+than static. Commit 83c648e7 replaced it.
+
+## Runs
+
+| Run | Change | Epochs | FDE 1-3 s model | FDE 1-3 s mean | ADE 0-3 s mean | Att / Def / GK FDE (mean) | Verdict |
+|---|---|---|---|---|---|---|---|
+| 1 | Width 64, 3+2 layers, 6 modes, tau_obs 0.15 s, NLL + 0.1 velocity L1, WTA epoch 1, lr 3e-4 cosine, batch 512, checkpoint by NLL | 30 | 1.638 | 1.603 | 1.161 | 1.664 / 1.632 / 0.945 | Mode: 26% below physics (bar 20%, pass), 37% below constant velocity (bar 40%, fail). Mean: 27% and 38%. Committed as the first weights |

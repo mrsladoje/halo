@@ -38,7 +38,7 @@ from halo_sport.kscev import (
     attackers_out_of_position,
     defenders_beaten,
     fit_cell_normalizer,
-    pitch_control,
+    pitch_control_disc,
     xt_at,
     xt_cell,
     xt_opp_at,
@@ -254,7 +254,7 @@ def features(s: Sample, consts: EngineConstants, kin: dict) -> dict[str, float]:
         if s.kind == "pass":
             budget = t_end if name == "frame" else TAU_TOUCH
             out[f"count_{name}"] = defenders_beaten(scene, point, budget, consts)
-            out[f"pc_{name}"] = pitch_control(scene, point, consts)
+            out[f"pc_{name}"] = pitch_control_disc(scene, point, consts)
         else:
             out[f"count_{name}"] = attackers_out_of_position(scene, point, consts)
     return out
