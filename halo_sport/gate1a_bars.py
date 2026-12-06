@@ -1,7 +1,9 @@
 """The bars of the Gate 1a movement and event-tree checks (PRD §6.1 "Movement and event-tree checks", §8).
 
 Fixed from the PRD text before any result was measured. A bar never moves after a result is known: change one only
-with a PRD change that names the reason, never after a run.
+with a PRD change that names the reason, never after a run. Checks 6 and 7 were redesigned on 2026-12-06 by the project
+lead's decision, because constant velocity passed the absolute realism bar and real frame velocities failed the first
+anticipation probe; neither bar has been measured on a learned model.
 """
 
 from __future__ import annotations
@@ -25,12 +27,17 @@ MAX_HORIZON_S = 4.0
 VALUE_GAIN_SHARE = 0.50
 SHOT_WINDOW_S = 10.0
 
-# Check 6, realism: grouped 5-fold classifier AUC, real arrival frames against predicted ones.
+# Check 6, realism: grouped 5-fold classifier AUC, real arrival frames against predicted ones, on the matches no
+# movement model trains on (the 2 inner-validation and the 3 development matches), one fold per match.
 REALISM_FOLDS = 5
 REALISM_MAX_AUC = 0.65
+REALISM_MIN_MARGIN_VS_CONSTANT_VELOCITY = 0.05  # the model's AUC is also at least this far below constant velocity's
 GHOST_SCENES = 20
 
-# Check 7, counterfactual tests.
+# Check 7, counterfactual tests. Anticipation probe: from one frame, each defender's predicted displacement over the
+# window under the played ball path and under the mirrored unplayed path (same distance, mirrored angle); his reaction
+# to an option is his displacement minus the mean of the two, projected toward that option's destination. Bar: the
+# 95% CI of the mean (played reaction minus unplayed reaction) contains 0.
 ANTICIPATION_WINDOW_S = 0.6
 PLAUSIBILITY_SCENES = 20  # 10 played, 10 unplayed
 PLAUSIBILITY_MAX_GAP = 0.5  # points on the 1-5 scale
