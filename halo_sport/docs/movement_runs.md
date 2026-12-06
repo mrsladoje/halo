@@ -26,6 +26,16 @@ the development matches session D's bar is at most 1.36 m (constant velocity the
 The first calibrated physics (players run at full effort to their 60 s slot) scored 6.12 m on the kick anchors, worse
 than static. Commit 83c648e7 replaced it.
 
+## Session D's inner scope (Gate 1a check 2 harness)
+
+Oracle passes and clean interceptions within 4 s on the same two matches (1,180 events, 14,998 detected-player
+positions at 1-3 s): FDE 1-3 s static 3.689, constant velocity 2.073, calibrated physics 1.732. Bar: at most
+1.244 m. This scope has fewer open-play runs than all anchors, so its errors are lower.
+
+| Run | FDE 1-3 s | Cut vs constant velocity | ADE 1-3 s | Bands 0-1 / 1-2 / 2-3 / 3-4 s | GK / Def / Mid / Fwd | 2-sigma coverage | Realism AUC | Anticipation gap (95% CI) |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 1.237 | 40.3% (bar 40%) | 0.551 | 0.440 / 1.024 / 2.147 / 3.313 | 0.879 / 1.205 / 1.285 / 1.301 | 0.881 (bar 0.86 +/- 0.04) | 0.523 (bar 0.541) | -0.0019 m (-0.0039, +0.0001) |
+
 ## Runs
 
 | Run | Change | Epochs | FDE 1-3 s model | FDE 1-3 s mean | ADE 0-3 s mean | Att / Def / GK FDE (mean) | Verdict |
