@@ -653,7 +653,7 @@ The engine makes every training label. One engine or data bug teaches the model 
 
 | Detector | When | Signal | Flags per run (DEFAULT) |
 | --- | --- | --- | --- |
-| Random sample | Generator, before SFT | Uniform random rows of the SFT corpus | 100 rows, the control for detector precision |
+| Random sample | Generator, before SFT; again after the engine freeze | Uniform random rows of the SFT corpus. The first sample is the control for detector precision. The second sample is fresh, drawn after the last fix, and only the agent triages it | 100 rows each |
 | Residual probe | Generator, before SFT | Two gradient-boosted tree models (scikit-learn `HistGradientBoostingRegressor`, already in Halo's `uv.lock`, so no package change) predict the engine's `P` and `V` of each option from surface features: pass distance, angle, forward distance, ball type, xT at the aim point, the nearest defender's distance to the ball path, and defenders within 5 m of the aim point. 5-fold, grouped by match. A large out-of-fold error marks an option that the engine labels far from what its surface suggests | 50 options with the largest error |
 | External check | Generator, before SFT | SkillCorner xPass, xThreat, and EPV (§6.2) | 50 options |
 | Learned shortcut check | Generator, Gate 1b | A gradient-boosted classifier sees only option features that need no reading of the players: distance, angle, forward distance, ball type, target kind (teammate, space, goal), xT at the aim point, and list position. It scores each option, and its top score is its pick. 5-fold, grouped by match. It generalizes the 5 simple rules: it finds a lazy rule that nobody wrote down | Gate 1b criterion (§8). On failure, its 50 most confident correct picks show the shortcut |
@@ -674,7 +674,7 @@ The training-side detectors also exist in §6.3: the engine vs. reality monitor 
 
 - `halo_sport/docs/bug_ledger.md` holds one row per confirmed bug: detector, row ID, cause, fix commit, unit test, rows regenerated.
 - **Detector precision:** for each detector, confirmed bugs divided by reviewed flags, with a Wilson 95% CI. The random sample gives the base rate. A detector is useful when its precision is above the base rate.
-- **Label fault rate:** the random sample estimates the share of rows with a fault after all fixes, with a 95% upper bound (zero faults in 100 rows gives at most 3%).
+- **Label fault rate:** the fresh second sample estimates the share of rows with a fault after all fixes, with a 95% upper bound (zero faults in 100 rows gives at most 3%). The first sample cannot give this number, because its faults were fixed.
 - The writeup shows the ledger table and the precision of each detector against the random base rate. This is a measured result on how to find label errors in a physics environment, not a claim of clean data.
 
 **Slice report (eval, CPU only)**
