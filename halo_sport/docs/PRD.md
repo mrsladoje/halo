@@ -187,7 +187,7 @@ Reported next to the baselines, not frozen: the SFT-only checkpoint (Gate 2) on 
 
 ### 6.1 Physics engine (`halo_sport/kscev.py`)
 
-Pure Python standard library and NumPy. No SciPy, no scikit-learn. The movement model (below) runs in NumPy from a committed weights file. Its training script runs once, offline, in a separate environment outside the Halo environment, as socceraction does for xT. Evidence, data survey, and the review record for the movement and event-tree design: `halo_sport/docs/player-positioning.md`.
+Pure Python standard library and NumPy. No SciPy, no scikit-learn. The movement model (below) runs in NumPy from a committed weights file. Its training script runs once, offline, in a separate environment outside the Halo environment, as socceraction does for xT.
 
 **Pitch and state**
 
