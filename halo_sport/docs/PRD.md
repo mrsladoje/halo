@@ -5,13 +5,13 @@
 | **Project** | Post-train one open model, chosen by the model probe (§6.4), on physics-exact football decisions so it estimates success probability and value separately and chooses by expected value |
 | **Competition** | White Circle Halo Post-Training Competition, Dec 1–10, 2026 |
 | **Track** | The `ft-*` track of the model the probe chooses (§2.3). DEFAULT: `ft-inkling` |
-| **Partner tracks** | Only platforms with real, load-bearing use: `openrouter` only if the free `$15` route check runs (§6.5); `white-circle` only if completions contain written reasoning and pass the cost test (§6.3); `modal` / `baseten` only if activated and used |
+| **Partner tracks** | Only platforms with real, load-bearing use: `white-circle` only if completions contain written reasoning and pass the cost test (§6.3); `modal` / `baseten` only if activated and used |
 | **Model** | Chosen by the model probe (§6.4, Gate 1d) from the candidates in §2.3. DEFAULT: `thinkingmachines/Inkling-2-Mini` (26.4B total / 3.4B active parameters, looped MoE, Apache 2.0) |
 | **Framework** | `whitehalo==1.3.0`, stock Halo Docker image |
 | **Repositories** | Work: `mrsladoje/halo-private` (branch `work`). Submission: public fork `mrsladoje/halo` |
 | **Base commit** | `2ffbfc15639dc288163214618e17a2e76d63c1fa` |
 | **Cutoff** | Dec 10, 2026, 11:59 PM CET. Final push by Dec 10, 5:00 PM CET |
-| **Budget** | `$150` Hugging Face Jobs (guaranteed), `$15` OpenRouter (free credits, route check only), the project lead's Claude and ChatGPT subscriptions (all frontier baselines, no extra money), `$500` White Circle (optional). Not a hard cap: the project lead adds €100–300 or more when the spend raises the chance to win or the quality of a paper |
+| **Budget** | `$150` Hugging Face Jobs (guaranteed), the project lead's Claude and ChatGPT subscriptions (all frontier baselines, no extra money), `$500` White Circle (optional). Not a hard cap: the project lead adds €100–300 or more when the spend raises the chance to win or the quality of a paper |
 
 Status labels in this document: **MEASURED** = executed, with a log or a reproducible script. **DEFAULT** = a chosen constant that Gate 1 diagnostics can change. **ASSUMPTION** = an external fact not yet verified.
 
@@ -629,7 +629,7 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 - **Prompting baselines (§5.2 items 9–11):** the evidence that prompting cannot do what post-training does.
   - Few-shot set: 8 decisions (DEFAULT) from the training generator (calibration matches only), stratified by difficulty band, half traps, in random option order. Each example shows the full target answer: the engine's `P`, `V`, `C` per option and the chosen option. One example is about 1,000 tokens, so the prompt is about 9,000 tokens. One fixed set serves every model. For M3 and M4, the set uses hidden-speed rows (§6.2), so it matches the SportD layout.
   - Searched prompt: GEPA (reflective prompt evolution, through DSPy), run in a separate environment outside the repository, so no package changes. It starts from the factored prompt and may add instructions and examples. Search set: 200 training decisions; selection set: 100 other training decisions; metric: skill. Budget (DEFAULT): 1,500 metric calls for the base model, 200 for each frontier model. The reflection model is Claude Opus 5.5.
-  - Frontier route: Claude Opus 5.5 through Claude Code (`claude -p`) and GPT 5.6 Sol through Codex (`codex exec`), both on the project lead's subscriptions. Each client runs with our system prompt in place of its own and with every tool off. Claude Code: `--system-prompt`, `--tools ""`, `--setting-sources ""`, `--strict-mcp-config`, `--exclude-dynamic-system-prompt-sections`. Codex: a clean `CODEX_HOME` that holds only the login, `model_instructions_file`, `web_search=disabled`, every `include_*_instructions` and `include_environment_context` set to false, and the tool, agent, skill, plugin, browser, and memory features disabled. MEASURED on Dec 6 with a one-word test prompt: Claude Code sends about 830 tokens in total and no tools; Codex sends about 810 tokens and no tools, including one fixed multi-agent note of about 600 tokens that cannot be turned off. This text is the same for all 5 prompts of a model, so the prompt comparison stays clean; the writeup states it. A 50-item check through OpenRouter, inside the free `$15`, confirms that the clients give the same scores as the plain API within sampling noise.
+  - Frontier route: Claude Opus 5.5 and GPT 5.6 Sol run as plain model calls through the project lead's Claude and ChatGPT subscriptions: our system prompt and the decision prompt only, no tools, no agent loop, the same route for all 5 prompts. Before the run, one test call per model confirms that nothing else is sent. The writeup publishes the exact commands, settings, and model versions.
   - Frontier subsets: fixed stratified subsets, drawn once with a fixed seed and committed with the baseline prompts. M1: 200 decisions, stratified by difficulty band and trap. M3 and M4: the same 200 SportD decisions, stratified by men's and women's sets. M2: 200 real passes, stratified by completion. No frontier runs on M5 and M8; their baselines are the simple rules and the base model.
   - Frontier prompt plan, per model, 1 sample per item: all 5 prompts on M1 and M3 (2,000 calls); the best prompt (the better of few-shot and searched on M1) on M2 (200); the plain belief prompt and the best preamble on M4 (400). Total 2,600 calls per model, plus 200 prompt-search calls and the pilot: about 2,900 per model and 5,800 for both.
   - Base model: every prompt on the full M1 and M3 sets with 3 seeds, because the promotion rule (§5.3) needs them; on M2 and M4 it runs the factored, few-shot, and searched prompts on the frontier subsets, and on M5 and M8 every prompt on all 200 decisions. The comparison with the trained model is paired on the same items.
@@ -663,7 +663,6 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 | --- | --- | --- |
 | Hugging Face Jobs | `$150` | All Tier 1 GPU work |
 | Claude and ChatGPT subscriptions (project lead) | Included, no extra money | All frontier baselines and the frontier prompt search (§6.5) |
-| OpenRouter | `$15` free credits, never topped up | The 50-item route check only (§6.5) |
 | White Circle | `$500` | Optional policy check (§6.3) |
 | Modal / Baseten | `$200` each, pending | Tier 2 only, if activated |
 | Top-up by the project lead | €100–300 or more, on request | On-policy GRPO GPUs, extra GRPO rounds, Tier 2, retries |
@@ -695,7 +694,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Date | Work |
 | --- | --- |
 | **Dec 5** | PRD. `hf jobs hardware`. Ball flight and player kinematics in `kscev.py`, with unit tests. Download the 27 tracking matches (IDSSE 7, SkillCorner 20) and the SportD women's set; measure SportD women's option counts and all simple rules on both sets. |
-| **Dec 6** | Calibrate on the 21 calibration matches; Gate 1a on the 6 held-out matches. Perception model and generator; Gate 1b balance check; leakage check; manual review. Model probe and model choice at G = 16 (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and OpenRouter). |
+| **Dec 6** | Calibrate on the 21 calibration matches; Gate 1a on the 6 held-out matches. Perception model and generator; Gate 1b balance check; leakage check; manual review. Model probe and model choice at G = 16 (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and frontier subscriptions). |
 | **Dec 7** | SFT warm-start and Gate 2. Prompt search, frontier pilot quota check, and few-shot runs for the prompting baselines; commit all baseline prompts and subsets before GRPO Round 1. Phase 1 pre-filter. GRPO Round 1 sampling and update. |
 | **Dec 8** | GRPO Round 1 eval. GRPO Round 2 and its eval. GRPO Round 3 overnight when Round 2 is promoted. Basketball and robot soccer sets on CPU while GRPO runs. Tier 2 only with spare budget. |
 | **Dec 9** | Round 3 eval and promotion by noon. Freeze the adapter. Final 3-seed eval. Blind expert comparison (M9, about 30 minutes for the two raters). Clean-clone check of `run.command` and `eval_command`. |
@@ -777,7 +776,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Sport line in every prompt | It names the rules for the model's pretraining knowledge; training does not teach the switch, so M5 measures offside carryover |
 | Decision-only targets by default, with Gate 2 fallback to two-line templates | Every number is checkable by the reward; two-line rationales activate only if `R_arith` < 0.85 |
 | Own benchmark as the main result, SportD as the outside check | Our benchmark is realistic and redistributable; SportD is independent and has published frontier scores |
-| One cleaned client per frontier model for all 5 prompts | Mixed routes would confound the prompting-ceiling figure; the subscriptions cost no extra money, and the cleaned clients send only a small fixed text that is the same for every prompt |
+| Plain model calls through the subscriptions, one route for all 5 prompts | The baseline tests the model, not a harness; one route keeps the prompting-ceiling figure clean; the subscriptions cost no extra money |
 | Few-shot and searched-prompt baselines with our own data | Only a prompt that gets the same data as training tests "prompting cannot do it"; instructions alone do not |
 | Deterministic labels, not frontier-model rationales | Frontier models carry the bias this project removes |
 | Model chosen by a measured probe, not by default | GRPO needs reward spread inside each group; only a measurement shows which model has it |
