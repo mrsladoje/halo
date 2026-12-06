@@ -303,11 +303,15 @@ For each aim point and type, the engine picks the launch values in the range tha
 | --- | --- | --- | --- | --- | --- |
 | IDSSE (DFL Bundesliga 2022/23, Bassek et al. 2025, `pysport/idsse-data`) | 7 | Optical (TRACAB), every player and the ball, 25 fps, positions only | Passes with receiver and outcome | CC BY 4.0 | Player kinematics, ball-flight check, calibration, training states |
 | SkillCorner Open Data (A-League 2024/25, `SkillCorner/opendata`) | 20 | Broadcast video, 10 fps, positions only; off-camera players are extrapolated (`is_detected = false`) | Passes with target, reception, and outcome; passing options with SkillCorner xPass, xThreat, and EPV | MIT | Calibration and training states (14 earliest), held-out evaluation (6 latest) |
+| Metrica Sports sample data (`metrica-sports/sample-data`, anonymised) | 3 | Every player and the ball, 25 fps, positions only, pitch coordinates normalised to [0, 1] (scaled to 105 × 68 m, ASSUMPTION) | Passes and shots with start and end positions | No formal license; the readme asks for credit and responsible use (ASSUMPTION: this permits states in a public derived dataset) | Training states only |
+| SoccerTrack v2 (Scott et al. 2025, `atomscott/soccertrack-v2`) | 10 | University-level matches, fixed panoramic camera over the full pitch, every player each frame; ball track interpolated in straight lines between annotated events | 12 ball-action classes with actor IDs (pass, high pass, drive, shot, and others) | CC BY 4.0 | Training states only, at event frames only, at most 30% of each training set (DEFAULT) |
 
 - Speeds and accelerations are derived from positions with a Savitzky–Golay filter (window 0.5 s, DEFAULT), written in NumPy (fixed convolution coefficients), with no SciPy.
 - A SkillCorner frame is used as a decision moment only if the passer and every player within 20 m of the ball are detected (DEFAULT). The share of extrapolated players in the prompt is logged per row.
-- Every decision state is a real tracking frame from the 21 calibration matches. A left–right mirror (`y → 68 − y`) of each frame is a valid second state, because the physics is symmetric. The mirror also flips `vy` and every sidespin, so `curved:left` becomes `curved:right`. A unit test mirrors a row twice and gets back the original row.
-- The dataset card credits DFL (IDSSE) and SkillCorner, as both sources ask.
+- Every decision state is a real tracking frame from the 34 training-state matches: the 21 calibration matches, the 3 Metrica matches, and the 10 SoccerTrack v2 matches. None of them enters the held-out evaluation. Metrica and SoccerTrack v2 never fit constants: their players use the IDSSE position-group kinematics, as SkillCorner players do. SoccerTrack v2 players are university level, so their scenes are labeled with professional kinematics; the 30% cap keeps the corpus mostly professional.
+- SoccerTrack v2 frames are used only at annotated events, where the ball position is an anchor and not an interpolation.
+- A left–right mirror (`y → 68 − y`) of each frame is a valid second state, because the physics is symmetric. The mirror also flips `vy` and every sidespin, so `curved:left` becomes `curved:right`. A unit test mirrors a row twice and gets back the original row.
+- The dataset card credits DFL (IDSSE), SkillCorner, Metrica Sports, and SoccerTrack v2 (Scott et al. 2025), as the sources ask.
 - No StatsBomb, World Cup, SportD, or eval-gamble data.
 
 **Decision moments**
