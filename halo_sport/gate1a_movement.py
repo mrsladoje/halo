@@ -42,7 +42,7 @@ from halo_sport.kscev import (
     Option,
     OptionLabel,
     Scene,
-    fitted_constants,
+    load_fitted_constants,
 )
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, wilson
@@ -218,7 +218,7 @@ def fitted_engine() -> Engine:
     if not _ENGINE:
         consts = EngineConstants()
         if FITTED.exists():
-            consts = fitted_constants(json.loads(FITTED.read_text()))
+            consts = load_fitted_constants()
         _ENGINE.append(Engine(consts))
     return _ENGINE[0]
 

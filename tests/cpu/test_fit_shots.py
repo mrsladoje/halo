@@ -1,14 +1,13 @@
 """The PRD shot check: the likelihood, the penalty rule and the distance bands on hand-built inputs, and the sanity
 curve of the fitted shot model."""
 
-import json
 import math
 
 import numpy as np
 import pytest
 
 from halo_sport import fit_shots as fs
-from halo_sport.kscev import GOAL_Y, PITCH_X, Scene, Team, fitted_constants
+from halo_sport.kscev import GOAL_Y, PITCH_X, Scene, Team, load_fitted_constants
 
 
 def _shot(outcome: str, goal: bool) -> fs.RealShot:
@@ -44,7 +43,7 @@ def test_band_table_counts_each_shot_once():
 def test_the_fitted_shot_model_falls_smoothly_with_distance():
     """Central, unblocked shots against a set keeper: ``P`` falls with distance and is never 0 (PRD sanity bounds:
     above 0.30 from 8 m, below 0.10 from 30 m); the share off target rises."""
-    consts = fitted_constants(json.loads(fs.FITTED.read_text()))
+    consts = load_fitted_constants()
     for ball in fs.SHOT_TYPES:
         rows = [r[ball] for r in fs.sanity_curve(consts)]
         p = np.array([r["p"] for r in rows])

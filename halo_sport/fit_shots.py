@@ -43,7 +43,7 @@ from halo_sport.kscev import (
     OptionLabel,
     Scene,
     Team,
-    fitted_constants,
+    load_fitted_constants,
 )
 from halo_sport.validation_stats import paired_bootstrap, safe_auc
 
@@ -171,7 +171,7 @@ class ShotSet:
 
 
 def load_shots() -> ShotSet:
-    consts = fitted_constants(json.loads(FITTED.read_text()))
+    consts = load_fitted_constants()
     kin = fitted_kinematics()
     shots, scenes = [], []
     dropped: dict[str, dict[str, int]] = {}
@@ -481,7 +481,7 @@ def main(argv=None) -> None:
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     data = load_shots()
-    current = fitted_constants(json.loads(FITTED.read_text()))
+    current = load_fitted_constants()
     start = replace(current, **{k: getattr(EngineConstants(), k) for k in (*FIT_GRID, "shot_p_map")})
     result = {"counts": counts(data), "references": references(data)}
     with ProcessPoolExecutor(args.workers) as pool:
