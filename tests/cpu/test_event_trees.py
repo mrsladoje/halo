@@ -29,6 +29,7 @@ from halo_sport.kscev import (
     GOAL_Y,
     PITCH_X,
     SAMPLE_TIMES,
+    Engine,
     EngineConstants,
     Option,
     Scene,
@@ -270,7 +271,8 @@ def test_identical_options_get_identical_labels(engine):
 
 
 def test_one_decision_with_eight_options_and_event_trees(engine):
-    """The 8-option decision of ``test_kscev`` with both trees, in CPU time (``TREE_BUDGET_S``)."""
+    """The 8-option decision of ``test_kscev`` with both trees costs at most ``TREE_COST_RATIO`` times the same
+    decision without them, in CPU time, measured interleaved so machine load hits both alike."""
     rng = np.random.default_rng(5)
     att = [(60, 34), (70, 25), (72, 45), (80, 34), (55, 20), (50, 50), (40, 34), (45, 10), (45, 58), (85, 40), (5, 34)]
     dfn = [
@@ -299,19 +301,23 @@ def test_one_decision_with_eight_options_and_event_trees(engine):
         Option("ground", (55, 20)),
         Option("shot:power"),
     ]
-    engine.label(scene, options)
-    runs = []
+    plain = Engine(engine.consts, engine.model)
+    times = {"trees": [], "plain": []}
+    for eng in (engine, plain):
+        eng.label(scene, options)
     for _ in range(10):
-        start = time.process_time()
-        engine.label(scene, options)
-        runs.append(time.process_time() - start)
-    assert min(runs) <= TREE_BUDGET_S
+        for name, eng in (("trees", engine), ("plain", plain)):
+            start = time.process_time()
+            eng.label(scene, options)
+            times[name].append(time.process_time() - start)
+    assert min(times["trees"]) <= TREE_COST_RATIO * min(times["plain"])
 
 
-# PRD §6.1 targets 20 ms; the engine without trees already needs about 41 ms of CPU time on an Apple M-series CPU.
-# Measured with the trees at the cut order's 4 deflection samples and 2 interception quantiles: about 58 ms (8 samples
-# and 4 quantiles: about 70 ms). This bound guards against regressions until the target is met or changed.
-TREE_BUDGET_S = 0.090
+# PRD §6.1 targets 20 ms for the whole decision; the engine without trees already needs about 41 ms of CPU time on an
+# Apple M-series CPU. Measured with the trees at the cut order's 4 deflection samples and 2 interception quantiles:
+# about 58 ms (8 samples and 4 quantiles: about 70 ms), 1.2 to 1.5 times the plain engine. This bound guards against
+# regressions until the target is met or changed.
+TREE_COST_RATIO = 1.75
 
 
 if __name__ == "__main__":
