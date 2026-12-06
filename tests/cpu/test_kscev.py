@@ -26,6 +26,7 @@ from halo_sport.kscev import (
     fit_cell_normalizer,
     integrate_flight,
     launch_table,
+    load_fitted_constants,
     normal_quantile,
     on_target_share,
     pass_failure_cost,
@@ -336,6 +337,16 @@ def test_one_decision_with_eight_options_is_fast(engine):
     for _ in range(runs):
         engine.label(scene, options)
     assert (time.perf_counter() - start) / runs <= DECISION_BUDGET_S
+
+
+def test_fitted_engine_shot_curve_falls_smoothly_with_distance():
+    engine = Engine(load_fitted_constants())
+    ps = []
+    for d in (8, 12, 16, 20, 25, 30):
+        scene = _scene([(PITCH_X - d, GOAL_Y), FAR], [(20.0, 60.0), (104.0, GOAL_Y)], def_gk=1)
+        ps.append(engine.label_option(scene, Option("shot:placed")).p)
+    assert all(a > b for a, b in zip(ps, ps[1:], strict=False))
+    assert 0.2 < ps[0] < 0.5 and 0.01 < ps[-1] < 0.08
 
 
 if __name__ == "__main__":

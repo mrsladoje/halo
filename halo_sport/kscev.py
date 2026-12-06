@@ -7,9 +7,11 @@ calibration fit replaces them.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field, replace
 from functools import cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
@@ -187,6 +189,15 @@ def fitted_constants(fitted: dict) -> EngineConstants:
         pass_p_map=tuple(fitted["pass_p_map"]),
         **{k: tuple(v) if isinstance(v, list) else v for k, v in fitted.get("shot", {}).items()},
     )
+
+
+FITTED_CONSTANTS = Path(__file__).parent / "fitted" / "constants.json"
+
+
+def load_fitted_constants(path: Path = FITTED_CONSTANTS) -> EngineConstants:
+    """The fitted ``EngineConstants`` from ``halo_sport/fitted/constants.json``. Labels must use these, not the start
+    values of ``EngineConstants()``."""
+    return fitted_constants(json.loads(Path(path).read_text()))
 
 
 # --------------------------------------------------------------------------------------------------------------------
