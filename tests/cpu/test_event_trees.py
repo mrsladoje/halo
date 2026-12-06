@@ -250,6 +250,19 @@ def test_deflection_table_matches_direct_integration():
         assert err.max() < 0.6
 
 
+def test_fitted_tree_constants_load_from_the_constants_file(tmp_path):
+    path = tmp_path / "constants.json"
+    path.write_text(
+        '{"reaction": 0.0, "event_trees": {"q_ctrl_base": 0.8, "held": [-0.5, -0.1, -0.4], '
+        '"contacts": {"parry_lambda": 0.2}}}'
+    )
+    tc = TreeConstants.fitted(path)
+    assert tc.q_ctrl_base == 0.8 and tc.held == (-0.5, -0.1, -0.4)
+    assert tc.contacts.parry_lambda == 0.2
+    assert tc.contacts.block_restitution == ContactConstants().block_restitution
+    assert tc.t_up == TreeConstants().t_up
+
+
 def test_identical_options_get_identical_labels(engine):
     scene = _scene([(50.0, 34.0), (70.0, 34.0)], [(60.0, 35.0), (100.0, 60.0), (104.0, GOAL_Y)], def_gk=2)
     a, b = engine.label(scene, [Option("ground", (70.0, 34.0)), Option("ground", (70.0, 34.0))])
@@ -257,8 +270,7 @@ def test_identical_options_get_identical_labels(engine):
 
 
 def test_one_decision_with_eight_options_and_event_trees(engine):
-    """Measures the 8-option decision with both trees; the bound is the current guard of 50 ms on CPU time plus the
-    measured tree cost (``TREE_BUDGET_S``)."""
+    """The 8-option decision of ``test_kscev`` with both trees, in CPU time (``TREE_BUDGET_S``)."""
     rng = np.random.default_rng(5)
     att = [(60, 34), (70, 25), (72, 45), (80, 34), (55, 20), (50, 50), (40, 34), (45, 10), (45, 58), (85, 40), (5, 34)]
     dfn = [
@@ -296,9 +308,10 @@ def test_one_decision_with_eight_options_and_event_trees(engine):
     assert min(runs) <= TREE_BUDGET_S
 
 
-# Measured on an Apple M-series CPU (CPU time, minimum of 10): see the session report. This bound guards against
-# regressions; the PRD target is 20 ms.
-TREE_BUDGET_S = 0.120
+# PRD §6.1 targets 20 ms; the engine without trees already needs about 41 ms of CPU time on an Apple M-series CPU.
+# Measured with the trees at the cut order's 4 deflection samples and 2 interception quantiles: about 58 ms (8 samples
+# and 4 quantiles: about 70 ms). This bound guards against regressions until the target is met or changed.
+TREE_BUDGET_S = 0.090
 
 
 if __name__ == "__main__":
