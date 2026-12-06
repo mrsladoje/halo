@@ -251,3 +251,17 @@ def test_value_and_cost_read_the_predicted_scene():
     engine = Engine(CONSTS, model, PassFutures(MODELS[-1], CONSTS))
     for label in engine.label(scene, [Option("ground", (70.0, 34.0)), Option("lofted:long", (85.0, 20.0))]):
         assert 0.0 <= label.v <= 95.0 and 0.0 <= label.c <= 95.0
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_covariance_is_a_valid_covariance_that_covers_the_mode_spread(model):
+    scene = _scene(9)
+    path = _path(scene, (70.0, 40.0))
+    future = model.futures(scene, [path], covariance=True)[0]
+    for t in (0.3, 1.0, 2.5, 4.0):
+        cov = future.covariance(t)
+        assert cov.shape == (22, 2, 2)
+        np.testing.assert_allclose(cov, cov.transpose(0, 2, 1), atol=1e-12)
+        assert np.linalg.eigvalsh(cov).min() >= 0.1**2 - 1e-9  # every mode's spread is at least 0.1 m
+    with pytest.raises(ValueError):
+        model.future(scene, path).covariance(1.0)

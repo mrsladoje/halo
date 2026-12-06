@@ -537,6 +537,7 @@ class PlannedFuture:
         self.track_pos = pos
         self.track_vel = vel
         self.plan = plan  # (goal (K, n, 2), effort (K, n), chase (n,)): rolls the tracks on past their end
+        self.mixture: tuple | None = None  # (mode tracks (M, S + 1, n, 2), prob (M,), spread (M, K, n, 2))
         self._cache: dict[float, Scene] = {}
 
     def at(self, t: float) -> Scene:
@@ -545,6 +546,22 @@ class PlannedFuture:
         if t not in self._cache:
             prefetch([self], [[t]])
         return self._cache[t]
+
+    def covariance(self, t: float) -> np.ndarray:
+        """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``:
+        every scene mode's rolled-out position and spread, weighted by its probability. Only for futures built with
+        ``covariance=True``."""
+        if self.mixture is None:
+            raise ValueError("build the future with MovementModel.futures(..., covariance=True)")
+        tracks, prob, spread = self.mixture
+        centre = self.raw(t)[0]
+        knot = int(np.searchsorted(np.asarray(KNOTS), t + 1e-9, side="right") - 1)
+        mu = np.stack([_interp_steps(tr, min(t, (len(tr) - 1) * DT)) for tr in tracks]) - centre
+        var = spread[:, knot] ** 2
+        cov = np.einsum("m,mni,mnj->nij", prob, mu, mu)
+        cov[:, 0, 0] += prob @ var[..., 0]
+        cov[:, 1, 1] += prob @ var[..., 1]
+        return cov
 
     def raw(self, t: float) -> tuple[np.ndarray, np.ndarray]:
         """Positions and velocities ``(n_att + n_def, 2)`` at ``t``, before the pitch and reach checks."""
@@ -706,18 +723,29 @@ class MovementModel:
         contests: list[list[Contest] | None] | None = None,
         t_max: float = HORIZON_END,
         encoded: tuple[Encoded, Encoded] | None = None,
+        covariance: bool = False,
     ) -> list[PlannedFuture]:
         """One future per ball path, all with the same draw (common random numbers): ``draw.u`` picks the scene
-        mode (the most likely without a draw), and ``draw.z`` times the spread moves every knot's intent."""
+        mode (the most likely without a draw), and ``draw.z`` times the spread moves every knot's intent.
+        ``covariance=True`` also rolls out every mode, for ``PlannedFuture.covariance``."""
         encoded = encoded or self.encode(scene, context)
         contests = contests or [None] * len(paths)
+        intents = self.intents(encoded, paths)
         goals, efforts, chases = [], [], []
-        for it, contest in zip(self.intents(encoded, paths), contests, strict=True):
+        for it, contest in zip(intents, contests, strict=True):
             g, e, c = _contest_arrays(scene, *_pick(it, draw), contest)
             goals.append(g)
             efforts.append(e)
             chases.append(c)
-        return plan_futures(scene, np.stack(goals), np.stack(efforts), np.stack(chases), self.consts, t_max)
+        futures = plan_futures(scene, np.stack(goals), np.stack(efforts), np.stack(chases), self.consts, t_max)
+        if covariance:
+            for f, it, contest in zip(futures, intents, contests, strict=True):
+                modes = [_contest_arrays(scene, it.goal[m], it.effort[m], contest) for m in range(N_MODES)]
+                rolled = plan_futures(
+                    scene, *(np.stack([x[j] for x in modes]) for j in range(3)), self.consts, max(t_max, HORIZON_END)
+                )
+                f.mixture = (np.stack([r.track_pos for r in rolled]), it.prob, it.spread)
+        return futures
 
     def future(self, scene: Scene, path: BallPath, **kwargs) -> PlannedFuture:
         contest = kwargs.pop("contest", None)

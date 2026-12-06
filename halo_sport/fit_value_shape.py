@@ -48,7 +48,7 @@ from halo_sport.movement import (
     MovementModel,
     SceneContext,
 )
-from halo_sport.train_movement import VEL_FRAMES, last_owner, skillcorner_match, slot_offsets
+from halo_sport.movement_data import VEL_FRAMES, last_owner, skillcorner_match, slot_offsets
 
 OUT = Path(__file__).parent / "fitted" / "value_shape.json"
 SHOT_WINDOW = 100  # frames at 10 Hz: 10 s
@@ -202,6 +202,23 @@ class RealScene:
     contest: list[Contest]
 
 
+def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) -> SceneContext:
+    """The movement model's context of a SkillCorner frame, turned by ``sign``; columns are tracking columns in scene
+    order."""
+    track, slots, clock, to_m = match_state(match_id)
+    prev = max(frame - VEL_FRAMES, 0)
+    ball_vel = (track.ball[frame] - track.ball[prev]).astype(float) * 10.0 / max(frame - prev, 1)
+    ball_vel = np.nan_to_num(ball_vel) * np.array([sign, sign, 1.0])
+    att_m, def_m = to_m[np.asarray(att_cols)], to_m[np.asarray(def_cols)]
+    return SceneContext(
+        slots[frame, att_m] * sign,
+        slots[frame, def_m] * sign,
+        float(clock[frame]),
+        ball_vel,
+        float(np.nan_to_num(track.ball[frame, 2])),
+    )
+
+
 def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene | None:
     track, slots, clock, to_m = match_state(ev.match_id)
     f = ev.frame
@@ -218,13 +235,7 @@ def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene |
     path = BallPath.from_samples(xyz, PATH_DT, t_end, owner)
     point = path.xyz[int(round(t_end / PATH_DT)), :2].copy()
     point = np.clip(point, (0.0, 0.0), (PITCH_X, PITCH_Y))
-    att_m, def_m = to_m[sm.att_cols], to_m[sm.def_cols]
-    prev = max(f - VEL_FRAMES, 0)
-    ball_vel = (track.ball[f] - track.ball[prev]).astype(float) * 10.0 / max(f - prev, 1)
-    ball_vel = np.nan_to_num(ball_vel) * np.array([ev.sign, ev.sign, 1.0])
-    context = SceneContext(
-        slots[f, att_m] * ev.sign, slots[f, def_m] * ev.sign, float(clock[f]), ball_vel, float(track.ball[f, 2])
-    )
+    context = scene_context(ev.match_id, f, ev.sign, sm.att_cols, sm.def_cols)
     side, cols = (0, sm.att_cols) if ev.completed else (1, sm.def_cols)
     taker = np.flatnonzero(cols == ev.taker)
     contest = [Contest(side, int(taker[0]), (float(point[0]), float(point[1])))] if len(taker) else []
@@ -244,6 +255,27 @@ def real_future(source: str, rs: RealScene, consts: EngineConstants):
     if source == "learned":
         return model.future(rs.scene, rs.path, context=rs.context, contest=rs.contest)
     return model.futures(rs.scene, [rs.path], rs.context, [rs.contest], consts)[0]
+
+
+class QueryFuture:
+    """A ``factory(query) -> SceneFuture`` over a ``MovementQuery`` (``scene``, ``track``, ``frame``,
+    ``attack_sign``, ``att_cols``, ``def_cols``, ``ball_times``, ``ball_xyz``): ``"learned"`` gives futures with
+    ``covariance(t)``, ``"physics"`` the calibrated-physics fallback. The attackers control the ball at the last sample; no contest players."""
+
+    def __init__(self, source: str, consts: EngineConstants):
+        self.source = source
+        self.consts = consts
+        self.model = MovementModel.load(consts=consts) if source == "learned" else CalibratedPhysics.load()
+
+    def __call__(self, query):
+        times = np.asarray(query.ball_times, float)
+        grid = np.arange(N_PATH) * PATH_DT
+        xyz = np.column_stack([np.interp(grid, times, np.asarray(query.ball_xyz)[:, k]) for k in range(3)])
+        path = BallPath.from_samples(xyz, PATH_DT, float(grid[-1]), POSSESSION_OURS)
+        context = scene_context(query.track.match_id, query.frame, query.attack_sign, query.att_cols, query.def_cols)
+        if self.source == "learned":
+            return self.model.futures(query.scene, [path], context, covariance=True)[0]
+        return self.model.futures(query.scene, [path], context, [None], self.consts)[0]
 
 
 def shape_counts(job) -> dict | None:
