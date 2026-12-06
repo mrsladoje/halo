@@ -317,7 +317,10 @@ For each aim point and type, the engine picks the launch values in the range tha
 **Decision moments**
 
 - The frame 0.2 s (DEFAULT) before a real pass or shot in the tracking data, sampled over the whole pitch and all game phases (build-up, midfield, final third), not only near the goal.
-- The real player has already chosen to pass or shoot, so the options are passes and shots only. Dribbling is out of scope.
+- **Ball-carry frames:** while one player controls the ball (ball within 1.5 m of him for at least 0.4 s, DEFAULT), one frame every 1.0 s (DEFAULT), from the first touch to 0.6 s before his pass or shot. On SoccerTrack v2, only frames at its `Drive` events. At such a frame the player kept the ball, but his pass and shot options were real; the engine labels them from the frame alone, so the label does not depend on what he did.
+- The options are passes and shots only. Dribbling is not an option.
+- **Yield first.** Before the SFT and pool sizes are fixed (§6.4), the generator counts the decision states that pass every filter (detection, trap margin, `g_min`, balance), per source and per moment type. The sizes follow from this count.
+- **Mirror pairs stay together.** A frame and its mirror always go to the same set (SFT corpus, a phase pool, or the monitor set). The near-duplicate check does not see a mirror as a copy, so this rule is applied at the split.
 
 **Perception model (what the decision-maker sees)**
 
@@ -524,7 +527,7 @@ GRPO learns only from differences between the answers in one group. A model that
 - Purpose: the base model does not know the output format, and its numbers are close to random, so almost every GRPO answer would get the same low reward and give no signal. SFT shows the model prompt → correct-answer pairs. It learns the format and rough estimates of `P`, `V`, and `C`. GRPO then improves the choices from the model's own answers.
 - Targets come from the engine's answer key (§6.2), not from a teacher model.
 - Corpus:
-  - 24,000 football rows (balanced, 15% hidden speeds) with decision-only targets, under the system prompt. The generator costs only CPU time, and every number has an exact label, so SFT gives more signal per row than GRPO. The row count is sized from the measured SFT step time (Gate 1c) to fit the §7.2 cap; when it does not fit, the row count falls, not the epoch count.
+  - 24,000 football rows (balanced, 15% hidden speeds) with decision-only targets, under the system prompt. The generator costs only CPU time, and every number has an exact label, so SFT gives more signal per row than GRPO. The row count is sized from the measured SFT step time (Gate 1c) and from the measured yield (§6.2) to fit the §7.2 cap.
   - 1,200 plain football rows without the system prompt: the same prompt table, then a plain question such as "Where should I pass?". The target is a short prose answer that names the option. The base model writes it with the engine's best option given as a hint, so the prose style stays the model's own.
   - 3,400 general Apache-2.0 instruction rows (12%) without the system prompt.
 
