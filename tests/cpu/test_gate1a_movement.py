@@ -11,8 +11,8 @@ import pytest
 from halo_sport import gate1a_bars as bars
 from halo_sport import gate1a_movement as g
 from halo_sport import tracking_data as td
-from halo_sport.kscev import Scene, Team
 from halo_sport.calibration import auc
+from halo_sport.kscev import Scene, Team
 from halo_sport.validation_stats import auc_gain, paired_bootstrap, safe_auc, wilson
 
 FPS = 10.0
