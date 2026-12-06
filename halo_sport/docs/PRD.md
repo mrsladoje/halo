@@ -522,7 +522,7 @@ GRPO learns only from differences between the answers in one group. A model that
 **Stage 1 — SFT warm-start (`scripts/training/sft.py`)**
 
 - Based on the chosen model's Halo SFT example. For `Inkling-2-Mini`: `examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml`, `pad_token: "<|endoftext|>"`, `assistant_message_template: "<|message_model|>"`, `moe_balancing: none`, LoRA `r=16`, `alpha=32`, `dropout=0.0` on the text-tower attention projections.
-- `packing: true`, `max_length: 4096`, batch 1 × 16 accumulation, `learning_rate: 1.0e-4`, cosine, 2 epochs, `seed: 42`, `report_to: none`.
+- `packing: true`, `max_length: 4096`, batch 1 × 16 accumulation, `learning_rate: 1.0e-4`, cosine, 1 epoch over unique decisions, `seed: 42`. A second epoch runs only when the measured yield (§6.2) is below the target row count: repeated frames lower the answer diversity that GRPO needs, `report_to: none`.
 - Purpose: the base model does not know the output format, and its numbers are close to random, so almost every GRPO answer would get the same low reward and give no signal. SFT shows the model prompt → correct-answer pairs. It learns the format and rough estimates of `P`, `V`, and `C`. GRPO then improves the choices from the model's own answers.
 - Targets come from the engine's answer key (§6.2), not from a teacher model.
 - Corpus:
@@ -646,14 +646,14 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Model probe: 4–5 candidates × 150 decisions × 16 answers | 1× H200 | 2.0 h |
 | Speed benchmark + 10-step SFT and GRPO smoke tests on 64 placeholder rows | 1× H200 | 1.0 h |
 | Frozen GPU baselines | 1× H200 | 3.5 h |
-| SFT (24,000 football rows, 2 epochs) + Gate 2 | 1× H200 | 6.0 h |
+| SFT (24,000 football rows, 1 epoch) + Gate 2 | 1× H200 | 3.5 h |
 | Difficulty pre-filter: 3 phases × ~2× pool × 16 answers on vLLM | 1× H200 | 1.5 h |
 | GRPO Round 1 + eval | 1× H200 | 5.5 h |
 | GRPO Round 2 + eval | 1× H200 | 5.5 h |
 | GRPO Round 3 + eval (when phase 2 is promoted) | 1× H200 | 5.5 h |
 | Final 3-seed eval + clean-clone checks | 1× H200 | 4.5 h |
 | Buffer (Tier 1 retries first, then Tier 2) | 1× H200 | 4.5 h |
-| **Total** | | **39.5 h**; the part over `$150` comes from the top-up (§7.1) |
+| **Total** | | **37.0 h**; the part over `$150` comes from the top-up (§7.1) |
 
 ### 7.3 Schedule
 
