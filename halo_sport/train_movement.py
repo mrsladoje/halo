@@ -47,6 +47,7 @@ from halo_sport.movement_data import (
     HZ,
     N_FUTURE,
     OUT_DIR,
+    SC2019_MATCHES,
     TRAIN_MATCHES,
     VAL_MATCHES,
     build_all,
@@ -158,6 +159,15 @@ class TorchNet(torch.nn.Module):
         out = (y @ self.p("head.w") + self.p("head.b")).reshape(b, n_knots, n, N_MODES, 5)
         return logits, out.permute(0, 3, 1, 2, 4)
 
+    def load_weights(self, path: str) -> None:
+        """Start from saved weights; their network config must match this one's."""
+        with np.load(path, allow_pickle=False) as z:
+            if weight_shapes(json.loads(str(z["config"]))) != weight_shapes(self.config):
+                raise ValueError(f"{path} holds another network shape than this run's config")
+            with torch.no_grad():
+                for name in weight_shapes(self.config):
+                    self.p(name).copy_(torch.from_numpy(z[name]))
+
     def export(self) -> dict[str, np.ndarray]:
         return {name: self.p(name).detach().cpu().numpy().astype(np.float32) for name in weight_shapes(self.config)}
 
@@ -217,6 +227,7 @@ class Windows:
     kin: torch.Tensor
     target: torch.Tensor
     tmask: torch.Tensor
+    hist: torch.Tensor
     source: torch.Tensor
 
     def __len__(self) -> int:
@@ -265,14 +276,15 @@ def mirror_batch(w: Windows, flip: torch.Tensor) -> Windows:
     pos[..., 1] = torch.where(flip[:, None], PITCH_Y - pos[..., 1], pos[..., 1])
     return Windows(
         sel(w.feats, _FLIP_P, 2), w.mask, sel(w.ball, _FLIP_B, 1), sel(w.path, _FLIP_T, 2), pos,
-        sel(w.vel, _FLIP_XY, 2), w.kin, sel(w.target, _FLIP_XY, 3), w.tmask, w.source,
+        sel(w.vel, _FLIP_XY, 2), w.kin, sel(w.target, _FLIP_XY, 3), w.tmask, sel(w.hist, _FLIP_XY, 2), w.source,
     )  # fmt: skip
 
 
 def predict(net: TorchNet, w: Windows, vis: torch.Tensor, n_steps: int, reaction: float):
     """Mode log-probabilities ``(B, M)``, rolled-out positions and velocities ``(n_steps + 1, B, M, N, 2)`` and the
     spreads ``(B, M, K, N, 2)``."""
-    logits, out = net(w.feats, w.mask, w.ball, w.path, vis)
+    feats = torch.cat([w.feats, w.hist], dim=-1) if net.config.get("history") else w.feats
+    logits, out = net(feats, w.mask, w.ball, w.path, vis)
     scale = float(net.config["goal_scale"])
     pos = w.pos[:, None].expand(-1, N_MODES, -1, -1)
     lead = torch.tensor([t + GOAL_LEAD for t in KNOT_ENDS], device=pos.device)[None, None, :, None, None]
@@ -366,11 +378,11 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
 def train(args) -> None:
     device = torch.device(args.device)
     torch.manual_seed(args.seed)
-    config = dict(DEFAULT_CONFIG, tau_obs=args.tau_obs)
+    config = dict(DEFAULT_CONFIG, tau_obs=args.tau_obs, history=args.history, width=args.width, ff=4 * args.width)
     vis_np = knot_visibility(np.arange(N_PATH) * PATH_DT, args.tau_obs)
     n_path = int(np.flatnonzero(vis_np.any(axis=0)).max()) + 1
     vis = torch.from_numpy(vis_np[:, :n_path]).to(device)
-    train_m = args.train or TRAIN_MATCHES
+    train_m = (args.train or TRAIN_MATCHES) + (list(SC2019_MATCHES) if args.with_2019 else [])
     val_m = args.val or VAL_MATCHES
     tr = load_windows(train_m, device, n_path)
     va = load_windows(val_m, device, n_path)
@@ -380,7 +392,10 @@ def train(args) -> None:
     if args.epochs <= args.wta_epochs:
         raise ValueError(f"--epochs {args.epochs} leaves no epoch after the {args.wta_epochs} winner-takes-all epochs")
     _say(f"train windows {len(tr)}, inner-validation windows {len(va)}, device {device}")
-    net = TorchNet(config, args.seed).to(device)
+    net = TorchNet(config, args.seed)
+    if args.init:
+        net.load_weights(args.init)
+    net = net.to(device)
     n_params = sum(p.numel() for p in net.parameters())
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = max(1, min(len(tr), args.epoch_size) // args.batch)
@@ -447,6 +462,10 @@ def train(args) -> None:
                 "vel_weight",
                 "mean_weight",
                 "select",
+                "init",
+                "history",
+                "width",
+                "with_2019",
                 "patience",
                 "seed",
                 "tau_obs",
@@ -461,11 +480,16 @@ def train(args) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("build")
+    b = sub.add_parser("build")
+    b.add_argument("--rebuild", action="store_true", help="rebuild windows already cached")
+    b.add_argument("--pretrain", action="store_true", help="also the SkillCorner 2019/20 matches")
     sub.add_parser("physics")
     t = sub.add_parser("train")
     t.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     t.add_argument("--tau-obs", type=float, default=DEFAULT_CONFIG["tau_obs"])
+    t.add_argument("--history", type=int, choices=(0, 1), default=0, help="add each player's last-second displacement")
+    t.add_argument("--width", type=int, default=DEFAULT_CONFIG["width"])
+    t.add_argument("--with-2019", action="store_true", help="train on the SkillCorner 2019/20 matches too")
     t.add_argument("--reaction", type=float, default=0.0)
     t.add_argument("--lr", type=float, default=3e-4)
     t.add_argument("--batch", type=int, default=512)
@@ -474,6 +498,7 @@ def main() -> None:
     t.add_argument("--wta-epochs", type=int, default=1)
     t.add_argument("--vel-weight", type=float, default=0.1)
     t.add_argument("--mean-weight", type=float, default=0.0)
+    t.add_argument("--init", help="start from these weights (.npz) instead of a random network")
     t.add_argument("--select", choices=("nll", "fde"), default="nll", help="early stopping and checkpoint score")
     t.add_argument("--patience", type=int, default=3)
     t.add_argument("--seed", type=int, default=0)
@@ -484,7 +509,7 @@ def main() -> None:
     t.add_argument("--card", default=str(CARD))
     args = ap.parse_args()
     if args.cmd == "build":
-        build_all(TRAIN_MATCHES + VAL_MATCHES)
+        build_all(TRAIN_MATCHES + VAL_MATCHES + (list(SC2019_MATCHES) if args.pretrain else []), args.rebuild)
     elif args.cmd == "physics":
         fit = fit_physics(TRAIN_MATCHES)
         fit |= fit_physics_blend(TRAIN_MATCHES, fit["gain"], fit["delay"])

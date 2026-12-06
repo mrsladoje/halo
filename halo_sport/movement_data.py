@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -21,6 +22,7 @@ from halo_sport import tracking_data as td
 from halo_sport.kscev import PITCH_X, PITCH_Y, EngineConstants, Scene, Team
 from halo_sport.movement import (
     FITTED,
+    HISTORY_S,
     HORIZON_END,
     N_PATH,
     PATH_DT,
@@ -32,6 +34,7 @@ from halo_sport.movement import (
     CalibratedPhysics,
     SceneContext,
     ball_features,
+    history_features,
     path_features,
     player_features,
 )
@@ -40,6 +43,16 @@ OUT_DIR = td.CACHE / "movement"
 IDSSE_VAL = "J03WR9"
 SC_VAL = td.SC_CALIBRATION[-1]
 TRAIN_MATCHES = [m for m in td.IDSSE_MATCHES if m != IDSSE_VAL] + [m for m in td.SC_CALIBRATION if m != SC_VAL]
+# The SkillCorner 2019/20 release (pretraining only, outside all three match sets): the last commit of the opendata
+# repository before it was replaced by the 2024/25 release.
+SC2019_COMMIT = "741bdb7^"
+SC2019_MATCHES = ("2068", "2269", "2417", "2440", "2841", "3442", "3518", "3749", "4039")
+SC2019_DIR = td.CACHE / "skillcorner2019"
+SC2019_GROUP = {
+    "GK": "goalkeeper", "CB": "centre_back", "LCB": "centre_back", "RCB": "centre_back", "LB": "full_back",
+    "RB": "full_back", "LWB": "full_back", "RWB": "full_back", "DM": "midfield", "CM": "midfield", "AM": "midfield",
+    "LM": "wide", "RM": "wide", "LW": "wide", "RW": "wide", "CF": "forward", "LF": "forward", "RF": "forward",
+}  # fmt: skip
 VAL_MATCHES = [IDSSE_VAL, SC_VAL]
 
 HZ = 10.0
@@ -49,6 +62,8 @@ VEL_FRAMES = 3  # past 0.3 s, as Tracking.velocity
 SLOT_WINDOW = int(60 * HZ)
 SLOT_MIN = int(5 * HZ)
 MAX_TEAM = 11
+MIN_TEAM = 9  # players of each team in a window
+MIN_TEAM_SC2019 = 6  # the 2019/20 broadcast view: fewer players are in view
 N_TOKENS = 2 * MAX_TEAM
 OWN_RADIUS = 1.5
 SPEED_CLAMP = 11.5
@@ -207,8 +222,74 @@ def kick_frames_idsse(tr: td.Tracking, cols: np.ndarray, factor: float) -> np.nd
     return np.unique(np.round(np.array(kicks) / factor).astype(int))
 
 
+def _sc2019_json(match: str, name: str) -> list | dict:
+    """One file of the 2019/20 release, read once from the pinned commit of the SkillCorner repository clone."""
+    cached = SC2019_DIR / f"{match}_{name}"
+    if not cached.exists():
+        SC2019_DIR.mkdir(parents=True, exist_ok=True)
+        blob = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(td.SKILLCORNER.parent),
+                "cat-file",
+                "-p",
+                f"{SC2019_COMMIT}:data/matches/{match}/{name}",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        cached.write_bytes(blob)
+    return json.loads(cached.read_text())
+
+
+def skillcorner2019_match(match: str) -> Match10:
+    """A SkillCorner 2019/20 broadcast match (pretraining only). Players out of the camera view are absent, so they
+    are not detected; a kick is the last frame of a player's possession."""
+    meta = _sc2019_json(match, "match_data.json")
+    frames = _sc2019_json(match, "structured_data.json")
+    home = meta["home_team"]["id"]
+    players = list(meta["players"])
+    col = {p["trackable_object"]: j for j, p in enumerate(players)}
+    team_of = {p["trackable_object"]: 0 if p["team_id"] == home else 1 for p in players}
+    ball_id = meta["ball"]["trackable_object"]
+    half = np.array([meta["pitch_length"] / 2, meta["pitch_width"] / 2])
+    n, m = len(frames), len(players)
+    pos = np.full((n, m, 2), np.nan)
+    ball = np.full((n, 3), np.nan)
+    period = np.zeros(n, np.int8)
+    owner = np.full(n, -1, np.int8)
+    holder = np.full(n, -1)
+    for i, fr in enumerate(frames):
+        period[i] = fr["period"] or 0
+        group = fr["possession"]["group"]
+        if group is not None:
+            owner[i] = 0 if group == "home team" else 1
+        obj = fr["possession"]["trackable_object"]
+        if obj in col:
+            holder[i] = obj
+            owner[i] = team_of[obj]
+        for d in fr["data"]:
+            obj = d.get("trackable_object")
+            if obj == ball_id:
+                ball[i] = (d["x"] + half[0], d["y"] + half[1], d.get("z") or 0.0)
+            elif obj in col:
+                pos[i, col[obj]] = (d["x"] + half[0], d["y"] + half[1])
+    ends = np.flatnonzero((holder[:-1] >= 0) & (holder[1:] != holder[:-1]))
+    ball_in = (ball[:, 0] > -PITCH_SLACK) & (ball[:, 0] < PITCH_X + PITCH_SLACK)
+    live = (period > 0) & ~np.isnan(ball[:, 0]) & ball_in
+    acronym = [p["player_role"]["acronym"] for p in players]
+    return Match10(
+        match, "skillcorner2019", pos, ~np.isnan(pos[..., 0]), ball, period, live, owner,
+        np.array([team_of[p["trackable_object"]] for p in players], np.int8), np.array([a == "GK" for a in acronym]),
+        np.array([SC2019_GROUP.get(a, "") for a in acronym]), kick_frames_skillcorner(ends),
+    )  # fmt: skip
+
+
 def load_match(match: str) -> Match10:
-    return idsse_match(match) if match in td.IDSSE_MATCHES else skillcorner_match(match)
+    if match in td.IDSSE_MATCHES:
+        return idsse_match(match)
+    return skillcorner2019_match(match) if match in SC2019_MATCHES else skillcorner_match(match)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -325,6 +406,7 @@ class Window:
     ball_feats: np.ndarray
     target: np.ndarray  # (N_FUTURE, players, 2) displacement from the anchor
     tmask: np.ndarray  # (N_FUTURE, players) detected and present
+    history: np.ndarray  # (players, 2) history features
 
 
 def anchor_window(ms: MatchState, a: int) -> Window | None:
@@ -334,7 +416,8 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     sign = ms.signs[(team, int(m.period[a]))]
     att = np.flatnonzero(ms.present[a] & (m.team == team) & ms.present[a - VEL_FRAMES])
     dfn = np.flatnonzero(ms.present[a] & (m.team != team) & ms.present[a - VEL_FRAMES])
-    if not (9 <= len(att) <= MAX_TEAM and 9 <= len(dfn) <= MAX_TEAM):
+    lo = MIN_TEAM_SC2019 if m.source == "skillcorner2019" else MIN_TEAM
+    if not (lo <= len(att) <= MAX_TEAM and lo <= len(dfn) <= MAX_TEAM):
         return None
     cols = np.concatenate([att, dfn])
     xy = (m.pos[a, cols] - centre) * sign + centre
@@ -347,8 +430,11 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     ia, idf = np.arange(len(att)), np.arange(len(att), len(cols))
     scene = Scene(_team(xy[ia], vel[ia], k[ia], m.is_gk[att]), _team(xy[idf], vel[idf], k[idf], m.is_gk[dfn]), passer)
     ball_vel = (m.ball[a] - m.ball[a - VEL_FRAMES]) * HZ / VEL_FRAMES * np.array([sign, sign, 1.0])
+    back = max(a - int(round(HISTORY_S * HZ)), 0)
+    past = (m.pos[a, cols] - m.pos[back, cols]) * sign
+    past = np.where(np.isnan(past), vel * HISTORY_S, past)
     context = SceneContext(ms.slots[a, att] * sign, ms.slots[a, dfn] * sign, float(ms.clock[a]), ball_vel,
-                           float(m.ball[a, 2]), ball_xy, on_ball)  # fmt: skip
+                           float(m.ball[a, 2]), ball_xy, on_ball, past)  # fmt: skip
     feats = player_features(scene, context)
     b = ball_features(scene, context)
     fut = m.ball[a : a + N_FUTURE + 1].astype(float)
@@ -359,7 +445,10 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     path = BallPath(np.arange(N_PATH) * PATH_DT, xyz, np.gradient(xyz, PATH_DT, axis=0), poss.astype(np.int64))
     tgt = (m.pos[a + 1 : a + N_FUTURE + 1, cols] - centre) * sign + centre
     tmask = m.detected[a + 1 : a + N_FUTURE + 1, cols] & ~np.isnan(tgt[..., 0])
-    return Window(scene, context, path, on_ball, cols, k, feats, b, np.nan_to_num(tgt - xy[None]), tmask)
+    return Window(
+        scene, context, path, on_ball, cols, k, feats, b, np.nan_to_num(tgt - xy[None]), tmask,
+        history_features(scene, context),
+    )  # fmt: skip
 
 
 def anchors(ms: MatchState) -> tuple[np.ndarray, np.ndarray]:
@@ -383,7 +472,7 @@ def build_windows(m: Match10) -> dict[str, np.ndarray]:
     """Every training window of one match, in the frame where the team in possession attacks towards x = 105."""
     ms = MatchState.build(m)
     out: dict[str, list] = {k: [] for k in ("feats", "mask", "ball", "path", "pos", "vel", "kin", "target", "tmask",
-                                             "is_kick", "frame", "is_gk")}  # fmt: skip
+                                             "is_kick", "frame", "is_gk", "hist")}  # fmt: skip
     for a, kicked in zip(*anchors(ms), strict=True):
         w = anchor_window(ms, int(a))
         if w is None:
@@ -402,19 +491,26 @@ def build_windows(m: Match10) -> dict[str, np.ndarray]:
         out["is_kick"].append(bool(kicked))
         out["frame"].append(int(a))
         out["is_gk"].append(padded(ms.m.is_gk[w.cols].copy(), fill=False))
+        out["hist"].append(padded(w.history.astype(np.float32)))
     return {k: np.stack(v) if v else np.zeros(0) for k, v in out.items()}
 
 
-def build_all(matches) -> None:
+def _build_one(job) -> None:
+    match, rebuild = job
+    path = OUT_DIR / f"{match}.npz"
+    if path.exists() and not rebuild:
+        return
+    w = build_windows(load_match(match))
+    tmp = path.with_suffix(".tmp.npz")
+    np.savez(tmp, **w)
+    tmp.replace(path)
+    _say(f"{match}: {len(w['frame'])} windows, {int(w['is_kick'].sum())} at kicks")
+
+
+def build_all(matches, rebuild: bool = False, workers: int = 4) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for match in matches:
-        path = OUT_DIR / f"{match}.npz"
-        if path.exists():
-            continue
-        m = load_match(match)
-        w = build_windows(m)
-        np.savez(path, **w)
-        _say(f"{match}: {len(w['frame'])} windows, {int(w['is_kick'].sum())} at kicks")
+    with ProcessPoolExecutor(workers) as ex:
+        list(ex.map(_build_one, [(m, rebuild) for m in matches]))
 
 
 # --------------------------------------------------------------------------------------------------------------------
