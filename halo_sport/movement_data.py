@@ -22,6 +22,7 @@ from halo_sport import tracking_data as td
 from halo_sport.kscev import PITCH_X, PITCH_Y, EngineConstants, Scene, Team
 from halo_sport.movement import (
     FITTED,
+    HISTORY_S,
     HORIZON_END,
     N_PATH,
     PATH_DT,
@@ -33,6 +34,7 @@ from halo_sport.movement import (
     CalibratedPhysics,
     SceneContext,
     ball_features,
+    history_features,
     path_features,
     player_features,
 )
@@ -404,6 +406,7 @@ class Window:
     ball_feats: np.ndarray
     target: np.ndarray  # (N_FUTURE, players, 2) displacement from the anchor
     tmask: np.ndarray  # (N_FUTURE, players) detected and present
+    history: np.ndarray  # (players, 2) history features
 
 
 def anchor_window(ms: MatchState, a: int) -> Window | None:
@@ -427,8 +430,11 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     ia, idf = np.arange(len(att)), np.arange(len(att), len(cols))
     scene = Scene(_team(xy[ia], vel[ia], k[ia], m.is_gk[att]), _team(xy[idf], vel[idf], k[idf], m.is_gk[dfn]), passer)
     ball_vel = (m.ball[a] - m.ball[a - VEL_FRAMES]) * HZ / VEL_FRAMES * np.array([sign, sign, 1.0])
+    back = max(a - int(round(HISTORY_S * HZ)), 0)
+    past = (m.pos[a, cols] - m.pos[back, cols]) * sign
+    past = np.where(np.isnan(past), vel * HISTORY_S, past)
     context = SceneContext(ms.slots[a, att] * sign, ms.slots[a, dfn] * sign, float(ms.clock[a]), ball_vel,
-                           float(m.ball[a, 2]), ball_xy, on_ball)  # fmt: skip
+                           float(m.ball[a, 2]), ball_xy, on_ball, past)  # fmt: skip
     feats = player_features(scene, context)
     b = ball_features(scene, context)
     fut = m.ball[a : a + N_FUTURE + 1].astype(float)
@@ -439,7 +445,10 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     path = BallPath(np.arange(N_PATH) * PATH_DT, xyz, np.gradient(xyz, PATH_DT, axis=0), poss.astype(np.int64))
     tgt = (m.pos[a + 1 : a + N_FUTURE + 1, cols] - centre) * sign + centre
     tmask = m.detected[a + 1 : a + N_FUTURE + 1, cols] & ~np.isnan(tgt[..., 0])
-    return Window(scene, context, path, on_ball, cols, k, feats, b, np.nan_to_num(tgt - xy[None]), tmask)
+    return Window(
+        scene, context, path, on_ball, cols, k, feats, b, np.nan_to_num(tgt - xy[None]), tmask,
+        history_features(scene, context),
+    )  # fmt: skip
 
 
 def anchors(ms: MatchState) -> tuple[np.ndarray, np.ndarray]:
@@ -463,7 +472,7 @@ def build_windows(m: Match10) -> dict[str, np.ndarray]:
     """Every training window of one match, in the frame where the team in possession attacks towards x = 105."""
     ms = MatchState.build(m)
     out: dict[str, list] = {k: [] for k in ("feats", "mask", "ball", "path", "pos", "vel", "kin", "target", "tmask",
-                                             "is_kick", "frame", "is_gk")}  # fmt: skip
+                                             "is_kick", "frame", "is_gk", "hist")}  # fmt: skip
     for a, kicked in zip(*anchors(ms), strict=True):
         w = anchor_window(ms, int(a))
         if w is None:
@@ -482,19 +491,26 @@ def build_windows(m: Match10) -> dict[str, np.ndarray]:
         out["is_kick"].append(bool(kicked))
         out["frame"].append(int(a))
         out["is_gk"].append(padded(ms.m.is_gk[w.cols].copy(), fill=False))
+        out["hist"].append(padded(w.history.astype(np.float32)))
     return {k: np.stack(v) if v else np.zeros(0) for k, v in out.items()}
 
 
-def build_all(matches) -> None:
+def _build_one(job) -> None:
+    match, rebuild = job
+    path = OUT_DIR / f"{match}.npz"
+    if path.exists() and not rebuild:
+        return
+    w = build_windows(load_match(match))
+    tmp = path.with_suffix(".tmp.npz")
+    np.savez(tmp, **w)
+    tmp.replace(path)
+    _say(f"{match}: {len(w['frame'])} windows, {int(w['is_kick'].sum())} at kicks")
+
+
+def build_all(matches, rebuild: bool = False, workers: int = 4) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for match in matches:
-        path = OUT_DIR / f"{match}.npz"
-        if path.exists():
-            continue
-        m = load_match(match)
-        w = build_windows(m)
-        np.savez(path, **w)
-        _say(f"{match}: {len(w['frame'])} windows, {int(w['is_kick'].sum())} at kicks")
+    with ProcessPoolExecutor(workers) as ex:
+        list(ex.map(_build_one, [(m, rebuild) for m in matches]))
 
 
 # --------------------------------------------------------------------------------------------------------------------

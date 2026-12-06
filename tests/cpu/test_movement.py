@@ -35,8 +35,14 @@ from halo_sport.movement import (
     MovementModel,
     Network,
     PassFutures,
+    SceneContext,
+    ball_features,
     contest_players,
+    history_features,
+    knot_visibility,
     mirror_scene,
+    path_features,
+    player_features,
     prefetch,
     random_weights,
     rollout,
@@ -309,3 +315,49 @@ def test_calibrated_physics_has_no_nan_on_1000_real_calibration_passes():
     _assert_finite_future(factory(query))
     for event in events[:: max(1, len(events) // 1000)][:1000]:
         _assert_finite_future(factory(gm.build_query(event)))
+
+
+@pytest.mark.parametrize("history", [0, 1])
+def test_pytorch_twin_matches_the_numpy_network(history):
+    """The trained PyTorch network and the NumPy inference network give the same intents and mode probabilities."""
+    torch = pytest.importorskip("torch")
+    from halo_sport import train_movement as tm  # noqa: PLC0415 - torch is optional in this environment
+
+    config = dict(DEFAULT_CONFIG, history=history)
+    net_t = tm.TorchNet(config, seed=2).double()
+    with torch.no_grad():
+        for p in net_t.parameters():
+            p.add_(0.05 * torch.randn_like(p))
+    net_n = Network(net_t.export(), config)
+    scene = _scene(6)
+    rng = np.random.default_rng(6)
+    context = SceneContext(
+        rng.normal(0, 8, (11, 2)), rng.normal(0, 8, (11, 2)), 3.0, past_disp=rng.normal(0, 3, (22, 2))
+    )
+    path = _path(scene, (85.0, 15.0), 1.2)
+    it = net_n.decode([net_n.encode(scene, context)], [path])[0]
+
+    vis = knot_visibility(path.times, config["tau_obs"])
+    feats = player_features(scene, context)
+    hist = history_features(scene, context)
+    w = tm.Windows(
+        *(
+            torch.as_tensor(x)[None]
+            for x in (
+                feats, np.ones(22, bool), ball_features(scene, context), path_features(path),
+                np.concatenate([scene.attackers.pos, scene.defenders.pos]),
+                np.concatenate([scene.attackers.vel, scene.defenders.vel]),
+                np.ones((22, 3)), np.zeros((22, 40, 2)), np.ones((22, 40), bool), hist, np.zeros((), int),
+            )
+        )
+    )  # fmt: skip
+    with torch.no_grad():
+        logp, *_ = tm.predict(net_t, w, torch.as_tensor(vis), 1, 0.0)
+        feats_t = torch.cat([w.feats, w.hist], -1) if history else w.feats
+        _, out = net_t(feats_t, w.mask, w.ball, w.path, torch.as_tensor(vis))
+    scale = config["goal_scale"]
+    lead = np.asarray([t + tm.GOAL_LEAD for t in tm.KNOT_ENDS])[None, :, None, None]
+    pos = w.pos[0].numpy()[None, None]
+    goal_t = pos + w.vel[0].numpy()[None, None] * lead + scale * out[0, ..., :2].numpy()
+    np.testing.assert_allclose(it.goal, goal_t, atol=1e-3)
+    np.testing.assert_allclose(it.prob, np.exp(logp[0].numpy()), atol=1e-5)

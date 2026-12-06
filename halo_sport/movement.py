@@ -58,6 +58,8 @@ _BISECT_ROUNDS = 12
 # Feature columns that change sign under the left-right mirror (y -> 68 - y).
 PLAYER_FEATURES = 14
 PLAYER_MIRROR = (1, 3, 11, 13)
+HISTORY_S = 1.0  # each player's displacement over the last second, an optional feature (config "history")
+HISTORY_MIRROR = (1,)
 BALL_FEATURES = 7
 BALL_MIRROR = (1, 4)
 PATH_FEATURES = 10
@@ -118,6 +120,7 @@ class SceneContext:
     ball_z: float = 0.0
     ball_xy: np.ndarray | None = None
     on_ball: bool = True
+    past_disp: np.ndarray | None = None  # (n_att + n_def, 2) displacement over the last HISTORY_S
 
     @classmethod
     def from_scene(cls, scene: Scene) -> SceneContext:
@@ -132,6 +135,7 @@ class SceneContext:
             def_slot=self.def_slot * flip,
             ball_vel=self.ball_vel * np.array([1.0, -1.0, 1.0]),
             ball_xy=None if self.ball_xy is None else _flip_xyz(self.ball_xy, PITCH_Y),
+            past_disp=None if self.past_disp is None else _flip_xyz(self.past_disp, 0.0),
         )
 
 
@@ -181,6 +185,14 @@ def player_features(scene: Scene, context: SceneContext) -> np.ndarray:
             )
         )
     return np.concatenate(rows)
+
+
+def history_features(scene: Scene, context: SceneContext) -> np.ndarray:
+    """Each player's displacement over the last ``HISTORY_S`` (``(n_att + n_def, 2)``, scaled), or his velocity
+    carried back over it when the context has no history."""
+    if context.past_disp is not None:
+        return np.asarray(context.past_disp, float) / 10.0
+    return np.concatenate([scene.attackers.vel, scene.defenders.vel]) * HISTORY_S / 10.0
 
 
 def ball_features(scene: Scene, context: SceneContext) -> np.ndarray:
@@ -334,7 +346,7 @@ def weight_shapes(config: dict) -> dict[str, tuple[int, ...]]:
     """Name and shape of every weight; the PyTorch model in ``train_movement`` is built from this table."""
     w, ff, k = int(config["width"]), int(config["ff"]), len(KNOTS)
     shapes: dict[str, tuple[int, ...]] = {
-        "embed.player.w": (PLAYER_FEATURES, w),
+        "embed.player.w": (PLAYER_FEATURES + 2 * int(config.get("history", 0)), w),
         "embed.player.b": (w,),
         "embed.ball.w": (BALL_FEATURES, w),
         "embed.ball.b": (w,),
@@ -420,10 +432,14 @@ class Network:
         self.dec_layers = int(config["dec_layers"])
         self.tau_obs = float(config["tau_obs"])
         self.goal_scale = float(config["goal_scale"])
+        self.history = bool(config.get("history", 0))
 
     def encode(self, scene: Scene, context: SceneContext) -> Encoded:
         w = self.w
-        players = player_features(scene, context).astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
+        feats = player_features(scene, context)
+        if self.history:
+            feats = np.hstack([feats, history_features(scene, context)])
+        players = feats.astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
         ball = ball_features(scene, context).astype(np.float32) @ w["embed.ball.w"] + w["embed.ball.b"]
         x = np.concatenate([players, ball[None]])
         for i in range(self.enc_layers):
