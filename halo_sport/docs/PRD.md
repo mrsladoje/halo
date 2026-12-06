@@ -35,6 +35,7 @@ Frontier models conflate success probability with value. On SportD (arXiv 2607.1
 - Each option is an aim point plus a ball type (ground, driven, lofted, curved, shot). The ball follows real flight physics: gravity, drag, spin, rolling friction, and bounces.
 - Defenders and receivers move with measured reaction time, acceleration, deceleration, and top speed. A defender that runs left must first stop before he can reach a ball on his right.
 - A pass succeeds only if no defender intercepts it, the receiver arrives first, the receiver is not offside, and the receiver controls the ball.
+- A shot can be blocked by a defender's body or leg. The goalkeeper reacts, takes one step, and dives.
 
 ### 1.3 Scope tiers
 
@@ -235,7 +236,10 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 **Success probability of a shot**
 
-`P = P(on target) × P(not blocked) × P(not saved)`, using the same flight, execution-error, and reach-time machinery: on target from the spread over the goal mouth, blocks from defenders along the path, saves from the goalkeeper's reach time.
+`P = P(on target) × P(not blocked) × P(not saved)`, using the same flight and execution-error machinery. On target comes from the spread over the goal mouth.
+
+- **Blocks** have their own model, because a block is a reflex, not a run to the ball. A defender blocks when his body or leg reaches the ball path in time: reach 0.9 m from his position to the path, reaction time 0.15 s (defenders expect the shot), and their own logistic timing scale. All three are fitted on the blocked shots in the calibration matches (ASSUMPTION: the event files mark blocked shots). Passes keep the pass reaction time and timing scale.
+- **Saves:** the goalkeeper does not run to the ball. After a reaction time of about 0.2 s he takes one side step (about 0.5 m), then dives. His reach grows to about 2.5–3.0 m to the side, and up to the crossbar, at about 0.55 s after the shot (ASSUMPTION start values, from published goalkeeper dive measurements). A save needs his reach to cover the point where the ball crosses the goal line before the ball gets there, with the same logistic timing curve. The constants are fitted on the real save rate of the calibration shots.
 
 **Value and cost** (unit: goals per 100 possessions; a goal = 100)
 
@@ -251,7 +255,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - All constants are fitted on the calibration matches only.
 - On every pass in the 6 held-out matches (pass and outcome from SkillCorner's event file), the engine's `P` must beat a logistic `xPass` (distance, angle, nearest-defender distance; fitted on the calibration matches) on AUC and Brier.
 - The same run writes a reliability diagram (10 bins of predicted `P` vs. real completion rate) for the writeup.
-- Shot check: on every real shot in the event files of the 21 calibration matches (a few hundred shots, ESTIMATE; shots in the SkillCorner event file are an ASSUMPTION), the engine's shot `P` is compared with real goals (Brier, and goal rate by distance band). A shot `P` that is clearly too high points to missing keeper or block physics. The writeup reports the result.
+- Shot check: on every real shot in the event files of the 21 calibration matches (a few hundred shots, ESTIMATE; shots in the SkillCorner event file are an ASSUMPTION), the engine's shot `P` is compared with real goals (Brier, and goal rate by distance band). The block and save constants are fitted on these shots. A few hundred shots support only these few constants, and the writeup states this and reports the result.
 - Expert review: `@mrsladoje`, a football player, reviews 50 held-out scenes drawn on a pitch (25 random, 25 with the largest engine vs. `xPass` disagreement). Each scene gets "agree" or "disagree" with the engine's best option and a short note. The writeup reports the agreement count. Each disagreement is checked as a possible engine bug.
 - Limit: real data shows only the pass that was played. Engine labels for options not played have no real outcome. Ball-flight and reach-time physics are the same for every option, so the checks above support them, but do not prove them. The writeup states this.
 
@@ -263,6 +267,7 @@ For each aim point and type, the engine picks the launch values in the range tha
 - A lofted ball is not interceptable in the middle of its flight.
 - A 15 m/s ground pass loses speed faster in its first second than in its last.
 - A lofted ball into space can be received after its second bounce, with `P` > 0, when no player reaches it earlier.
+- At the same speed, a shot at the goalkeeper's body is saved more often than a shot 3 m to his side.
 - A central shot from 30 m has `P` < 0.10; an unblocked central shot from 8 m has `P` > 0.30 (DEFAULT bounds).
 - Curve never exceeds the spin cap.
 - One decision with 8 options evaluates in ≤ 20 ms on CPU.
