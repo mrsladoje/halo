@@ -18,12 +18,17 @@ from halo_sport.kscev import (
     Option,
     Scene,
     Team,
+    ValueModel,
     _spin_vectors,
+    defenders_beaten,
     evaluate_shots,
     fit_cell_normalizer,
     integrate_flight,
     launch_table,
     pass_failure_cost,
+    pass_value,
+    pitch_control,
+    pitch_control_disc,
     reach_time,
     simulate_reach_time,
     turnover_cost,
@@ -298,3 +303,37 @@ def test_one_decision_with_eight_options_is_fast(engine):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_deep_compact_defence_is_not_beaten():
+    """Six defenders 7-15 m deeper than the arrival point, centrally, are goal-side: DefendersBeaten is 0."""
+    a = np.array([70.0, 34.0])
+    deep = [(77.0, 31.0), (79.0, 37.0), (81.0, 34.0), (83.0, 31.0), (85.0, 37.0), (85.0, 34.0)]
+    scene = _scene([(60.0, 34.0)], deep)
+    consts = EngineConstants()
+    assert defenders_beaten(scene, a, consts.touch_time, consts) == 0
+
+
+def test_defenders_behind_or_wide_of_the_point_are_beaten():
+    a = np.array([70.0, 34.0])
+    scene = _scene([(60.0, 34.0)], [(60.0, 34.0), (75.0, 5.0), (65.0, 60.0)])
+    consts = EngineConstants()
+    assert defenders_beaten(scene, a, consts.touch_time, consts) == 3
+    # One step inside the widened triangle is goal-side.
+    scene = _scene([(60.0, 34.0)], [(80.0, 34.0 + 3.66 * 10 / 35 + 3.5)])
+    assert defenders_beaten(scene, a, consts.touch_time, consts) == 0
+
+
+def test_pass_value_reads_pitch_control_over_the_5_m_disc():
+    """With the receiver on the arrival point and a defender 4 m beside it, the point alone is ours (PC near 1)
+    while the disc is shared; V uses the disc on the frame path too."""
+    point = np.array([80.0, 34.0])
+    scene = _scene([(60.0, 34.0), (80.0, 34.0)], [(80.0, 38.0), *DEEP_LINE], def_gk=2)
+    consts = EngineConstants()
+    model = ValueModel()
+    disc = pitch_control_disc(scene, point, consts)
+    assert pitch_control(scene, point, consts) - disc > 0.1
+    ix, iy = xt_cell(*point)
+    beaten = defenders_beaten(scene, point, 1.0, consts)
+    want = min(consts.value_cap, 100 * model.xt[ix, iy] * disc * math.exp(consts.beta_v * beaten) / model.z_v[ix, iy])
+    assert pass_value(scene, point, 1.0, consts, model) == pytest.approx(want)
