@@ -2,11 +2,13 @@
 matches, measured on the tracking and the dynamic events, against the share the event trees simulate from the real
 release frame.
 
-    python -m halo_sport.event_shares [--future MODULE:FACTORY] [--workers N] [--out DIR]
+    python -m halo_sport.event_shares [--future SPEC] [--shot-future SPEC] [--refit] [--workers N] [--out DIR]
 
 Each share is conditional on a measured branch (an interception, a loose ball, a blocked shot, ...): a real event
 counts toward a share only when it took that branch, and its simulated value is the tree's chance of the outcome
 inside the same branch. The output is ``event_shares.json`` in the shape ``gate1a_movement.run_event_shares`` reads.
+A future spec is one ``gate1a_movement.resolve`` takes; the frame by default. Session A's movement futures read the
+SkillCorner context, so the IDSSE shots take their own spec (``--shot-future``).
 """
 
 from __future__ import annotations
@@ -546,13 +548,19 @@ def _fit_score(shares: dict[str, dict], names) -> float:
 
 
 def simulate(
-    pass_tcs: list[TreeConstants], shot_tcs: list[TreeConstants], spec: str | None, workers: int
+    pass_tcs: list[TreeConstants],
+    shot_tcs: list[TreeConstants],
+    pass_spec: str | None,
+    shot_spec: str | None,
+    workers: int,
 ) -> tuple[list, list]:
     """Every calibration failed pass (SkillCorner) with its shares under each of ``pass_tcs``, and every failed shot
     (IDSSE) under each of ``shot_tcs``."""
     with ProcessPoolExecutor(workers) as ex:
-        passes = [r for rows in ex.map(_pass_job, [(m, pass_tcs, spec) for m in td.SC_CALIBRATION]) for r in rows]
-        shots = [r for rows in ex.map(_shot_job, [(m, shot_tcs, spec) for m in td.IDSSE_MATCHES]) for r in rows]
+        pass_jobs = [(m, pass_tcs, pass_spec) for m in td.SC_CALIBRATION]
+        shot_jobs = [(m, shot_tcs, shot_spec) for m in td.IDSSE_MATCHES]
+        passes = [r for rows in ex.map(_pass_job, pass_jobs) for r in rows]
+        shots = [r for rows in ex.map(_shot_job, shot_jobs) for r in rows]
     return passes, shots
 
 
@@ -561,13 +569,13 @@ def _grid(base: TreeConstants, grid: dict[str, tuple]) -> list[TreeConstants]:
     return [replace(base, contacts=replace(base.contacts, **dict(zip(grid, c, strict=True)))) for c in combos]
 
 
-def refit(spec: str | None, workers: int) -> tuple[dict, dict]:
+def refit(pass_spec: str | None, shot_spec: str | None, workers: int) -> tuple[dict, dict]:
     """The contact constants of ``PASS_GRID`` and ``SHOT_GRID`` with the best likelihood of the shares they move
     (the pass shares after clean interceptions; the shot shares but the rebound goal rate), on the calibration
     matches. Returns them and the score of every grid point."""
     base = TreeConstants.fitted()
     pass_tcs, shot_tcs = _grid(base, PASS_GRID), _grid(base, SHOT_GRID)
-    passes, shots = simulate(pass_tcs, shot_tcs, spec, workers)
+    passes, shots = simulate(pass_tcs, shot_tcs, pass_spec, shot_spec, workers)
     fitted: dict = {}
     report: dict = {}
     for kind, grid, tcs, names in (
@@ -592,7 +600,8 @@ def _say(text: str) -> None:
 
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--future", help="movement factory, module:callable (session A); the frame by default")
+    ap.add_argument("--future", help="future of the passes (learned, physics, constant_velocity, module:callable)")
+    ap.add_argument("--shot-future", help="future of the IDSSE shots (constant_velocity, module:callable)")
     ap.add_argument("--refit", action="store_true", help="refit the contact constants on the shares first")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", type=Path, default=gm.OUT)
@@ -600,14 +609,14 @@ def main(argv=None) -> None:
     start = time.time()
     args.out.mkdir(parents=True, exist_ok=True)
     if args.refit:
-        fitted, report = refit(args.future, args.workers)
+        fitted, report = refit(args.future, args.shot_future, args.workers)
         (args.out / "event_shares_refit.json").write_text(json.dumps(report, indent=1, default=float))
         data = json.loads(FITTED.read_text())
         data["event_trees"]["contacts"] = data["event_trees"].get("contacts", {}) | fitted
         FITTED.write_text(json.dumps(data, indent=1) + "\n")
         _say(f"refit contacts: {fitted} ({time.time() - start:.0f}s)")
     tc = TreeConstants.fitted()
-    passes, shots = simulate([tc], [tc], args.future, args.workers)
+    passes, shots = simulate([tc], [tc], args.future, args.shot_future, args.workers)
     passes, shots = [(r, s[0]) for r, s in passes], [(r, s[0]) for r, s in shots]
     shares = summarize(passes, shots)
     path = args.out / "event_shares.json"
@@ -615,6 +624,7 @@ def main(argv=None) -> None:
         json.dumps(
             {
                 "future": args.future or "frame",
+                "shot_future": args.shot_future or "frame",
                 "tree_constants": asdict(tc),
                 "shares": shares,
                 "shot_branches": branch_diagnostics(shots),

@@ -32,6 +32,7 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc, engine_pass_p, usable
 from halo_sport.decision import DEFENDERS, Frame, PerceptionConstants, perceive, sample_scene
+from halo_sport.fit_value_shape import QueryFuture
 from halo_sport.kscev import GOAL_Y, PITCH_X, PITCH_Y, Engine, EngineConstants, Option, OptionLabel, Scene
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, wilson
@@ -275,14 +276,22 @@ def constant_velocity_factory(query: MovementQuery) -> SceneFuture:
 
 
 BUILT_IN = {"static": static_factory, "constant_velocity": constant_velocity_factory}
+# Session A's movement futures by source, loaded once per process (SkillCorner queries only).
+MOVEMENT_SOURCES = ("learned", "physics")
+_QUERY_FUTURES: dict[str, QueryFuture] = {}
 
 
 def resolve(spec: str | None):
-    """A built-in factory by name, or ``module:callable``; ``None`` stays ``None``."""
+    """A built-in factory by name, a movement source (``learned``, ``physics``), or ``module:callable``; ``None``
+    stays ``None``."""
     if spec is None:
         return None
     if spec in BUILT_IN:
         return BUILT_IN[spec]
+    if spec in MOVEMENT_SOURCES:
+        if spec not in _QUERY_FUTURES:
+            _QUERY_FUTURES[spec] = QueryFuture(spec, fitted_engine().consts)
+        return _QUERY_FUTURES[spec]
     module, _, name = spec.partition(":")
     return getattr(importlib.import_module(module), name)
 
