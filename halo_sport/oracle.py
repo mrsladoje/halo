@@ -331,20 +331,28 @@ def _log_likelihood(z: np.ndarray, y: np.ndarray) -> float:
     return float(np.sum(y * z - np.logaddexp(0.0, z)))
 
 
-def fit_offset_logistic(columns: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> np.ndarray:
+def fit_offset_logistic(
+    columns: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100, l2: float = 0.0
+) -> np.ndarray:
     """Logistic regression ``logit P(y) = a + columns @ coef + offset`` by Newton steps, each halved until the
-    likelihood rises; returns ``[a, *coef]``."""
+    penalized likelihood rises; ``l2`` is a ridge penalty on ``coef`` (not on ``a``). Returns ``[a, *coef]``."""
     x = np.column_stack([np.ones(len(y)), np.asarray(columns, float).reshape(len(y), -1)])
     w = np.zeros(x.shape[1])
-    best = _log_likelihood(offset, y)
+    ridge = np.full(x.shape[1], l2)
+    ridge[0] = 0.0
+
+    def objective(v: np.ndarray) -> float:
+        return _log_likelihood(x @ v + offset, y) - 0.5 * float(ridge @ (v * v))
+
+    best = objective(w)
     for _ in range(iters):
         z = x @ w + offset
         p = np.exp(-np.logaddexp(0.0, -z))
-        grad = x.T @ (y - p)
-        hess = (x * (p * (1 - p))[:, None]).T @ x + 1e-9 * np.eye(x.shape[1])
+        grad = x.T @ (y - p) - ridge * w
+        hess = (x * (p * (1 - p))[:, None]).T @ x + np.diag(ridge) + 1e-9 * np.eye(x.shape[1])
         step = np.linalg.solve(hess, grad)
         for _ in range(40):
-            got = _log_likelihood(x @ (w + step) + offset, y)
+            got = objective(w + step)
             if got >= best - 1e-12:
                 break
             step = step / 2
