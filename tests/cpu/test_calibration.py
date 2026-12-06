@@ -1,0 +1,132 @@
+"""Calibration helpers, kinematics fit and loaders of PRD §6.1 on synthetic data (no tracking files needed)."""
+
+import math
+
+import numpy as np
+import pytest
+
+from halo_sport.calibration import (
+    apply_beta_map,
+    auc,
+    brier,
+    fit_beta_map,
+    fit_logistic,
+    reliability,
+    two_fold,
+)
+from halo_sport.kscev import calibrated_pass_p
+from halo_sport.tracking_data import Tracking, lead_aim, played_aim, player_kinematics, savgol_coefficients
+
+
+def _track(pos: np.ndarray, ball: np.ndarray | None = None, fps: float = 25.0) -> Tracking:
+    n, m = pos.shape[:2]
+    return Tracking(
+        source="test",
+        match_id="t",
+        fps=fps,
+        period=np.ones(n, np.int8),
+        ball=np.zeros((n, 3), np.float32) if ball is None else ball,
+        pos=pos,
+        detected=np.ones((n, m), bool),
+        player_ids=np.array([str(i) for i in range(m)]),
+        team=np.zeros(m, np.int8),
+        is_gk=np.zeros(m, bool),
+        group=np.array(["midfield"] * m),
+    )
+
+
+def test_auc_and_brier_on_known_cases():
+    y = np.array([0, 0, 1, 1])
+    assert auc(np.array([0.1, 0.2, 0.8, 0.9]), y) == 1.0
+    assert auc(np.array([0.9, 0.8, 0.2, 0.1]), y) == 0.0
+    assert auc(np.array([0.5, 0.5, 0.5, 0.5]), y) == 0.5
+    assert brier(np.array([1.0, 0.0]), np.array([1, 0])) == 0.0
+
+
+def test_logistic_fit_recovers_the_slope():
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, 1, (20000, 1))
+    y = rng.uniform(size=20000) < 1 / (1 + np.exp(-(0.5 + 2.0 * x[:, 0])))
+    model = fit_logistic(x, y, l2=0.0)
+    assert model.coef[1] / model.scale[0] == pytest.approx(2.0, abs=0.1)
+    assert model.coef[0] - model.coef[1] * model.mean[0] / model.scale[0] == pytest.approx(0.5, abs=0.1)
+
+
+def test_beta_map_fixes_a_biased_probability_and_keeps_the_order():
+    rng = np.random.default_rng(1)
+    true = rng.uniform(0.05, 0.99, 20000)
+    y = (rng.uniform(size=20000) < true).astype(float)
+    biased = true**2  # too pessimistic
+    mapping = fit_beta_map(biased, y)
+    fixed = apply_beta_map(biased, mapping)
+    assert brier(fixed, y) < brier(biased, y) - 0.01
+    order = np.argsort(biased)
+    assert np.all(np.diff(fixed[order]) >= -1e-12)
+    for p in (0.0, 0.3, 0.9, 1.0):
+        assert calibrated_pass_p(p, mapping) == pytest.approx(float(apply_beta_map(np.array([p]), mapping)[0]))
+    assert calibrated_pass_p(0.37, (1.0, 1.0, 0.0)) == 0.37
+    out = two_fold(fit_beta_map, apply_beta_map, biased, y)
+    assert brier(out, y) < brier(biased, y)
+
+
+def test_reliability_bins_count_every_prediction():
+    p = np.linspace(0, 1, 101)
+    rows = reliability(p, p > 0.5)
+    assert sum(r[3] for r in rows) == 101
+    assert len(rows) == 10
+
+
+def test_savgol_derivative_is_exact_on_a_parabola():
+    dt = 0.04
+    t = np.arange(-4, 5) * dt
+    coef = savgol_coefficients(9, 2, 1, dt)
+    x = 3.0 + 2.0 * t + 1.5 * t**2
+    assert float(coef @ x) == pytest.approx(2.0, abs=1e-9)
+
+
+def test_kinematics_of_a_sprint_with_a_tracking_jump():
+    fps = 25.0
+    # Accelerate at 4 m/s^2 to 8 m/s, run, then brake at 6 m/s^2; repeated for 30 minutes of play.
+    one = []
+    v = 0.0
+    for phase, (acc, steps) in enumerate([(4.0, 50), (0.0, 100), (-6.0, 34), (0.0, 116)]):
+        for _ in range(steps):
+            v = min(8.0, max(0.0, v + acc / fps))
+            one.append(v)
+        del phase
+    speed = np.tile(one, 150)
+    x = np.cumsum(speed) / fps
+    pos = np.stack([x % 100, np.zeros_like(x)], axis=1)[:, None, :].astype(np.float32)
+    # Wrapping at 100 m makes jumps of 100 m; they must not count as sprints.
+    k = player_kinematics(_track(pos), min_minutes=1)["0"]
+    assert k.top_speed == pytest.approx(8.0, abs=0.2)
+    assert k.max_acc == pytest.approx(4.0, abs=0.6)
+    assert k.max_dec == pytest.approx(6.0, abs=1.0)
+
+
+def test_lead_aim_and_played_aim():
+    fps = 10.0
+    n = 20
+    pos = np.zeros((n, 2, 2), np.float32)
+    pos[:, 0] = (40.0, 34.0)
+    # The target runs at 5 m/s along +y, 13 m from the passer at frame 10.
+    pos[:, 1, 0] = 53.0
+    pos[:, 1, 1] = 34.0 + 0.5 * (np.arange(n) - 10)
+    ball = np.zeros((n, 3), np.float32)
+    ball[:, :2] = (40.0, 34.0)
+    ball[13:, 0] = 45.0  # the ball moves straight along +x after the release
+    track = _track(pos, ball, fps)
+    aim = lead_aim(track, 10, 0, 1, 1)
+    assert aim[0] == pytest.approx(53.0)
+    assert aim[1] > 34.0 + 5.0 * 1.0  # led by more than one second of running
+    played = played_aim(track, 10, 0, 1, aim)
+    assert played[1] == pytest.approx(34.0)
+    assert played[0] - 40.0 == pytest.approx(math.hypot(aim[0] - 40.0, aim[1] - 34.0))
+    # Attacking the other way turns the pitch by a half-turn.
+    turned = lead_aim(track, 10, 0, 1, -1)
+    assert turned[0] == pytest.approx(105.0 - 53.0)
+    assert turned[1] == pytest.approx(68.0 - aim[1])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
