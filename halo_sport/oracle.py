@@ -53,7 +53,6 @@ CONFIDENCE = 0.95
 SHOT_WINDOW_S = 10.0
 SEED = 20261206
 
-TAU_TOUCH = 0.4  # s, the receiver's first touch (PRD §6.1, DEFAULT)
 SCENES = ("frame", "constant_velocity", "true")
 # IDSSE: a kick is searched within this window of the event time; the ball then reaches a player within this time.
 KICK_SEARCH_S = be.LABEL_WINDOW
@@ -289,7 +288,7 @@ def features(s: Sample, consts: EngineConstants, kin: dict, model: ValueModel) -
     out = {"x": float(point[0]), "y": float(point[1]), "t_end": t_end}
     for name, scene in scenes.items():
         if s.kind == "pass":
-            budget = t_end if name == "frame" else TAU_TOUCH
+            budget = t_end if name == "frame" else consts.touch_time
             out[f"count_{name}"] = defenders_beaten(scene, point, budget, consts)
             out[f"pc_{name}"] = pitch_control_disc(scene, point, consts)
         else:
