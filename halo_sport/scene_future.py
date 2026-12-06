@@ -1,0 +1,57 @@
+"""Predicted scenes after the kick (PRD §6.1): the one interface that ``V``, ``C``, the event trees and the Gate 1a
+checks read.
+
+``Ŝ(t)`` is one sampled future of one hidden-state sample. The learned movement model (``halo_sport/movement.py``)
+implements ``SceneFuture``; the two simple futures here are the fallbacks and baselines of the Gate 1a checks:
+
+- ``FrameFuture``: the frame at the pass, unchanged at every time. Reach times count from it.
+- ``ConstantVelocityFuture``: every player keeps his frame velocity, at most ``PITCH_MARGIN`` outside the pitch.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import Protocol
+
+import numpy as np
+
+from halo_sport.kscev import PITCH_X, PITCH_Y, Scene, Team
+
+# No predicted position lies more than this far outside the pitch (PRD §6.1, DEFAULT).
+PITCH_MARGIN = 2.0
+
+
+class SceneFuture(Protocol):
+    """One sampled future of a scene: the players' positions and velocities at ``t`` seconds after the kick."""
+
+    def at(self, t: float) -> Scene: ...
+
+
+def clip_to_pitch(pos: np.ndarray, margin: float = PITCH_MARGIN) -> np.ndarray:
+    return np.clip(pos, (-margin, -margin), (PITCH_X + margin, PITCH_Y + margin))
+
+
+@dataclass(frozen=True)
+class FrameFuture:
+    """The frame at the pass at every time."""
+
+    scene: Scene
+
+    def at(self, t: float) -> Scene:
+        return self.scene
+
+
+@dataclass(frozen=True)
+class ConstantVelocityFuture:
+    """Every player moves on with his frame velocity; horizon 0 returns the frame itself."""
+
+    scene: Scene
+
+    def at(self, t: float) -> Scene:
+        if t <= 0.0:
+            return self.scene
+        return Scene(_moved(self.scene.attackers, t), _moved(self.scene.defenders, t), self.scene.passer)
+
+
+def _moved(team: Team, t: float) -> Team:
+    return replace(team, pos=clip_to_pitch(team.pos + team.vel * t))
