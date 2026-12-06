@@ -568,6 +568,35 @@ def _nearest(team: Team, points: np.ndarray) -> np.ndarray:
     return team.pos[np.argmin(d, axis=1)]
 
 
+@dataclass(frozen=True)
+class PassTrees:
+    """The failure branches of the options of one ``pass_costs`` call.
+
+    Clean interceptions: equal-mass points with their times, masses and option (``clean_owner``). Per option, the
+    loose-ball masses (touched, miscontrolled, unclaimed) and its paths ``spans[j]`` in the shared ``race``: the
+    first ``deflection_samples`` paths are touched balls, the next as many heavy touches, the last the unclaimed ball.
+    """
+
+    clean_points: np.ndarray
+    clean_times: np.ndarray
+    clean_mass: np.ndarray
+    clean_owner: np.ndarray
+    loose_mass: list[tuple[float, float, float]]
+    spans: list[tuple[int, int]]
+    race: LooseBallRace
+
+
+@dataclass(frozen=True)
+class ShotTree:
+    """The failure branches of one shot. ``settled``: ``(name, mass, cost)`` of the branches that end without a race
+    (``wide``, ``held``). ``loose``: ``(name, first path, end path, mass)`` of the branches that race in ``race``
+    (``woodwork``, ``blocked``, ``parried``); ``race`` carries the rebound shot ``P`` and is ``None`` without them."""
+
+    settled: list[tuple[str, float, float]]
+    loose: list[tuple[str, int, int, float]]
+    race: LooseBallRace | None
+
+
 @dataclass
 class EventTrees:
     """``C`` of passes and shots from their event trees (``kscev.FailureTrees``)."""
@@ -581,8 +610,28 @@ class EventTrees:
     ) -> np.ndarray:
         """``C`` of each placed path ``rows`` (the nominal path of each option): the mass-weighted mean of its branch
         costs over the failure mass ``1 - P``."""
-        consts, model, tc = engine.consts, engine.model, self.tc
         future = future if future is not None else FrameFuture(scene)
+        trees = self.pass_trees(engine, future, placed, outcome, rows)
+        consts, model = engine.consts, engine.model
+        cost_clean = branch_costs.cost_opp(future, trees.clean_points, trees.clean_times, consts, model)
+        out = np.zeros(len(rows))
+        for j in range(len(rows)):
+            mine = trees.clean_owner == j
+            total = trees.clean_mass[mine].sum()
+            cost = float(trees.clean_mass[mine] @ cost_clean[mine])
+            # The three loose-ball branches race in one: each path carries its branch's mass.
+            loose = sum(trees.loose_mass[j])
+            if loose > 1e-9:
+                cost += loose * race_cost(trees.race.rows(*trees.spans[j]), "pass", consts, model)
+                total += loose
+            out[j] = max(0.0, cost / total) if total > 1e-12 else 0.0
+        return out
+
+    def pass_trees(
+        self, engine: Engine, future: SceneFuture, placed: PlacedPaths, outcome: PassOutcome, rows
+    ) -> PassTrees:
+        """The failure branches of each placed path ``rows``, all loose balls in one race."""
+        consts, tc = engine.consts, self.tc
         cc = tc.contacts
         n_def = tc.deflection_samples
         nodes = normal_nodes(n_def)
@@ -650,48 +699,54 @@ class EventTrees:
             spans.append((start_row, start_row + 2 * n_def + 1))
             start_row += 2 * n_def + 1
 
-        race = loose_ball_race(future, LooseBalls.concat(balls), consts)
-        owner = np.concatenate(clean_owner)
-        mass = np.concatenate(clean_m)
-        cost_clean = branch_costs.cost_opp(future, np.concatenate(clean_pts), np.concatenate(clean_t), consts, model)
-        out = np.zeros(len(rows))
-        for j in range(len(rows)):
-            mine = owner == j
-            total = mass[mine].sum()
-            cost = float(mass[mine] @ cost_clean[mine])
-            # The three loose-ball branches race in one: each path carries its branch's mass.
-            loose = sum(branch_mass[j])
-            if loose > 1e-9:
-                cost += loose * race_cost(race.rows(*spans[j]), "pass", consts, model)
-                total += loose
-            out[j] = max(0.0, cost / total) if total > 1e-12 else 0.0
-        return out
+        return PassTrees(
+            np.concatenate(clean_pts),
+            np.concatenate(clean_t),
+            np.concatenate(clean_m),
+            np.concatenate(clean_owner),
+            branch_mass,
+            spans,
+            loose_ball_race(future, LooseBalls.concat(balls), consts),
+        )
 
     # ---------------------------------------------------------------- shots
 
     def shot_cost(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> float:
         """``C`` of a shot: the mass-weighted mean over wide, woodwork, blocked, saved and held, saved and parried.
         It can be negative."""
-        consts, model, tc = engine.consts, engine.model, self.tc
         future = future if future is not None else FrameFuture(scene)
+        tree = self.shot_tree(engine, scene, future, shot)
+        cost = sum(m * c for _, m, c in tree.settled)
+        total = sum(m for _, m, _ in tree.settled)
+        if tree.race is not None:
+            # The loose-ball branches race in one: each path carries its branch's mass.
+            loose = sum(m for *_, m in tree.loose)
+            cost += loose * race_cost(tree.race, "shot", engine.consts, engine.model)
+            total += loose
+        return float(cost / total) if total > 1e-12 else _keeper_kick_cost(scene, engine.model)
+
+    def shot_tree(self, engine: Engine, scene: Scene, future: SceneFuture, shot: ShotContext) -> ShotTree:
+        """The failure branches of one shot, all loose balls in one race with the rebound shot ``P`` of each point
+        our team wins."""
+        consts, tc = engine.consts, self.tc
         dfn = scene.defenders
         gk = dfn.pos[np.argmax(dfn.is_gk)] if dfn.is_gk.any() else np.array([PITCH_X - 1.0, GOAL_Y])
-        keeper_kick = GOAL_VALUE * float(xt_opp_at(model.xt, *gk))
+        keeper_kick = _keeper_kick_cost(scene, engine.model)
         out = shot.outcome
         w = shot.weights
         off = shot.missed + (float(w @ out.off_target) if out is not None else 0.0)
         if out is None:
-            return keeper_kick
+            return ShotTree([("wide", off, keeper_kick)], [], None)
 
-        branches: list[tuple[float, float]] = []
+        settled: list[tuple[str, float, float]] = []
         balls: list[LooseBalls] = []
-        spans: list[tuple[int, int, float]] = []
+        loose: list[tuple[str, int, int, float]] = []
         races_keeper: list[KeeperState | None] = []
 
-        def add(b: LooseBalls, m: float, keeper: KeeperState | None = None) -> None:
+        def add(name: str, b: LooseBalls, m: float, keeper: KeeperState | None = None) -> None:
             lo = sum(len(x.mass) for x in balls)
             balls.append(b)
-            spans.append((lo, lo + len(b.mass), m))
+            loose.append((name, lo, lo + len(b.mass), m))
             races_keeper.append(keeper)
 
         n = tc.deflection_samples
@@ -709,12 +764,13 @@ class EventTrees:
             hit = woodwork_hit(wood_y[pick], wood_z[pick], np.repeat(v_line[None], n, 0), tc.contacts)
             t_hit = np.full(n, SAMPLE_TIMES[k_line])
             add(
+                "woodwork",
                 LooseBalls.from_deflection(
                     deflected_paths(hit.contact, hit.v_out, consts), t_hit, np.full(n, wood / n), True
                 ),
                 wood,
             )
-        branches.append((off - wood, keeper_kick))
+        settled.append(("wide", off - wood, keeper_kick))
 
         blocked = w * out.blocked
         if blocked.sum() > 1e-6:
@@ -729,6 +785,7 @@ class EventTrees:
             v_out = block_deflection(v_in, ball, bodies, tc.contacts, nodes)
             mass = float(blocked.sum())
             add(
+                "blocked",
                 LooseBalls.from_deflection(deflected_paths(ball, v_out, consts), t_k, np.full(n, mass / n), False),
                 mass,
             )
@@ -741,7 +798,7 @@ class EventTrees:
                 np.stack([_velocity(shot.paths[i], k) for i, k in zip(rows, ks, strict=True)]), axis=1
             )
             held = held_share(speed, shot.paths[rows, ks, 2], tc)
-            branches.append((float(saved[rows] @ held), keeper_kick))
+            settled.append(("held", float(saved[rows] @ held), keeper_kick))
             parried = np.zeros_like(saved)
             parried[rows] = saved[rows] * (1 - held)
             if parried.sum() > 1e-6:
@@ -757,25 +814,25 @@ class EventTrees:
                 b = LooseBalls.from_deflection(
                     deflected_paths(ball, v_out, consts), SAMPLE_TIMES[ks], np.full(n, mass / n), False, keepers
                 )
-                add(b, mass, keepers[int(np.argmax(np.abs(lateral)))])
+                add("parried", b, mass, keepers[int(np.argmax(np.abs(lateral)))])
 
-        cost = sum(m * c for m, c in branches)
-        total = sum(m for m, _ in branches)
-        if balls:
-            race = loose_ball_race(future, LooseBalls.concat(balls), consts)
-            shot_p = np.zeros(len(race.p_us))
-            for (lo, hi, _), keeper in zip(spans, races_keeper, strict=True):
-                ours = np.flatnonzero((race.point_row >= lo) & (race.point_row < hi) & (race.p_us > 1e-6))
-                if len(ours):
-                    t_mid = float(np.average(race.times[ours], weights=race.p_us[ours]))
-                    shot_p[ours] = rebound_shot_p(
-                        future.at(t_mid), race.points[ours], race.times[ours], keeper, consts
-                    )
-            # The loose-ball branches race in one: each path carries its branch's mass.
-            loose = sum(m for _, _, m in spans)
-            cost += loose * race_cost(replace(race, shot_p=shot_p), "shot", consts, model)
-            total += loose
-        return float(cost / total) if total > 1e-12 else keeper_kick
+        if not balls:
+            return ShotTree(settled, loose, None)
+        race = loose_ball_race(future, LooseBalls.concat(balls), consts)
+        shot_p = np.zeros(len(race.p_us))
+        for (_, lo, hi, _), keeper in zip(loose, races_keeper, strict=True):
+            ours = np.flatnonzero((race.point_row >= lo) & (race.point_row < hi) & (race.p_us > 1e-6))
+            if len(ours):
+                t_mid = float(np.average(race.times[ours], weights=race.p_us[ours]))
+                shot_p[ours] = rebound_shot_p(future.at(t_mid), race.points[ours], race.times[ours], keeper, consts)
+        return ShotTree(settled, loose, replace(race, shot_p=shot_p))
+
+
+def _keeper_kick_cost(scene: Scene, model: ValueModel) -> float:
+    """The opponent's goal kick after a wide or held shot, taken from where their keeper stands."""
+    dfn = scene.defenders
+    gk = dfn.pos[np.argmax(dfn.is_gk)] if dfn.is_gk.any() else np.array([PITCH_X - 1.0, GOAL_Y])
+    return GOAL_VALUE * float(xt_opp_at(model.xt, *gk))
 
 
 def woodwork_bands(aim: tuple[float, float], sigma: float, cells: int = 8):
