@@ -1,0 +1,282 @@
+"""Contact physics of PRD §6.1: the five contact models and the precomputed table of deflected ball paths.
+
+Each model maps the incoming ball velocity to the outgoing one with at most two fitted constants. The deflected path is
+a table lookup (by outgoing speed, elevation and contact height), rotated to the outgoing heading and moved to the
+contact point, so a deflection costs no integration.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from functools import cache
+
+import numpy as np
+
+from halo_sport.kscev import (
+    BALL_RADIUS,
+    BALL_TYPES,
+    CROSSBAR,
+    GOAL_HALF_WIDTH,
+    GOAL_Y,
+    N_SAMPLES,
+    PITCH_X,
+    EngineConstants,
+    integrate_flight,
+)
+
+POST_RADIUS = 0.06
+POST_Y = (GOAL_Y - GOAL_HALF_WIDTH - POST_RADIUS, GOAL_Y + GOAL_HALF_WIDTH + POST_RADIUS)
+BAR_Z = CROSSBAR + POST_RADIUS
+# Height of the body plane's centre in a block, and the highest leg contact.
+BODY_CENTRE = 1.0
+LEG_HEIGHT = 0.6
+# A player who reaches the ball path puts his body or leg into it: the centre of the contact plane sits this deep
+# ahead of the ball, and at most this far to the side the player came from. The fitted spread carries the rest.
+CONTACT_DEPTH = 0.25
+BODY_SIDE = 0.1
+LEG_SIDE = 0.25
+
+# Deflection table grid: outgoing speed (m/s), elevation (degrees), contact height (m).
+TABLE_SPEEDS = np.arange(0.0, 37.0, 1.0)
+TABLE_ELEVATIONS = np.arange(-30.0, 71.0, 5.0)
+TABLE_HEIGHTS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5])
+
+
+@dataclass(frozen=True)
+class ContactConstants:
+    """At most two fitted constants per contact type (PRD §6.1). Spreads are the standard deviation, in radians, of
+    the contact normal (block, leg) or of the outgoing heading (heavy touch).
+
+    Restitutions, ``parry_lambda`` and ``heavy_share`` are PRD start values; the spreads have no PRD start value and
+    are DEFAULT until the fit.
+    """
+
+    block_restitution: float = 0.4
+    block_spread: float = 0.5
+    leg_restitution: float = 0.4
+    leg_spread: float = 0.4
+    parry_lambda: float = 0.6
+    parry_restitution: float = 0.3
+    post_restitution: float = 0.6
+    heavy_share: float = 0.35
+    heavy_spread: float = 0.35
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Samples
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _normal_quantile(u: float) -> float:
+    lo, hi = -10.0, 10.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if 0.5 * (1 + math.erf(mid / math.sqrt(2))) < u:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+@cache
+def normal_nodes(n: int) -> np.ndarray:
+    """``n`` equal-mass standard normal nodes (the quantiles at ``(j + 0.5) / n``) in a fixed shuffled order, so a
+    stratified sample ``j`` of a branch and its angle node are not tied together. The same for every option (common
+    random numbers)."""
+    q = np.array([_normal_quantile((j + 0.5) / n) for j in range(n)])
+    return q[np.random.default_rng(0).permutation(n)]
+
+
+def stratified_rows(mass: np.ndarray, n: int) -> np.ndarray:
+    """``n`` rows drawn from ``mass`` by its inverse cumulative distribution at ``(j + 0.5) / n``: equal-mass strata."""
+    cum = np.cumsum(mass)
+    total = cum[-1]
+    if total <= 0:
+        return np.zeros(n, int)
+    u = (np.arange(n) + 0.5) / n * total
+    return np.minimum(np.searchsorted(cum, u, side="right"), len(mass) - 1)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Contact models
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-9)
+
+
+def reflect(v_in: np.ndarray, normal: np.ndarray, restitution: float) -> np.ndarray:
+    """Impulse off a plane: the normal component reverses and keeps ``restitution`` of its size, the rest is kept."""
+    vn = np.minimum(np.sum(v_in * normal, axis=-1), 0.0)
+    return v_in - ((1 + restitution) * vn)[..., None] * normal
+
+
+def _rotate_z(v: np.ndarray, angle: np.ndarray) -> np.ndarray:
+    c, s = np.cos(angle), np.sin(angle)
+    out = v.copy()
+    out[..., 0] = c * v[..., 0] - s * v[..., 1]
+    out[..., 1] = s * v[..., 0] + c * v[..., 1]
+    return out
+
+
+def contact_centre(v_in, ball, body, side: float) -> np.ndarray:
+    """Where the body centre is when it meets the ball: on the ball path ``CONTACT_DEPTH`` ahead of the ball, moved
+    to the side the player came from by at most ``side`` metres. ``body`` is the player's position ``(..., 2)``."""
+    heading = np.asarray(v_in, float)[..., :2]
+    flat = np.hypot(heading[..., 0], heading[..., 1])[..., None]
+    along = np.where(flat > 1e-6, heading / np.maximum(flat, 1e-9), np.array([1.0, 0.0]))
+    across = np.stack([-along[..., 1], along[..., 0]], -1)
+    lateral = np.sum((np.asarray(body, float)[..., :2] - ball[..., :2]) * across, axis=-1)
+    return ball[..., :2] + across * np.clip(lateral, -side, side)[..., None] + along * CONTACT_DEPTH
+
+
+def plane_deflection(
+    v_in, ball, body, centre_height: float, side: float, restitution: float, spread: float, nodes
+) -> np.ndarray:
+    """Body block and leg deflection: an impulse off a plane whose normal points from the body centre (at
+    ``centre_height``, placed by ``contact_centre``) to the ball, turned about the vertical by ``spread * nodes``.
+
+    A normal that faces away from the incoming ball is mirrored to face it.
+    """
+    v_in, ball = np.asarray(v_in, float), np.asarray(ball, float)
+    body = contact_centre(v_in, ball, body, side)
+    # The body part that meets the ball is at the ball's height, up to the plane's centre height.
+    height = np.minimum(ball[..., 2:3], centre_height)
+    centre = np.concatenate([body, np.broadcast_to(height, body.shape[:-1] + (1,))], axis=-1)
+    offset = ball - centre
+    v_hat = _unit(v_in)
+    # The horizontal part keeps at least 0.3 m, so a ball straight above the body centre still has a side normal.
+    flat = np.hypot(offset[..., 0], offset[..., 1])
+    side = np.where(
+        (flat > 1e-6)[..., None], offset[..., :2] / np.maximum(flat, 1e-9)[..., None], -_unit(v_hat[..., :2])
+    )
+    normal = _unit(np.concatenate([side * np.maximum(flat, 0.3)[..., None], offset[..., 2:3]], axis=-1))
+    facing = np.sum(normal * v_hat, axis=-1)
+    normal = np.where((facing > 0)[..., None], _unit(normal - 2 * facing[..., None] * v_hat), normal)
+    normal = _unit(_rotate_z(normal, spread * np.asarray(nodes, float)))
+    return reflect(v_in, normal, restitution)
+
+
+def block_deflection(v_in, ball, body, cc: ContactConstants, nodes) -> np.ndarray:
+    """A shot off a blocker's body plane (restitution ``e_b``, spread ``kappa_b``)."""
+    return plane_deflection(v_in, ball, body, BODY_CENTRE, BODY_SIDE, cc.block_restitution, cc.block_spread, nodes)
+
+
+def leg_deflection(v_in, ball, body, cc: ContactConstants, nodes) -> np.ndarray:
+    """A pass off a defender's leg, contact at most ``LEG_HEIGHT`` high (restitution ``e_l``, spread ``kappa_l``)."""
+    ball = np.array(ball, float)
+    ball[..., 2] = np.minimum(ball[..., 2], LEG_HEIGHT)
+    return plane_deflection(v_in, ball, body, LEG_HEIGHT / 2, LEG_SIDE, cc.leg_restitution, cc.leg_spread, nodes)
+
+
+def parry_deflection(v_in, dive_dir, cc: ContactConstants) -> np.ndarray:
+    """A keeper's palm: normal ``normalize(-v_in_hat + lambda * dive_dir)``, restitution ``e_k``. Keepers push the
+    ball wide, along their dive."""
+    v_in = np.asarray(v_in, float)
+    dive = np.zeros_like(v_in)
+    dive[..., :2] = _unit(np.asarray(dive_dir, float))
+    normal = _unit(-_unit(v_in) + cc.parry_lambda * dive)
+    return reflect(v_in, normal, cc.parry_restitution)
+
+
+def heavy_touch(v_in, cc: ContactConstants, nodes) -> np.ndarray:
+    """A miscontrolled ball leaves at ``r_h`` of its arrival speed, its heading turned by ``kappa_h * nodes``."""
+    v_in = np.asarray(v_in, float)
+    out = _rotate_z(v_in * cc.heavy_share, cc.heavy_spread * np.asarray(nodes, float))
+    out[..., 2] = cc.heavy_share * np.maximum(v_in[..., 2], 0.0)
+    return out
+
+
+@dataclass(frozen=True)
+class WoodworkHit:
+    """Balls that hit a post or the bar: the ball centre at contact ``(m, 3)``, the outgoing velocity, and the mask."""
+
+    contact: np.ndarray
+    v_out: np.ndarray
+    hit: np.ndarray
+
+
+def woodwork_hit(y_line, z_line, v_in, cc: ContactConstants) -> WoodworkHit:
+    """Exact cylinder geometry: a ball whose centre would cross the goal line at ``(y_line, z_line)`` with velocity
+    ``v_in`` hits a post (vertical cylinder) or the bar (horizontal cylinder) when its centre passes within
+    ``POST_RADIUS + BALL_RADIUS`` of the axis. It reflects off the cylinder normal at the contact point with ``e_w``.
+    """
+    y = np.atleast_1d(np.asarray(y_line, float))
+    z = np.atleast_1d(np.asarray(z_line, float))
+    v = np.atleast_2d(np.asarray(v_in, float))
+    v_hat = _unit(v)
+    reach = POST_RADIUS + BALL_RADIUS
+    cross = np.stack([np.full_like(y, PITCH_X), y, z], -1)
+    contact = cross.copy()
+    normal = np.zeros_like(v)
+    hit = np.zeros(len(y), bool)
+    # Each cylinder: the two coordinates across its axis (x and y for a post, x and z for the bar).
+    cylinders = [(1, p, np.abs(z) <= BAR_Z) for p in POST_Y]
+    cylinders.append((2, BAR_Z, np.abs(y - GOAL_Y) <= GOAL_HALF_WIDTH + POST_RADIUS))
+    for axis, centre, along in cylinders:
+        rel = np.stack([cross[:, 0] - PITCH_X, cross[:, axis] - centre], -1)
+        d = np.stack([v_hat[:, 0], v_hat[:, axis]], -1)
+        a = np.maximum(np.sum(d * d, -1), 1e-12)
+        b = np.sum(rel * d, -1)
+        c = np.sum(rel * rel, -1) - reach**2
+        disc = b * b - a * c
+        new = along & (disc >= 0) & ~hit & (np.abs(rel[:, 1]) < reach)
+        s = (-b - np.sqrt(np.maximum(disc, 0))) / a
+        at = cross + s[:, None] * v_hat
+        n2 = np.stack([at[:, 0] - PITCH_X, at[:, axis] - centre], -1) / reach
+        n = np.zeros_like(v)
+        n[:, 0], n[:, axis] = n2[:, 0], n2[:, 1]
+        contact[new], normal[new] = at[new], n[new]
+        hit |= new
+    v_out = np.where(hit[:, None], reflect(v, normal, cc.post_restitution), v)
+    return WoodworkHit(contact, v_out, hit)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Deflected paths
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@cache
+def deflection_table(consts: EngineConstants) -> tuple[np.ndarray, np.ndarray]:
+    """Spin-free ball paths for every (speed, elevation, height) of the table grid, in the frame of their heading:
+    positions ``(speeds, elevations, heights, S, 3)`` and speeds ``(..., S)``. Cached per constants."""
+    s, e, h = np.meshgrid(TABLE_SPEEDS, TABLE_ELEVATIONS, TABLE_HEIGHTS, indexing="ij")
+    flat = s.ravel(), e.ravel(), h.ravel()
+    traj = integrate_flight(flat[0], flat[1], np.zeros((len(flat[0]), 3)), BALL_TYPES["ground"], consts, flat[2])
+    shape = s.shape
+    return traj.pos.reshape(shape + (N_SAMPLES, 3)), traj.speed.reshape(shape + (N_SAMPLES,))
+
+
+@dataclass(frozen=True)
+class DeflectedPaths:
+    """Ball paths after a contact, sampled every 0.05 s from the contact: positions ``(m, S, 3)``, speeds ``(m, S)``."""
+
+    pos: np.ndarray
+    speed: np.ndarray
+
+
+def deflected_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
+    """Deflected paths by table lookup: linear in speed, nearest elevation and height, then rotated to the outgoing
+    heading and moved to the contact point."""
+    contact = np.atleast_2d(np.asarray(contact, float))
+    v = np.atleast_2d(np.asarray(v_out, float))
+    pos_table, speed_table = deflection_table(consts)
+    flat = np.hypot(v[:, 0], v[:, 1])
+    speed = np.clip(np.linalg.norm(v, axis=1), TABLE_SPEEDS[0], TABLE_SPEEDS[-1])
+    lo = np.minimum((speed - TABLE_SPEEDS[0]).astype(int), len(TABLE_SPEEDS) - 2)
+    frac = (speed - TABLE_SPEEDS[lo])[:, None, None]
+    elev = np.degrees(np.arctan2(v[:, 2], flat))
+    ei = np.clip(np.round((elev - TABLE_ELEVATIONS[0]) / 5.0).astype(int), 0, len(TABLE_ELEVATIONS) - 1)
+    hi = np.argmin(np.abs(TABLE_HEIGHTS[None] - np.clip(contact[:, 2:3], 0, None)), axis=1)
+    local = (1 - frac) * pos_table[lo, ei, hi] + frac * pos_table[lo + 1, ei, hi]
+    run = (1 - frac[..., 0]) * speed_table[lo, ei, hi] + frac[..., 0] * speed_table[lo + 1, ei, hi]
+    heading = np.arctan2(v[:, 1], v[:, 0])[:, None]
+    c, s = np.cos(heading), np.sin(heading)
+    out = np.empty_like(local)
+    out[..., 0] = contact[:, 0:1] + c * local[..., 0] - s * local[..., 1]
+    out[..., 1] = contact[:, 1:2] + s * local[..., 0] + c * local[..., 1]
+    out[..., 2] = local[..., 2]
+    return DeflectedPaths(out, run)
