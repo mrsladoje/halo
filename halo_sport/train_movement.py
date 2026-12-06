@@ -366,6 +366,8 @@ def train(args) -> None:
     if args.val_limit and len(va) > args.val_limit:
         g = torch.Generator().manual_seed(1)
         va = va.take(torch.randperm(len(va), generator=g)[: args.val_limit].to(device))
+    if args.epochs <= args.wta_epochs:
+        raise ValueError(f"--epochs {args.epochs} leaves no epoch after the {args.wta_epochs} winner-takes-all epochs")
     _say(f"train windows {len(tr)}, inner-validation windows {len(va)}, device {device}")
     net = TorchNet(config, args.seed).to(device)
     n_params = sum(p.numel() for p in net.parameters())
