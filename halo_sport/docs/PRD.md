@@ -11,7 +11,7 @@
 | **Repositories** | Work: `mrsladoje/halo-private` (branch `work`). Submission: public fork `mrsladoje/halo` |
 | **Base commit** | `2ffbfc15639dc288163214618e17a2e76d63c1fa` |
 | **Cutoff** | Dec 10, 2026, 11:59 PM CET. Final push by Dec 10, 5:00 PM CET |
-| **Budget** | `$150` Hugging Face Jobs (guaranteed), `$15` OpenRouter, `$500` White Circle (optional). Not a hard cap: the project lead adds €100–300 or more when the spend raises the chance to win or the quality of a paper |
+| **Budget** | `$150` Hugging Face Jobs (guaranteed), `$15` OpenRouter, the project lead's Claude and ChatGPT subscriptions (frontier few-shot and searched-prompt baselines), `$500` White Circle (optional). Not a hard cap: the project lead adds €100–300 or more when the spend raises the chance to win or the quality of a paper |
 
 Status labels in this document: **MEASURED** = executed, with a log or a reproducible script. **DEFAULT** = a chosen constant that Gate 1 diagnostics can change. **ASSUMPTION** = an external fact not yet verified.
 
@@ -23,9 +23,9 @@ Status labels in this document: **MEASURED** = executed, with a log or a reprodu
 
 **Headline:** *Trained on football decisions. Frontier models confuse "will it work" with "is it worth it". A small open model, trained only in a physics-exact football environment, learns to keep them apart, beats frontier models and real professional players, and carries the skill to basketball and robot soccer.*
 
-> A small open model learns only from physics-generated football decisions. It learns to separate "will this pass work" from "is this pass worth it". It beats frontier models, real professional players, and every simple rule on full-pitch football decisions it never saw, beats frontier models, real players, and "always shoot" on held-out World Cup decisions, and transfers the same skill to basketball and robot soccer decisions with zero training rows from either. General ability (MMLU, IFEval) stays the same.
+> A small open model learns only from physics-generated football decisions. It learns to separate "will this pass work" from "is this pass worth it". It beats frontier models (also when they get engine-labeled examples or a searched prompt), real professional players, and every simple rule on full-pitch football decisions it never saw, beats frontier models, real players, and "always shoot" on held-out World Cup decisions, and transfers the same skill to basketball and robot soccer decisions with zero training rows from either. General ability (MMLU, IFEval) stays the same.
 
-Frontier models conflate success probability with value. On SportD (arXiv 2607.14616), their perceived probability and perceived value correlate at ρ = +0.30 to +0.52. In the ground truth, the correlation is −0.08. We cure this with a realistic, physics-exact decision generator and Halo post-training (SFT, then GRPO).
+Frontier models conflate success probability with value. On SportD (arXiv 2607.14616), their perceived probability and perceived value correlate at ρ = +0.30 to +0.52. In the ground truth, the correlation is −0.08. We cure this with a realistic, physics-exact decision generator and Halo post-training (SFT, then GRPO). Prompting does not cure it: the same engine-labeled data given in the prompt, or a prompt found by an automatic search, leaves the frontier models below the trained small model (§5.2, §6.5).
 
 **Why it matters.** The environment is the product: a verifiable physics environment that puts judgment about risk in the physical world into the weights of an open model. LLMs already plan for agents and will plan for robots, for example robot teams in RoboCup. Such a planner must judge both "will this action work" and "is it worth it" in a physical scene. This project shows that a small model can learn that judgment from exact physics labels alone. Robot soccer (RoboCup Small Size League) tests this directly: a model trained on human football chooses passes for robots, and is compared with the robot team's own planner. If the skill transfers to basketball and robot soccer, the same method can reach harder physical domains. The writeup presents robots as this implication, and the measured results as the proof.
 
@@ -41,7 +41,7 @@ Frontier models conflate success probability with value. On SportD (arXiv 2607.1
 
 | Tier | Scope | Rule |
 | --- | --- | --- |
-| **Tier 1 — Core** | 1. Physics engine `kscev.py` (§6.1).<br>2. Decision generator with perception model and balanced traps (§6.2).<br>3. Own benchmark: fresh held-out decisions plus real-outcome calibration (§6.5).<br>4. SportD outside check in text form (§6.5).<br>5. Baselines: 5 simple rules, base model, risk-steered prompt, factored prompt only, 2 frontier models.<br>6. Model probe: chooses the model (§6.4).<br>7. Halo SFT warm-start, then 2–3 phases of on-policy environmental GRPO (`dr_grpo`), with offline GRPO as the fallback. Phase 3 runs when phase 2 is promoted and time remains (§6.4).<br>8. Basketball and robot soccer transfer sets (zero training rows from either), MMLU and IFEval retention, format-leakage check.<br>9. Public dataset, adapter, Hugging Face Space writeup, X post, complete manifest. | No GPU hours on Tier 2 until every Tier 1 gate passes. |
+| **Tier 1 — Core** | 1. Physics engine `kscev.py` (§6.1).<br>2. Decision generator with perception model and balanced traps (§6.2).<br>3. Own benchmark: fresh held-out decisions plus real-outcome calibration (§6.5).<br>4. SportD outside check in text form (§6.5).<br>5. Baselines: 5 simple rules; base model and 2 frontier models, each with the neutral, risk-steered, factored, few-shot, and searched prompts (§5.2).<br>6. Model probe: chooses the model (§6.4).<br>7. Halo SFT warm-start, then 2–3 phases of on-policy environmental GRPO (`dr_grpo`), with offline GRPO as the fallback. Phase 3 runs when phase 2 is promoted and time remains (§6.4).<br>8. Basketball and robot soccer transfer sets (zero training rows from either), MMLU and IFEval retention, format-leakage check.<br>9. Public dataset, adapter, Hugging Face Space writeup, X post, complete manifest. | No GPU hours on Tier 2 until every Tier 1 gate passes. |
 | **Tier 2 — Stretch (in this order)** | 1. LoRA target ablation: attention-only vs. attention + expert LoRA on a MoE model; rank 16 vs. 64 on a dense model.<br>2. DPO control on Round 1 pairs.<br>3. Interactive replay widget in the Space. | Only with spare budget after the last GRPO round passes. |
 | **Out of scope** | Image or video inputs, live 11v11 simulation, Halo's plain online GRPO (`online.py`), prediction-market benchmarks, CS2, features made only to enter a partner track. | — |
 
@@ -109,7 +109,7 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 - **G1:** Ship one reproducible submission on the chosen model's track with complete baselines and honest partner disclosure.
 - **G2:** Build a pure-NumPy, physics-exact decision engine with realistic perception, ball flight, and player kinematics, validated against real pass outcomes in held-out matches.
 - **G3:** Teach the model to estimate `P`, `V`, and `C` separately and choose by expected value, with direct supervision of every number. `P`, `V`, and `C` are the model's own output estimates. They never appear in the input, and no prompt defines them except the factored-prompt baseline (§5.2).
-- **G4:** Beat every simple rule (including "always shoot"), the base model, the risk-steered prompt, and frontier models on our full-pitch benchmark (M1); beat base, risk-steered, frontier models (both text-format and published), real players, and "always shoot" (0.48) on SportD (M3).
+- **G4:** Show that prompting cannot do what post-training does. Beat every simple rule (including "always shoot"), the base model, and frontier models with every prompt in §5.2, including few-shot engine examples and a searched prompt, on our full-pitch benchmark (M1); beat base, risk-steered, frontier models (both text-format and published), real players, and "always shoot" (0.48) on SportD (M3).
 - **G5:** Show zero-shot transfer to basketball and robot soccer decisions, with MMLU within 1.5 points, IFEval within 2 points, and 0% format leakage.
 - **G6:** Plan Tier 1 on HF Jobs, with `$150` as the guaranteed part. Spend more only when it raises the chance to win or the quality of a paper, with the cost stated first.
 
@@ -134,21 +134,25 @@ Source: SportD repository `eval/options.csv` and `eval/ground_truth.csv`, men's 
 
 ### 5.1 Metrics
 
-All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
+All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000). Frontier models through a subscription client take no seed; 3 independent samples stand in for the 3 seeds.
+
+- **Primary metric:** M1 skill. **Key secondary metrics:** M3 skill and M4 ρ. All other metrics are secondary and reported as measured.
+- **Multiple comparisons:** within each metric, the p-values of the comparisons against the §5.2 baselines are Holm-corrected. The claim "p < 0.05" always means the corrected value.
+- **Cost:** every model row also reports dollars and median latency per 1,000 decisions (§6.5).
 
 | ID | Metric | Baselines | Target |
 | --- | --- | --- | --- |
-| **M1** | **Own benchmark skill:** 1,000 fresh decisions generated from the 6 held-out tracking matches, with an unseen generator seed. Skill, top-1 accuracy, Brier of `P`, MAE of `V` and `C`. Also reported: skill on 200 of these decisions asked in plain words without the system prompt, with the chosen option read from the prose answer (the skill must not depend on the format). | 5 simple rules, base, risk-steered, factored prompt only, 2 frontier models | Beat all of them, p < 0.05 |
-| **M2** | **Real-outcome calibration:** on every real pass in the 6 held-out matches (about 5,000 passes, ESTIMATE), the model's `P` for the pass that was played vs. real completion (Brier and AUC), and its `V` (goals per 100 possessions) vs. a real shot within 10 seconds (AUC only). | Base, logistic `xPass` (for `P`), frontier models with the factored prompt (the only prompt that gives numeric `P` and `V`) | Beat base and `xPass` on `P` (Brier and AUC); beat base on `V` (AUC) |
-| **M3** | **SportD skill (outside check):** 1,421 decisions converted to text (§6.5). | "Always shoot" 0.48 (MEASURED, men's), players 0.335, GPT 5.6 Sol risk-steered 0.37, text-format OpenRouter frontier baselines, other simple rules, base, risk-steered | Beat base, risk-steered, text-format and published frontier models, real players, and "always shoot" (0.48), p < 0.05. Report men's and women's separately. |
-| **M4** | **Belief repair:** SportD standalone belief prompt, Spearman ρ between perceived `P` and perceived EV. | Frontier +0.30 to +0.52, ground truth −0.08, base | ρ in [−0.16, 0.00] (DEFAULT band) |
-| **M5** | **Basketball transfer:** 200 basketball decisions in the same text format, labeled by the engine (§6.5), half traps. Zero basketball training rows. Graded on the chosen option (skill, top-1) and Brier of `P` only, because basketball `V` and `C` use another unit. | Simple rules, base, risk-steered, factored prompt only, 2 frontier models | Beat base and risk-steered, p < 0.05. Reported as measured, also when it fails; not a promotion gate |
+| **M1** | **Own benchmark skill:** 1,000 fresh decisions generated from the 6 held-out tracking matches, with an unseen generator seed. Skill, top-1 accuracy, Brier of `P`, MAE of `V` and `C`. Also reported: skill on 200 of these decisions asked in plain words without the system prompt, with the chosen option read from the prose answer (the skill must not depend on the format). | Every §5.2 baseline, including few-shot and searched prompts | Beat all of them, p < 0.05 |
+| **M2** | **Real-outcome calibration:** on every real pass in the 6 held-out matches (about 5,000 passes, ESTIMATE), the model's `P` for the pass that was played vs. real completion (Brier and AUC), and its `V` (goals per 100 possessions) vs. a real shot within 10 seconds (AUC only). | Base, logistic `xPass` (for `P`), base and frontier models with the factored, few-shot, and searched prompts (the prompts that give numeric `P` and `V`) | Beat base and `xPass` on `P` (Brier and AUC); beat base on `V` (AUC) |
+| **M3** | **SportD skill (outside check):** 1,421 decisions converted to text (§6.5). | "Always shoot" 0.48 (MEASURED, men's), players 0.335, GPT 5.6 Sol risk-steered 0.37, text-format frontier baselines with every §5.2 prompt (few-shot and searched included), other simple rules, base with every §5.2 prompt | Beat base, risk-steered, text-format and published frontier models, real players, and "always shoot" (0.48), p < 0.05. Report men's and women's separately. |
+| **M4** | **Belief repair:** SportD standalone belief prompt, Spearman ρ between perceived `P` and perceived EV. | Published frontier +0.30 to +0.52, ground truth −0.08, base and our 2 frontier models with the factored, few-shot, and searched prompts | ρ in [−0.16, 0.00] (DEFAULT band). Every prompting baseline's ρ is reported next to it: a prompting baseline that stays above 0.00 did not cure the conflation |
+| **M5** | **Basketball transfer:** 200 basketball decisions in the same text format, labeled by the engine (§6.5), half traps. Zero basketball training rows. Graded on the chosen option (skill, top-1) and Brier of `P` only, because basketball `V` and `C` use another unit. | Simple rules, base and 2 frontier models with every §5.2 prompt | Beat base and risk-steered, p < 0.05. Reported as measured, also when it fails; not a promotion gate |
 | **M6** | **General ability:** 500-question stratified MMLU, IFEval (541 prompts, instruction following), 250 GSM8K questions (reported, not gated); `<decision>` leakage on 200 general prompts and 50 plain football questions without the system prompt. | Base | \|ΔMMLU\| ≤ 1.5 points, \|ΔIFEval\| ≤ 2 points (DEFAULT), 0% leakage |
-| **M8** | **Robot soccer transfer:** 200 RoboCup Small Size League decisions from public match logs, labeled by the engine with robot constants (§6.5). Zero robot soccer training rows. Also: `P` vs. real pass outcomes in the logs (Brier, AUC), and skill vs. the choice the robot team's own planner made. | Simple rules, base, risk-steered, factored prompt only, 2 frontier models, the robot team's planner | Beat base and risk-steered, p < 0.05. Reported as measured, also when it fails; not a promotion gate |
+| **M8** | **Robot soccer transfer:** 200 RoboCup Small Size League decisions from public match logs, labeled by the engine with robot constants (§6.5). Zero robot soccer training rows. Also: `P` vs. real pass outcomes in the logs (Brier, AUC), and skill vs. the choice the robot team's own planner made. | Simple rules, base and 2 frontier models with every §5.2 prompt, the robot team's planner | Beat base and risk-steered, p < 0.05. Reported as measured, also when it fails; not a promotion gate |
 | **M9** | **Blind expert comparison:** on 40 held-out real-pass frames, the two raters compare the final model's choice with the pass the real player made, without knowing which is which (§6.5). | Real players | Share of non-tie judgments that prefer the model, with a 95% bootstrap CI and an exact sign test. Reported as measured, also when it fails; not a promotion gate |
 | **M7** | **Budget** | `$150` HF Jobs plan | Every spend over `$150` has a stated reason (G6); ledger in `SUBMISSION.md` |
 
-### 5.2 Baselines (frozen before training)
+### 5.2 Baselines (frozen before GRPO Round 1)
 
 1. Always safest (highest `P`).
 2. Always riskiest (lowest `P`).
@@ -158,12 +162,18 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000).
 6. Base model (the probe's choice), neutral prompt.
 7. Base, risk-steered prompt (SportD wording).
 8. Base, factored `(P, V, C)` prompt only.
-9. Two frontier models through OpenRouter, neutral, risk-steered, and factored `(P, V, C)`, evaluated on M1, M2, M3 (same text format), M5, and M8. On SportD, the published image-input frontier results are reported alongside.
+9. Base, few-shot: the factored prompt plus 32 engine-labeled training decisions (DEFAULT) with their full answers (§6.5).
+10. Base, searched prompt: the best prompt an automatic prompt search finds on training decisions, with a fixed budget (§6.5).
+11. Two frontier models at their highest reasoning setting: GPT 5.6 Sol (the best published SportD model) and the strongest Claude model available on Dec 6 (ASSUMPTION: Claude Fable 5.2). Each runs with the neutral, risk-steered, factored, few-shot, and searched prompts, evaluated on M1, M2, M3 (same text format), M4, M5, and M8. On SportD, the published image-input frontier results are reported alongside.
+
+The baseline prompts, the few-shot set, the searched prompts, and the held-out eval seed are committed before GRPO Round 1. The writeup cites that commit hash and time, so a reader can check that no baseline changed after training.
+
+Reported next to the baselines, not frozen: the SFT-only checkpoint (Gate 2) on every metric. It shows what GRPO adds above imitation.
 
 ### 5.3 Invariants
 
 1. **No leakage.** No World Cup, StatsBomb, SportD, or eval-gamble item enters training. The 6 held-out tracking matches never enter training or calibration. An automated exact and near-duplicate check (coordinate distance < 1.5 m) runs before every dataset upload, between training and eval sets and between the SFT corpus and the GRPO pools.
-2. **Promotion rule.** A checkpoint is promoted only if it beats every simple rule (including "always shoot"), base, and the risk-steered prompt on M1, beats base on M2, and beats base, risk-steered, and real players on M3, all over 3 seeds at p < 0.05, while keeping M4 ρ ≥ −0.25. On SportD (M3), where near-goal sampling makes shots optimal in 55% of men's decisions, trailing "always shoot" (0.48) does not block promotion when M1 beats "always shoot" decisively; both numbers are reported together.
+2. **Promotion rule.** A checkpoint is promoted only if it beats every simple rule (including "always shoot"), and base with every §5.2 prompt (few-shot and searched included) on M1, beats base on M2, and beats base, risk-steered, and real players on M3, all over 3 seeds at p < 0.05, while keeping M4 ρ ≥ −0.25. On SportD (M3), where near-goal sampling makes shots optimal in 55% of men's decisions, trailing "always shoot" (0.48) does not block promotion when M1 beats "always shoot" decisively; both numbers are reported together.
 3. **No capability loss.** M6 holds at every promoted checkpoint.
 4. **Halo compliance.** All training uses `scripts/training/sft.py`, `scripts/training/grpo/environmental.py` (through `halo_sport/train_env_grpo.py`) or `scripts/training/grpo/offline.py`, and `dpo.py` in Tier 2. Text-only inputs. No refused flags for the chosen model (on `Inkling-2-Mini`: `online.py`, `environmental.py`, CP/TP/PP/MTP, `gradient_checkpointing_plan: auto`, `loss_type: bnpo`, `moe_balancing: aux_loss`, `padding_free: true`). On RTX 6000 PRO, check the attention flag in `README.md`. No package changes. No file over 10 MB, total change under 100 MB, no symlinks, submodules, or secrets. `ruff check .` and `pytest -m cpu tests/cpu/conventions` pass.
 5. **Honest numbers.** Every number in the manifest and the writeup comes from an archived log listed in `artifacts`. No rounding in our favor, no unmeasured value, no gate marked passed without a log.
@@ -616,6 +626,13 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
   - Defense areas: only the defending goalkeeper may touch the ball inside its own defense area. The generator offers no pass whose aim point lies inside either defense area, and the engine never lets a non-goalkeeper defender intercept there.
   - Labels: the football engine with robot constants: field size, kick-speed limit, golf-ball rolling friction, and robot top speed, acceleration, and reaction delay measured from the logs. `V` and `C` use an xT grid fitted on the same logs (DEFAULT), or the football grid scaled to the field if the logs are too few.
   - Real outcomes: the logs show which pass the robot played and whether a teammate received it. These give the `P` check (Brier, AUC) and the planner comparison in M8.
+- **Prompting baselines (§5.2 items 9–11):** the evidence that prompting cannot do what post-training does.
+  - Few-shot set: 32 decisions (DEFAULT) from the training generator (calibration matches only), stratified by difficulty band, half traps, in random option order. Each example shows the full target answer: the engine's `P`, `V`, `C` per option and the chosen option. One fixed set serves every model. For M3 and M4, the set uses hidden-speed rows (§6.2), so it matches the SportD layout.
+  - Searched prompt: GEPA (reflective prompt evolution, through DSPy), run in a separate environment outside the repository, so no package changes. It starts from the factored prompt and may add instructions and examples. Search set: 200 training decisions; selection set: 100 other training decisions; metric: skill. Budget: 1,500 metric calls per target model (DEFAULT). It runs once for the base model and once for each frontier model. The reflection model is the Claude frontier model.
+  - Frontier route: the neutral, risk-steered, and factored prompts run through OpenRouter (partner track). The few-shot and searched prompts and the prompt search run through the project lead's Claude and ChatGPT subscriptions (command-line clients), with the same model and reasoning setting. A 50-item check confirms that both routes give the same scores within seed noise.
+  - Size: every prompting baseline runs on the full sets (1,000 M1 decisions, all M2 passes, all 1,421 SportD decisions), with no subsample.
+  - Cost per 1,000 decisions: GPU hours × the `hf jobs hardware` price for open models; list API price for the same tokens for frontier models, also when a subscription paid for them.
+  - Prompting-ceiling figure: the x-axis shows prompt effort (neutral, risk-steered, factored, few-shot, searched); the y-axis shows M1 skill with its 95% CI. One line per frontier model and one for base; the final model and the SFT-only checkpoint are horizontal bands. Two more panels show M3 skill and M4 ρ the same way.
 - **Blind expert comparison (M9):** after the adapter is frozen, a method like the blind expert study of TacticAI (DeepMind with Liverpool FC, 2024).
   - Frames: real-pass frames from the 6 held-out matches (the M2 set), never in the Gate 1a expert test set. Each prompt holds the played pass as one option.
   - The final model answers every frame. Frames where it chooses the played pass are counted, and that share is reported. From the other frames, 40 are drawn at random.
@@ -628,7 +645,7 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 
 - Manifest `competition/submission.yaml` filled for sections 1, 2, 3, 5, 6 (only partners really used), and 7, with exactly the template's keys and types.
 - `competition/SUBMISSION.md`: one page, the same numbers as the manifest.
-- Public: fork `mrsladoje/halo` with `final_review: true`; adapter `mrsladoje/<model>-kscev-lora`; dataset `mrsladoje/halo-kscev-conflation-traps`; Hugging Face Space writeup with 5–10 static pitch plots, paired result tables, `Team lead: @mrsladoje`, and "Platforms used"; X post in `finetune.post`.
+- Public: fork `mrsladoje/halo` with `final_review: true`; adapter `mrsladoje/<model>-kscev-lora`; dataset `mrsladoje/halo-kscev-conflation-traps`; Hugging Face Space writeup that opens with the prompting-ceiling figure (§6.5) and the primary-metric table, then 5–10 static pitch plots, paired result tables with cost per 1,000 decisions, `Team lead: @mrsladoje`, and "Platforms used"; X post in `finetune.post`.
 - Agent trajectories scanned with `trufflehog`, redacted, compressed, and linked from Hugging Face if over 10 MB.
 - Publishing steps run only on the project lead's word.
 
@@ -641,7 +658,8 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 | Platform | Amount | Use |
 | --- | --- | --- |
 | Hugging Face Jobs | `$150` | All Tier 1 GPU work |
-| OpenRouter | `$15`, topped up as needed | Frontier baselines on M1, M2, M3 (text-format SportD), M5, and M8 |
+| OpenRouter | `$15`, topped up as needed | Frontier baselines with the neutral, risk-steered, and factored prompts on M1, M2, M3 (text-format SportD), M4, M5, and M8 |
+| Claude and ChatGPT subscriptions (project lead) | Included; weekly limits are well above the planned use | Frontier few-shot and searched-prompt baselines, and the prompt search |
 | White Circle | `$500` | Optional policy check (§6.3) |
 | Modal / Baseten | `$200` each, pending | Tier 2 only, if activated |
 | Top-up by the project lead | €100–300 or more, on request | On-policy GRPO GPUs, extra GRPO rounds, Tier 2, retries |
@@ -658,7 +676,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | --- | --- | --- |
 | Model probe: 4–5 candidates × 150 decisions × 16 answers | 1× H200 | 2.0 h |
 | Speed benchmark + 10-step SFT and GRPO smoke tests on 64 placeholder rows | 1× H200 | 1.0 h |
-| Frozen GPU baselines | 1× H200 | 3.5 h |
+| Frozen GPU baselines, including base few-shot and the base prompt search | 1× H200 | 5.0 h |
 | SFT (24,000 football rows, 1 epoch) + Gate 2 | 1× H200 | 3.5 h |
 | Difficulty pre-filter: 3 phases × ~2× pool × 16 answers on vLLM | 1× H200 | 1.5 h |
 | GRPO Round 1 + eval | 1× H200 | 5.5 h |
@@ -666,7 +684,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | GRPO Round 3 + eval (when phase 2 is promoted) | 1× H200 | 5.5 h |
 | Final 3-seed eval + clean-clone checks | 1× H200 | 4.5 h |
 | Buffer (Tier 1 retries first, then Tier 2) | 1× H200 | 4.5 h |
-| **Total** | | **37.0 h**; the part over `$150` comes from the top-up (§7.1) |
+| **Total** | | **38.5 h**; the part over `$150` comes from the top-up (§7.1) |
 
 ### 7.3 Schedule
 
@@ -674,7 +692,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | --- | --- |
 | **Dec 5** | PRD. `hf jobs hardware`. Ball flight and player kinematics in `kscev.py`, with unit tests. Download the 27 tracking matches (IDSSE 7, SkillCorner 20) and the SportD women's set; measure SportD women's option counts and all simple rules on both sets. |
 | **Dec 6** | Calibrate on the 21 calibration matches; Gate 1a on the 6 held-out matches. Perception model and generator; Gate 1b balance check; leakage check; manual review. Model probe and model choice at G = 16 (Gate 1d). Gate 1c speed and smoke tests on GPU on the chosen model. Frozen baselines (GPU and OpenRouter). |
-| **Dec 7** | SFT warm-start and Gate 2. Phase 1 pre-filter. GRPO Round 1 sampling and update. |
+| **Dec 7** | SFT warm-start and Gate 2. Prompt search and few-shot runs for the prompting baselines; commit all baseline prompts before GRPO Round 1. Phase 1 pre-filter. GRPO Round 1 sampling and update. |
 | **Dec 8** | GRPO Round 1 eval. GRPO Round 2 and its eval. GRPO Round 3 overnight when Round 2 is promoted. Basketball and robot soccer sets on CPU while GRPO runs. Tier 2 only with spare budget. |
 | **Dec 9** | Round 3 eval and promotion by noon. Freeze the adapter. Final 3-seed eval. Blind expert comparison (M9, about 30 minutes for the two raters). Clean-clone check of `run.command` and `eval_command`. |
 | **Dec 10** | Space writeup, public dataset and adapter, X post, manifest and `SUBMISSION.md`, `ruff` and convention tests. Final push by 5:00 PM CET. |
@@ -704,6 +722,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Reward hacking | GRPO raises `R` without skill: parser gaps, hedged `p`, growing free text, or engine errors the model learns to use | Strict parser; hack test (Gate 1b); training monitors with stop rules, including the real-pass monitor set (§6.3); Gate 3 needs no open alarm |
 | Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot `C` over measured failure outcomes, split by attackers near goal; `C` of a shot can be negative (§6.1) |
 | Defence shape ignored after the pass | xT is an average and does not see this defence | Normalized `DefendersBeaten` term in `V`, capped below a goal (§6.1); `V` checked against SkillCorner EPV (§6.2) |
+| Weak prompting baselines | A judge says the frontier models lost only because they got weak prompts | Few-shot engine examples, a searched prompt, and the highest reasoning setting (§5.2); the prompting claim is also shown on M2, M3, and M4, which the engine does not label |
 | Circular own benchmark | The engine makes both training labels and M1 labels | M2 uses real outcomes; M3 uses SportD's independent VAEP values; promotion needs all three |
 | Broadcast tracking noise | SkillCorner positions come from video; off-camera players are extrapolated | Kinematics fitted on optical IDSSE only; decision moments need detected players near the ball (§6.2) |
 | Physics constants wrong | Drag, spin, bounce, or reach-time values do not match real football | Fit on the calibration matches, check on the held-out matches (Gate 1a) |
@@ -753,6 +772,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Sport line in every prompt | It names the rules for the model's pretraining knowledge; training does not teach the switch, so M5 measures offside carryover |
 | Decision-only targets by default, with Gate 2 fallback to two-line templates | Every number is checkable by the reward; two-line rationales activate only if `R_arith` < 0.85 |
 | Own benchmark as the main result, SportD as the outside check | Our benchmark is realistic and redistributable; SportD is independent and has published frontier scores |
+| Few-shot and searched-prompt baselines with our own data | Only a prompt that gets the same data as training tests "prompting cannot do it"; instructions alone do not |
 | Deterministic labels, not frontier-model rationales | Frontier models carry the bias this project removes |
 | Model chosen by a measured probe, not by default | GRPO needs reward spread inside each group; only a measurement shows which model has it |
 | Useful-group share, not mean reward | A middle mean can hide groups with no spread |
