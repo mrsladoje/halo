@@ -284,16 +284,28 @@ def cell_mean(x: np.ndarray, y: np.ndarray, count: np.ndarray, min_count: int = 
     return means[ix, iy]
 
 
-def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 50) -> tuple[float, float]:
-    """Logistic regression ``logit P(y) = a + beta * centred + offset`` by Newton steps; returns ``(a, beta)``."""
+def _log_likelihood(z: np.ndarray, y: np.ndarray) -> float:
+    return float(np.sum(y * z - np.logaddexp(0.0, z)))
+
+
+def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> tuple[float, float]:
+    """Logistic regression ``logit P(y) = a + beta * centred + offset`` by Newton steps, each halved until the
+    likelihood rises; returns ``(a, beta)``."""
     x = np.stack([np.ones_like(centred), centred], axis=1)
     w = np.zeros(2)
+    best = _log_likelihood(offset, y)
     for _ in range(iters):
-        p = 1 / (1 + np.exp(-(x @ w + offset)))
-        grad = x.T @ (p - y)
+        z = x @ w + offset
+        p = np.exp(-np.logaddexp(0.0, -z))
+        grad = x.T @ (y - p)
         hess = (x * (p * (1 - p))[:, None]).T @ x + 1e-9 * np.eye(2)
         step = np.linalg.solve(hess, grad)
-        w -= step
+        for _ in range(40):
+            got = _log_likelihood(x @ (w + step) + offset, y)
+            if got >= best - 1e-12:
+                break
+            step = step / 2
+        w, best = w + step, max(best, got)
         if np.abs(step).max() < 1e-10:
             break
     return float(w[0]), float(w[1])
@@ -408,10 +420,10 @@ def main() -> None:
         rows = [i for i in keep if jobs[i].kind == kind]
         table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}
         y = np.array([jobs[i].shot for i in rows])
+        np.savez_compressed(args.out / f"oracle_{term}.npz", shot=y, **table,
+                            match=np.array([jobs[i].match_id for i in rows]))  # fmt: skip
         results[term] = decide(kind, table, y, model, consts.value_cap)
         results[term]["by_source"] = dict(Counter(jobs[i].source for i in rows))
-        np.savez_compressed(args.out / f"oracle_{term}.npz", y=y, **table,
-                            match=np.array([jobs[i].match_id for i in rows]))  # fmt: skip
         _say(f"{term}: {json.dumps(results[term])}")
     log["results"] = results
     log["rule"] = {"bootstrap_draws": BOOTSTRAP_DRAWS, "confidence": CONFIDENCE, "shot_window_s": SHOT_WINDOW_S,
