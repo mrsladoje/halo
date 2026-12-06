@@ -1,0 +1,424 @@
+"""The oracle test of Gate 1a (PRD §6.1, Validation, movement and event-tree check 1): the first go/no-go.
+
+    python -m halo_sport.oracle [--workers 8] [--out DIR]
+
+On every completed calibration pass, ``DB`` and ``PC_att`` from three scenes: the frame at the pass (reach times
+counted from it, as the engine does today), constant velocity at the arrival time, and the true arrival frame. On
+every real turnover, ``OOP`` from the same three scenes at the true interception time and point. ``beta_v`` and
+``beta_c`` are fitted per scene, then ``V`` and ``C`` are scored by AUC for an own (``V``) or opponent (``C``) shot
+within 10 s. **Go** for a term when the true-frame AUC beats the frame-at-the-pass AUC with a paired bootstrap 95% CI
+above 0. The two terms are decided separately; the rule is fixed here before any result.
+
+Passes and turnovers: SkillCorner from its dynamic events (release ``frame_end``, reception or interception
+``frame_start``); IDSSE from its event file, with the kick, arrival, and interception rows from the ball track
+(``halo_sport.ball_events``), because its event clock is off by -0.37 ± 1.82 s.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+
+from halo_sport import ball_events as be
+from halo_sport import tracking_data as td
+from halo_sport.calibration import auc
+from halo_sport.kscev import (
+    PITCH_X,
+    PITCH_Y,
+    EngineConstants,
+    ValueModel,
+    attackers_out_of_position,
+    defenders_beaten,
+    fit_cell_normalizer,
+    pitch_control,
+    xt_at,
+    xt_cell,
+    xt_opp_at,
+)
+from halo_sport.scene_future import ConstantVelocityFuture
+
+FITTED = Path(__file__).parent / "fitted" / "constants.json"
+
+# The decision rule (PRD §6.1, check 1). Fixed before any result.
+BOOTSTRAP_DRAWS = 2000
+CONFIDENCE = 0.95
+SHOT_WINDOW_S = 10.0
+SEED = 20261206
+
+TAU_TOUCH = 0.4  # s, the receiver's first touch (PRD §6.1, DEFAULT)
+SCENES = ("frame", "constant_velocity", "true")
+# IDSSE: a kick is searched within this window of the event time; the ball then reaches a player within this time.
+KICK_SEARCH_S = be.LABEL_WINDOW
+MIN_FLIGHT_S = 0.12
+MAX_FLIGHT_S = 6.0
+FIELD_PLAYABLE_Z = 2.0
+
+
+@dataclass(frozen=True)
+class Sample:
+    """One completed pass (``kind = "pass"``) or turnover (``"turnover"``) on the tracking rows of its match.
+
+    ``end_row`` is the true arrival (pass) or interception (turnover); ``end_col`` the player who gets the ball;
+    ``sign`` turns the passing team to attack towards ``x = 105``; ``shot`` is the outcome: an own shot (pass) or an
+    opponent shot (turnover) within ``SHOT_WINDOW_S`` of ``end_row``.
+    """
+
+    source: str
+    match_id: str
+    kind: str
+    kick_row: int
+    end_row: int
+    passer: int
+    end_col: int
+    sign: int
+    shot: bool
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Samples
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _shot_within(shots: list[tuple[int, int]], team: int, row: int, rows: int, period: np.ndarray) -> bool:
+    return any(t == team and row <= r <= row + rows and period[r] == period[row] for r, t in shots)
+
+
+def skillcorner_possessions(match_id: str) -> list[dict]:
+    """The ``player_possession`` rows of a SkillCorner dynamic-events file, in time order."""
+    with (td._sc_dir(match_id) / f"{match_id}_dynamic_events.csv").open() as f:
+        rows = [r for r in csv.DictReader(f) if r["event_type"] == "player_possession"]
+    return sorted(rows, key=lambda r: int(r["frame_start"]))
+
+
+def skillcorner_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample], Counter]:
+    col = {pid: i for i, pid in enumerate(track.player_ids)}
+    team_of = {}
+    rows = skillcorner_possessions(match_id)
+    for r in rows:
+        team_of[r["team_id"]] = int(track.team[col[r["player_id"]]]) if r["player_id"] in col else -1
+    shots = [(int(r["frame_end"]), team_of[r["team_id"]]) for r in rows if r["end_type"] == "shot"]
+    window = round(SHOT_WINDOW_S * track.fps)
+    out, why = [], Counter()
+    for cur, nxt in zip(rows, rows[1:], strict=False):
+        if cur["end_type"] != "pass" or cur["game_interruption_before"].startswith("throw_in"):
+            continue
+        if {cur["player_id"], nxt["player_id"]} - col.keys():
+            why["unknown player"] += 1
+            continue
+        kick, end = int(cur["frame_end"]), int(nxt["frame_start"])
+        if not (0 < end - kick <= MAX_FLIGHT_S * track.fps) or track.period[kick] != track.period[end]:
+            why["flight time"] += 1
+            continue
+        team = int(track.team[col[cur["player_id"]]])
+        sign = 1 if cur["attacking_side"] == "left_to_right" else -1
+        if cur["pass_outcome"] == "successful" and nxt["start_type"] == "pass_reception":
+            if nxt["player_id"] != cur["player_targeted_id"]:
+                why["other receiver"] += 1
+                continue
+            kind, shot_team = "pass", team
+        elif cur["pass_outcome"] == "unsuccessful" and nxt["start_type"] == "pass_interception":
+            kind, shot_team = "turnover", 1 - team
+        else:
+            continue
+        shot = _shot_within(shots, shot_team, end, window, track.period)
+        out.append(Sample("skillcorner", match_id, kind, kick, end, col[cur["player_id"]], col[nxt["player_id"]],
+                          sign, shot))  # fmt: skip
+    return out, why
+
+
+def idsse_signs(track: td.Tracking) -> dict[tuple[int, int], int]:
+    """``(period, team) -> sign``: a team whose goalkeeper stands in the left half attacks towards ``x = 105``."""
+    out = {}
+    for period in (1, 2):
+        rows = track.period == period
+        for team in (0, 1):
+            gk = np.flatnonzero(track.is_gk & (track.team == team))
+            x = np.nanmean(track.pos[rows][:, gk, 0])
+            out[(period, team)] = 1 if x < PITCH_X / 2 else -1
+    return out
+
+
+def _first_touch(track: td.Tracking, alive: np.ndarray, kick: int, cols: np.ndarray) -> tuple[int, int] | None:
+    """The first row after ``kick + MIN_FLIGHT_S`` where any player is within the contact radius of a playable ball,
+    and that player's column; ``None`` if the ball dies or no player gets there within ``MAX_FLIGHT_S``."""
+    lo = kick + round(MIN_FLIGHT_S * track.fps)
+    hi = min(kick + round(MAX_FLIGHT_S * track.fps), len(track.ball) - 1)
+    for r in range(lo, hi + 1):
+        if not alive[r] or track.period[r] != track.period[kick]:
+            return None
+        b = track.ball[r]
+        if not np.isfinite(b[0]) or b[2] > FIELD_PLAYABLE_Z:
+            continue
+        d = np.hypot(track.pos[r, cols, 0] - b[0], track.pos[r, cols, 1] - b[1])
+        d = np.nan_to_num(d, nan=np.inf)
+        j = int(np.argmin(d))
+        if d[j] <= be.CONTACT_RADIUS:
+            return r, int(cols[j])
+    return None
+
+
+def idsse_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample], Counter]:
+    clock = be.idsse_clock(match_id, track)
+    events = be.idsse_events(match_id, track, clock)
+    # A pass leaves the passer's foot faster than it came: a kick, or a redirect that speeds the ball up.
+    kicks = [k for k in be.detect(track, clock.alive) if k.speed_out > k.speed_in]
+    kick_rows = np.array([k.frame for k in kicks])
+    col = be.column_of(track)
+    signs = idsse_signs(track)
+    shots = [(e.row, e.team) for e in events if "ShotAtGoal" in e.tags]
+    window = round(SHOT_WINDOW_S * track.fps)
+    every = np.flatnonzero(track.team >= 0)
+    out, why = [], Counter()
+    for e in events:
+        if "Play" not in e.tags or "ThrowIn" in e.tags or e.attrs.get("Player") not in col:
+            continue
+        evaluation = e.attrs.get("Evaluation")
+        if evaluation not in ("successfullyCompleted", "unsuccessful"):
+            continue
+        passer = col[e.attrs["Player"]]
+        near = np.flatnonzero(np.abs(kick_rows - e.row) <= KICK_SEARCH_S * track.fps)
+        gap = np.hypot(*(track.pos[kick_rows[near], passer] - track.ball[kick_rows[near], :2]).T)
+        near = near[np.nan_to_num(gap, nan=np.inf) <= be.CONTACT_RADIUS]
+        if len(near) == 0:
+            why["no kick by the passer"] += 1
+            continue
+        kick = int(kick_rows[near[np.argmin(np.abs(kick_rows[near] - e.row))]])
+        touch = _first_touch(track, clock.alive, kick, every[every != passer])
+        if touch is None:
+            why["no first touch"] += 1
+            continue
+        end, who = touch
+        team = int(track.team[passer])
+        period = int(track.period[kick])
+        if evaluation == "successfullyCompleted":
+            if e.attrs.get("Recipient") not in col or who != col[e.attrs["Recipient"]]:
+                why["first touch not the recipient"] += 1
+                continue
+            kind, shot_team = "pass", team
+        else:
+            later = min(end + round(1.0 * track.fps), len(track.ball) - 1)
+            if track.team[who] == team or clock.possession[later] != 2 - team:
+                why["not a clean interception"] += 1
+                continue
+            kind, shot_team = "turnover", 1 - team
+        shot = _shot_within(shots, shot_team, end, window, track.period)
+        out.append(Sample("idsse", match_id, kind, kick, end, passer, who, signs[(period, team)], shot))
+    return out, why
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Scene features
+# --------------------------------------------------------------------------------------------------------------------
+
+_TRACKS: dict[str, td.Tracking] = {}
+
+
+def load_track(source: str, match_id: str) -> td.Tracking:
+    if match_id not in _TRACKS:
+        _TRACKS[match_id] = td.idsse_tracking(match_id) if source == "idsse" else td.skillcorner_tracking(match_id)
+    return _TRACKS[match_id]
+
+
+def end_point(track: td.Tracking, s: Sample) -> np.ndarray:
+    """The ball at ``end_row`` in the scene frame; the player who gets it where the ball track is missing."""
+    xy = track.ball[s.end_row, :2].astype(float)
+    if not np.isfinite(xy).all():
+        xy = track.pos[s.end_row, s.end_col].astype(float)
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    return np.clip((xy - centre) * s.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
+
+
+def features(s: Sample, consts: EngineConstants, kin: dict) -> dict[str, float]:
+    """The count (``DB`` or ``OOP``) and, for a pass, ``PC_att`` from each of the three scenes."""
+    track = load_track(s.source, s.match_id)
+    point = end_point(track, s)
+    t_end = (s.end_row - s.kick_row) / track.fps
+    at_kick = td.scene_at(track, s.kick_row, s.passer, s.sign, consts, kin).scene
+    # The true scene keeps the passing team as attackers: ``scene_at`` takes its team from the column it is given.
+    holder = s.end_col if s.kind == "pass" else s.passer
+    scenes = {
+        "frame": at_kick,
+        "constant_velocity": ConstantVelocityFuture(at_kick).at(t_end),
+        "true": td.scene_at(track, s.end_row, holder, s.sign, consts, kin).scene,
+    }
+    out = {"x": float(point[0]), "y": float(point[1]), "t_end": t_end}
+    for name, scene in scenes.items():
+        if s.kind == "pass":
+            budget = t_end if name == "frame" else TAU_TOUCH
+            out[f"count_{name}"] = defenders_beaten(scene, point, budget, consts)
+            out[f"pc_{name}"] = pitch_control(scene, point, consts)
+        else:
+            out[f"count_{name}"] = attackers_out_of_position(scene, point, consts)
+    return out
+
+
+def _features_job(args) -> dict[str, float] | None:
+    s, consts, kin = args
+    try:
+        return features(s, consts, kin)
+    except (IndexError, ValueError):
+        return None
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Fit and decision
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def cell_mean(x: np.ndarray, y: np.ndarray, count: np.ndarray, min_count: int = 30) -> np.ndarray:
+    """Per event, the mean count of its xT cell (the overall mean in a cell with fewer than ``min_count`` events)."""
+    ix, iy = xt_cell(x, y)
+    total = np.zeros((12, 8))
+    n = np.zeros((12, 8))
+    np.add.at(total, (ix, iy), count)
+    np.add.at(n, (ix, iy), 1)
+    means = np.where(n >= min_count, total / np.maximum(n, 1), count.mean())
+    return means[ix, iy]
+
+
+def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 50) -> tuple[float, float]:
+    """Logistic regression ``logit P(y) = a + beta * centred + offset`` by Newton steps; returns ``(a, beta)``."""
+    x = np.stack([np.ones_like(centred), centred], axis=1)
+    w = np.zeros(2)
+    for _ in range(iters):
+        p = 1 / (1 + np.exp(-(x @ w + offset)))
+        grad = x.T @ (p - y)
+        hess = (x * (p * (1 - p))[:, None]).T @ x + 1e-9 * np.eye(2)
+        step = np.linalg.solve(hess, grad)
+        w -= step
+        if np.abs(step).max() < 1e-10:
+            break
+    return float(w[0]), float(w[1])
+
+
+def scores(kind: str, feats: dict[str, np.ndarray], scene: str, y: np.ndarray, model: ValueModel, cap: float):
+    """``beta`` and the per-event ``V`` (pass) or ``cost_opp`` (turnover) from one scene's count."""
+    x, yy = feats["x"], feats["y"]
+    count = feats[f"count_{scene}"].astype(float)
+    if kind == "pass":
+        cx, cy = x, yy
+        base = xt_at(model.xt, x, yy) * np.clip(feats[f"pc_{scene}"], 1e-6, 1.0)
+    else:
+        cx, cy = PITCH_X - x, PITCH_Y - yy
+        base = xt_opp_at(model.xt, x, yy)
+    _, beta = fit_beta(count - cell_mean(cx, cy, count), np.log(base), y.astype(float))
+    z = fit_cell_normalizer(cx, cy, count, beta)
+    ix, iy = xt_cell(cx, cy)
+    return beta, np.minimum(cap, 100 * base * np.exp(beta * count) / z[ix, iy])
+
+
+def paired_bootstrap(a: np.ndarray, b: np.ndarray, y: np.ndarray, draws: int, seed: int) -> np.ndarray:
+    """``AUC(a) - AUC(b)`` on ``draws`` resamples of the events, the same resample for both."""
+    rng = np.random.default_rng(seed)
+    out = np.empty(draws)
+    n = len(y)
+    for i in range(draws):
+        idx = rng.integers(0, n, n)
+        if y[idx].all() or not y[idx].any():
+            out[i] = np.nan
+            continue
+        out[i] = auc(a[idx], y[idx]) - auc(b[idx], y[idx])
+    return out[np.isfinite(out)]
+
+
+def decide(kind: str, feats: dict[str, np.ndarray], y: np.ndarray, model: ValueModel, cap: float) -> dict:
+    """The oracle result of one term: ``beta`` and AUC per scene, the paired CIs against the frame, and go/no-go."""
+    fitted = {name: scores(kind, feats, name, y, model, cap) for name in SCENES}
+    result = {
+        "events": int(len(y)),
+        "shots": int(y.sum()),
+        "beta": {name: fitted[name][0] for name in SCENES},
+        "auc": {name: auc(fitted[name][1], y) for name in SCENES},
+    }
+    lo_q, hi_q = (1 - CONFIDENCE) / 2, 1 - (1 - CONFIDENCE) / 2
+    for name in ("true", "constant_velocity"):
+        diff = paired_bootstrap(fitted[name][1], fitted["frame"][1], y, BOOTSTRAP_DRAWS, SEED)
+        result[f"gain_{name}"] = {
+            "auc_gain": result["auc"][name] - result["auc"]["frame"],
+            "ci": [float(np.quantile(diff, lo_q)), float(np.quantile(diff, hi_q))],
+            "draws": int(len(diff)),
+        }
+    result["go"] = bool(result["gain_true"]["ci"][0] > 0)
+    return result
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Run
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _say(text: str) -> None:
+    sys.stderr.write(f"{text}\n")
+    sys.stderr.flush()
+
+
+def calibration_matches() -> list[tuple[str, str]]:
+    return [("idsse", m) for m in td.IDSSE_MATCHES] + [("skillcorner", m) for m in td.SC_CALIBRATION]
+
+
+def _samples_job(args) -> tuple[list[Sample], Counter]:
+    source, match_id = args
+    track = load_track(source, match_id)
+    return idsse_samples(match_id, track) if source == "idsse" else skillcorner_samples(match_id, track)
+
+
+def fitted_engine() -> tuple[EngineConstants, dict]:
+    fit = json.loads(FITTED.read_text())
+    consts = EngineConstants(reaction=fit["reaction"], timing_scale=fit["timing_scale"],
+                             offside_tolerance=fit["offside_tolerance"], pass_p_map=tuple(fit["pass_p_map"]))  # fmt: skip
+    kin = {k: tuple(v) for k, v in fit["group_kinematics"].items()}
+    return consts, kin
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--out", type=Path, default=td.CACHE / "oracle")
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    consts, kin = fitted_engine()
+    model = ValueModel()
+
+    matches = calibration_matches()
+    with ProcessPoolExecutor(args.workers) as ex:
+        found = list(ex.map(_samples_job, matches))
+    samples = [s for got, _ in found for s in got]
+    log = {
+        "matches": {f"{src}:{m}": {"passes": sum(s.kind == "pass" for s in got),
+                                   "turnovers": sum(s.kind == "turnover" for s in got), "dropped": dict(why)}
+                    for (src, m), (got, why) in zip(matches, found, strict=True)},
+    }  # fmt: skip
+    _say(f"{len(samples)} samples")
+
+    jobs = sorted(samples, key=lambda s: s.match_id)
+    with ProcessPoolExecutor(args.workers) as ex:
+        feats = list(ex.map(_features_job, [(s, consts, kin) for s in jobs], chunksize=64))
+    keep = [i for i, f in enumerate(feats) if f is not None]
+    log["feature_failures"] = len(jobs) - len(keep)
+    results = {}
+    for kind, term in (("pass", "V"), ("turnover", "C")):
+        rows = [i for i in keep if jobs[i].kind == kind]
+        table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}
+        y = np.array([jobs[i].shot for i in rows])
+        results[term] = decide(kind, table, y, model, consts.value_cap)
+        results[term]["by_source"] = dict(Counter(jobs[i].source for i in rows))
+        np.savez_compressed(args.out / f"oracle_{term}.npz", y=y, **table,
+                            match=np.array([jobs[i].match_id for i in rows]))  # fmt: skip
+        _say(f"{term}: {json.dumps(results[term])}")
+    log["results"] = results
+    log["rule"] = {"bootstrap_draws": BOOTSTRAP_DRAWS, "confidence": CONFIDENCE, "shot_window_s": SHOT_WINDOW_S,
+                   "go": "true-frame AUC minus frame-at-the-pass AUC, paired bootstrap CI lower bound > 0"}  # fmt: skip
+    (args.out / "oracle.json").write_text(json.dumps(log, indent=1))
+    (args.out / "samples.json").write_text(json.dumps([asdict(s) for s in jobs]))
+
+
+if __name__ == "__main__":
+    main()
