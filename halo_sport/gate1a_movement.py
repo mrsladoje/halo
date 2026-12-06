@@ -47,6 +47,7 @@ from halo_sport.kscev import (
     Scene,
     fitted_constants,
 )
+from halo_sport.movement import Draw, MovementModel, PassFutures
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, safe_auc, wilson
 
@@ -912,6 +913,21 @@ def engine_label(engine: Engine, scene: Scene, options: list[Option], seed: int)
     """The engine's labels on one hidden-state sample; ``seed`` drives the sample's movement future and deflections
     once the engine draws them (it draws nothing today)."""
     return engine.label(scene, options)
+
+
+_MOVERS: list[MovementModel] = []
+
+
+def learned_label(engine: Engine, scene: Scene, options: list[Option], seed: int) -> list[OptionLabel]:
+    """The engine's labels with the learned movement future: ``seed`` draws one hidden state (scene mode ``u`` and
+    per-player noise ``z``) that every option of this call shares."""
+    if not _MOVERS:
+        _MOVERS.append(MovementModel.load(consts=engine.consts))
+    rng = np.random.default_rng(seed)
+    n = len(scene.attackers.pos) + len(scene.defenders.pos)
+    draw = Draw(float(rng.random()), rng.standard_normal((n, 2)))
+    futures = PassFutures(_MOVERS[0], engine.consts, draw=draw)
+    return Engine(engine.consts, engine.model, engine.trees, futures).label(scene, options)
 
 
 def decision_options(scene: Scene, k: int = bars.SPEED_OPTIONS) -> list[Option]:
