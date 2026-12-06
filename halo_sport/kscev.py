@@ -109,6 +109,8 @@ class EngineConstants:
     max_dec: float = 7.0
     speed_clamp: float = 11.5
     playable_height: float = 2.0
+    # A receiver is offside only when he is this far beyond the line; tracked positions near the line carry errors.
+    offside_tolerance: float = 0.0
     keeper_playable_height: float = 2.6
     timing_scale: float = 0.45
     # Ball flight.
@@ -151,6 +153,9 @@ class EngineConstants:
     beta_v: float = 0.25
     beta_c: float = 0.25
     value_cap: float = 95.0
+    # Beta calibration of a pass P (Kull et al. 2017): sigmoid(c + a ln p - b ln(1 - p)), fitted on the calibration
+    # passes. (1, 1, 0) is the identity.
+    pass_p_map: tuple[float, float, float] = (1.0, 1.0, 0.0)
     recover_window: float = 3.0
     shot_outcomes: ShotOutcomes = field(default_factory=ShotOutcomes)
 
@@ -706,9 +711,10 @@ def second_last_defender_x(scene: Scene) -> float:
     return float(xs[1]) if len(xs) > 1 else float(xs[0])
 
 
-def offside_mask(scene: Scene) -> np.ndarray:
-    """Attackers in an offside position at the moment of the pass (opponent half, ahead of ball and second-last)."""
-    x = scene.attackers.pos[:, 0]
+def offside_mask(scene: Scene, tolerance: float = 0.0) -> np.ndarray:
+    """Attackers in an offside position at the moment of the pass (opponent half, ahead of ball and second-last),
+    by more than ``tolerance`` metres."""
+    x = scene.attackers.pos[:, 0] - tolerance
     mask = (x > PITCH_X / 2) & (x > scene.ball[0]) & (x > second_last_defender_x(scene))
     mask[scene.passer] = False
     return mask
@@ -810,7 +816,7 @@ def evaluate_passes(
     runner_speed = np.linalg.norm(att.vel[receiver], axis=1)
     ctrl = control_chance(control_base, arr_speed, arr_height, bounce_now, runner_speed, consts)
 
-    offside = offside_mask(scene)[receiver]
+    offside = offside_mask(scene, consts.offside_tolerance)[receiver]
     p = np.where(offside, 0.0, reach_p * ctrl)
 
     # Where the ball is lost: interception mass along the path up to the arrival point, the rest at the arrival.
@@ -820,6 +826,15 @@ def evaluate_passes(
     weights[rows, arrival] += np.maximum(0.0, 1 - weights.sum(axis=1) - p)
     weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-12)
     return PassOutcome(p, receiver, samples[arrival], weights, offside, samples)
+
+
+def calibrated_pass_p(p: float, mapping: tuple[float, float, float]) -> float:
+    """The beta calibration map; 0 and 1 stay 0 and 1, and the identity map changes nothing."""
+    a, b, c = mapping
+    if (a, b, c) == (1.0, 1.0, 0.0) or p <= 0.0 or p >= 1.0:
+        return p
+    z = c + a * math.log(p) - b * math.log1p(-p)
+    return 0.5 + 0.5 * math.tanh(0.5 * z)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1083,6 +1098,7 @@ class Engine:
         arrival = path[arrival_k, :2]
         t_arr = float(SAMPLE_TIMES[arrival_k])
         offside = bool(nominal.offside[pick])
+        p = calibrated_pass_p(p, consts.pass_p_map)
         if offside:
             v = 0.0
             c = float(min(consts.value_cap, 100 * xt_opp_at(self.model.xt, *scene.attackers.pos[receiver])))
