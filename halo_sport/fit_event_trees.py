@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-from halo_sport import stand_ins as ball_events
+from halo_sport import ball_events
 from halo_sport import tracking_data as td
 from halo_sport.contacts import BODY_CENTRE, BODY_SIDE, LEG_HEIGHT, LEG_SIDE, parry_deflection, plane_deflection
 from halo_sport.event_trees import FITTED, TreeConstants, q_ctrl

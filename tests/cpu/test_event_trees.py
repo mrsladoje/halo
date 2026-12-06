@@ -6,7 +6,6 @@ import time
 import numpy as np
 import pytest
 
-from halo_sport import stand_ins as branch_costs
 from halo_sport.contacts import (
     BALL_RADIUS,
     POST_RADIUS,
@@ -22,6 +21,7 @@ from halo_sport.event_trees import (
     TreeConstants,
     keeper_reach_times,
     loose_ball_race,
+    race_cost,
     tree_engine,
 )
 from halo_sport.kscev import (
@@ -193,11 +193,11 @@ def test_a_ball_deflected_over_the_goal_line_by_a_defender_gives_a_corner():
     race = loose_ball_race(FrameFuture(scene), balls, consts)
     assert list(race.exit_line) == ["far_line"]
     assert race.exit_mass.sum() > 0.95
-    cost = branch_costs.race_outcome_cost(race, "pass", consts, model)
+    cost = race_cost(race, "pass", consts, model)
     assert cost == pytest.approx(-100 * consts.shot_outcomes.corner_goal_rate, abs=0.5)
     # The same ball off our own player is a goal kick for them.
     ours = loose_ball_race(FrameFuture(scene), LooseBalls.from_deflection(paths, [1.0], [1.0], True), consts)
-    assert branch_costs.race_outcome_cost(ours, "pass", consts, model) > 0
+    assert race_cost(ours, "pass", consts, model) > 0
 
 
 def test_post_hit_reflects_by_the_cylinder_geometry():
@@ -231,7 +231,7 @@ def test_a_post_reflection_into_the_goal_is_a_goal():
     balls = LooseBalls.from_deflection(deflected_paths(hit.contact, hit.v_out, consts), [0.6], [1.0], True)
     race = loose_ball_race(FrameFuture(scene), balls, consts)
     assert list(race.exit_line) == ["goal_for"]
-    assert branch_costs.race_outcome_cost(race, "shot", consts, model) == pytest.approx(-100.0, abs=1.0)
+    assert race_cost(race, "shot", consts, model) == pytest.approx(-100.0, abs=1.0)
 
 
 def test_deflection_table_matches_direct_integration():

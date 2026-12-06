@@ -94,6 +94,55 @@ def detect(track: td.Tracking, alive: np.ndarray | None = None) -> list[BallEven
     return out
 
 
+@dataclass(frozen=True)
+class BallContact:
+    """A contact on the ball track: the frame, the nearest player column, the ball position, and the ball velocity
+    before and after (m/s, 3D)."""
+
+    frame: int
+    player: int
+    ball: np.ndarray
+    v_in: np.ndarray
+    v_out: np.ndarray
+
+
+def detect_contacts(track, frames=None) -> list[BallContact]:
+    """Contacts with their 3D ball velocity in and out, for the contact fit (``detect`` gives the touch times): a ball speed or velocity change over 3 m/s within 0.08 s with a player within
+    1.5 m (a deflection can turn the ball without slowing it).
+
+    ``frames`` limits the search to those frames. Velocities are mean differences over 0.12 s before the first and
+    after the last frame of the jump, so the jump frames themselves do not blur them.
+    """
+    ball = np.asarray(track.ball, float)
+    fps = track.fps
+    step = max(1, round(CONTACT_WINDOW * fps))
+    span = max(1, round(0.12 * fps))
+    vel = np.full_like(ball, np.nan)
+    vel[1:] = (ball[1:] - ball[:-1]) * fps
+    same = np.r_[False, track.period[1:] == track.period[:-1]]
+    vel[~same] = np.nan
+    candidates = np.arange(span + 1, len(ball) - step - span - 1) if frames is None else np.asarray(frames)
+    out: list[BallContact] = []
+    last = -(10**9)
+    for f in candidates:
+        if f - last < step + span or f < span + 1 or f + step + span >= len(ball):
+            continue
+        before = vel[f - span + 1 : f + 1]
+        after = vel[f + step + 1 : f + step + span + 1]
+        if np.isnan(before).any() or np.isnan(after).any():
+            continue
+        v_in, v_out = before.mean(axis=0), after.mean(axis=0)
+        if np.linalg.norm(v_out - v_in) < CONTACT_JUMP:
+            continue
+        here = ball[f + step // 2, :2]
+        d = np.linalg.norm(track.pos[f + step // 2] - here, axis=1)
+        if not np.isfinite(d).any() or np.nanmin(d) > CONTACT_RADIUS:
+            continue
+        out.append(BallContact(int(f), int(np.nanargmin(d)), ball[f + step // 2].copy(), v_in, v_out))
+        last = f
+    return out
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # IDSSE clock and events
 # --------------------------------------------------------------------------------------------------------------------

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from halo_sport import stand_ins as branch_costs
+from halo_sport import branch_costs
 from halo_sport.contacts import (
     BAR_Z,
     POST_RADIUS,
@@ -237,6 +237,43 @@ class LooseBallRace:
             exit_last_us=self.exit_last_us[e],
             exit_row=self.exit_row[e],
         )
+
+
+# Exit lines of a ``LooseBallRace`` and the matching ``branch_costs.RaceExit`` line; a ball into a net is a goal.
+_EXIT_LINE = {"far_line": "goal", "own_line": "own_goal", "side_line": "side"}
+_NET_COST = {"goal_for": -100.0, "goal_against": 100.0}
+
+
+def race_cost(race: LooseBallRace, kind: str, consts, model) -> float:
+    """``branch_costs.race_outcome_cost`` of a ``LooseBallRace``: the same masses, with a ball into either net
+    costed as a goal (``-100`` for us, ``+100`` against us)."""
+    exits, net_mass, net_cost = [], 0.0, 0.0
+    for line, point, time, mass, last_us in zip(
+        race.exit_line, race.exit_points, race.exit_times, race.exit_mass, race.exit_last_us, strict=True
+    ):
+        if line in _NET_COST:
+            net_mass += float(mass)
+            net_cost += float(mass) * _NET_COST[line]
+        else:
+            exits.append(
+                branch_costs.RaceExit(
+                    _EXIT_LINE[str(line)], (float(point[0]), float(point[1])), float(time), float(mass), bool(last_us)
+                )
+            )
+    rest = branch_costs.Race(
+        race.future,
+        race.points,
+        race.times,
+        race.p_us,
+        race.p_them,
+        tuple(exits),
+        race.shot_p if kind == "shot" else None,
+    )
+    rest_mass = float(race.p_us.sum() + race.p_them.sum() + sum(ex.mass for ex in exits))
+    if rest_mass + net_mass <= 1e-12:
+        return 0.0
+    rest_cost = branch_costs.race_outcome_cost(rest, kind, consts, model) * rest_mass if rest_mass > 1e-12 else 0.0
+    return (rest_cost + net_cost) / (rest_mass + net_mass)
 
 
 @dataclass(frozen=True)
@@ -625,7 +662,7 @@ class EventTrees:
             # The three loose-ball branches race in one: each path carries its branch's mass.
             loose = sum(branch_mass[j])
             if loose > 1e-9:
-                cost += loose * branch_costs.race_outcome_cost(race.rows(*spans[j]), "pass", consts, model)
+                cost += loose * race_cost(race.rows(*spans[j]), "pass", consts, model)
                 total += loose
             out[j] = max(0.0, cost / total) if total > 1e-12 else 0.0
         return out
@@ -736,7 +773,7 @@ class EventTrees:
                     )
             # The loose-ball branches race in one: each path carries its branch's mass.
             loose = sum(m for _, _, m in spans)
-            cost += loose * branch_costs.race_outcome_cost(replace(race, shot_p=shot_p), "shot", consts, model)
+            cost += loose * race_cost(replace(race, shot_p=shot_p), "shot", consts, model)
             total += loose
         return float(cost / total) if total > 1e-12 else keeper_kick
 
