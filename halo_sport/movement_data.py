@@ -313,7 +313,7 @@ class MatchState:
 @dataclass(frozen=True)
 class Window:
     """One anchor: the scene and context the movement model reads, the real ball path from the anchor, the training
-    features (with the real ball, not the passer, as the ball), and the real future displacements."""
+    features, and the real future displacements."""
 
     scene: Scene
     context: SceneContext
@@ -348,13 +348,9 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     scene = Scene(_team(xy[ia], vel[ia], k[ia], m.is_gk[att]), _team(xy[idf], vel[idf], k[idf], m.is_gk[dfn]), passer)
     ball_vel = (m.ball[a] - m.ball[a - VEL_FRAMES]) * HZ / VEL_FRAMES * np.array([sign, sign, 1.0])
     context = SceneContext(ms.slots[a, att] * sign, ms.slots[a, dfn] * sign, float(ms.clock[a]), ball_vel,
-                           float(m.ball[a, 2]))  # fmt: skip
+                           float(m.ball[a, 2]), ball_xy, on_ball)  # fmt: skip
     feats = player_features(scene, context)
-    if not on_ball:
-        feats[:, 6] = 0.0
     b = ball_features(scene, context)
-    b[:2] = ball_xy / centre - 1  # the ball itself, not the player nearest to it
-    feats[:, 12:14] = (np.concatenate([scene.attackers.pos, scene.defenders.pos]) - ball_xy) / 30.0
     fut = m.ball[a : a + N_FUTURE + 1].astype(float)
     fut_xy = (fut[:, :2] - centre) * sign + centre
     xyz = np.column_stack([fut_xy, fut[:, 2]])
