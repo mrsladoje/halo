@@ -164,7 +164,7 @@ All model metrics: 3 seeds (42, 43, 44), paired 95% bootstrap CI (B = 2,000). Fr
 8. Base, factored `(P, V, C)` prompt only.
 9. Base, few-shot: the factored prompt plus 32 engine-labeled training decisions (DEFAULT) with their full answers (§6.5).
 10. Base, searched prompt: the best prompt an automatic prompt search finds on training decisions, with a fixed budget (§6.5).
-11. Two frontier models at their highest reasoning setting: GPT 5.6 Sol (the best published SportD model) and the strongest Claude model available on Dec 6 (ASSUMPTION: Claude Fable 5.2). Each runs with the neutral, risk-steered, factored, few-shot, and searched prompts, evaluated on M1, M2, M3 (same text format), M4, M5, and M8. On SportD, the published image-input frontier results are reported alongside.
+11. Two frontier models at their highest reasoning setting: GPT 6.2 Astra and Claude Opus 5.5. Each runs with the neutral, risk-steered, factored, few-shot, and searched prompts, evaluated on M1, M2, M3 (same text format), M4, M5, and M8. On SportD, the published image-input frontier results are reported alongside.
 
 The baseline prompts, the few-shot set, the searched prompts, and the held-out eval seed are committed before GRPO Round 1. The writeup cites that commit hash and time, so a reader can check that no baseline changed after training.
 
