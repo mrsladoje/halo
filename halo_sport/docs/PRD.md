@@ -409,8 +409,8 @@ Choose the best option.
 **Quality checks**
 
 - `halo_sport/check_leakage.py`: no exact or near duplicate (< 1.5 m) of any SportD state.
-- Manual review of 50 random rows; a simple probe model flags the 50 highest-loss rows for review (flipped axes, wrong team labels, speed spikes, degenerate options).
-- External engine check: on SkillCorner passing options in the calibration matches, the engine's `P` and `V` are compared with SkillCorner's xPass, xThreat, and EPV (EPV looks at the full scene, so it checks how `V` handles the shape of the defence). The 50 options with the largest disagreement go to manual review. SkillCorner values never become labels.
+- Error analysis (§6.6): a random sample, a residual probe, and a learned shortcut check flag rows for review before SFT.
+- External engine check (a §6.6 detector): on SkillCorner passing options in the calibration matches, the engine's `P` and `V` are compared with SkillCorner's xPass, xThreat, and EPV (EPV looks at the full scene, so it checks how `V` handles the shape of the defence). The 50 options with the largest disagreement go to manual review. SkillCorner values never become labels.
 - Unit test `test_no_hidden_fact_leakage`: no prompt field depends on information outside the decision-maker's perception.
 - Real-pass coverage check: on every real pass in the calibration matches, the played pass must lie within 3 m (DEFAULT) of an aim point the generator offers in that frame. A low coverage rate shows a missing sampling rule.
 - Expert option review: in the same review tool as the Gate 1a expert review, `@mrsladoje` draws the options a player sees on about 60 scenes from the calibration matches. Drawn options that the generator misses become new sampling rules.
@@ -568,7 +568,7 @@ Used for `Inkling-2-Mini`, for `Ministral 3 8B`, and for any model whose environ
 - Update: `use_peft: true`, `loss_type: dr_grpo`, `advantage_method: minmax`, `use_chunked_grpo_logprobs: true`, `kl_beta: 0.02`, `initial_min_log_prob: -0.5`, `max_prompt_length: 1024` (raised only if the probe's p99 on the chosen tokenizer is larger), `max_completion_length: 256`, `learning_rate` per model (below), batch 1 × 16, gradient checkpointing with `use_reentrant: true`, `report_to: none`.
 - The other settings above are the values for `Inkling-2-Mini`. Another model takes the same values on its own Halo offline GRPO example.
 - **GRPO learning rate (both Stage 2 paths).** LoRA needs a higher learning rate than full finetuning, so each model takes the value of its own Halo LoRA GRPO example, not the full-finetune `5.0e-6` of Halo's offline GRPO document: `2.0e-5` for `Inkling-2-Mini` (`examples/grpo/environmental/inkling2/vllm/inkling2-small-exam-qa-attention-lora-ep2.yaml`); `3.0e-6` for `Gemma 4 26B-A4B`, `gpt-oss-20b`, and `Qwen3.6-35B-A3B` (their `*-code-contests-lora-*.yaml` examples, LoRA `r=64`). `Ministral 3 8B` has no Halo GRPO example: `1.0e-5` (DEFAULT). The Gate 1c GRPO smoke test confirms that the KL to the start model rises above 0 within 10 steps.
-- **Adapters (both Stage 2 paths).** The SFT adapter is merged into the base before Stage 2. GRPO trains one new LoRA adapter on the merged model, with the rank, alpha, and target modules of the chosen model's Halo LoRA GRPO example, because the GRPO learning rate comes from that example. Phases 2 and 3 continue this GRPO adapter. The published adapter (§6.6) must reproduce the model on the stock base, so the SFT and GRPO adapters are joined into one exact adapter: per target module, `ΔW = s₁B₁A₁ + s₂B₂A₂ = [s₁B₁, s₂B₂] · [A₁; A₂]`, rank `r_SFT + r_GRPO`, with per-module ranks (`rank_pattern`) where the two adapters target different modules (`halo_sport/join_adapters.py`). Test on 20 prompts: the per-token log-probs of the stock base with the joined adapter match the merged SFT model with the GRPO adapter within 0.01 nats per token (DEFAULT; the merge rounds in bf16). `finetune.eval_command` and the public adapter use the joined adapter.
+- **Adapters (both Stage 2 paths).** The SFT adapter is merged into the base before Stage 2. GRPO trains one new LoRA adapter on the merged model, with the rank, alpha, and target modules of the chosen model's Halo LoRA GRPO example, because the GRPO learning rate comes from that example. Phases 2 and 3 continue this GRPO adapter. The published adapter (§6.7) must reproduce the model on the stock base, so the SFT and GRPO adapters are joined into one exact adapter: per target module, `ΔW = s₁B₁A₁ + s₂B₂A₂ = [s₁B₁, s₂B₂] · [A₁; A₂]`, rank `r_SFT + r_GRPO`, with per-module ranks (`rank_pattern`) where the two adapters target different modules (`halo_sport/join_adapters.py`). Test on 20 prompts: the per-token log-probs of the stock base with the joined adapter match the merged SFT model with the GRPO adapter within 0.01 nats per token (DEFAULT; the merge rounds in bf16). `finetune.eval_command` and the public adapter use the joined adapter.
 - Round 1 uses the phase 1 pool, Round 2 the phase 2 pool, and Round 3 the phase 3 pool of the difficulty curve (below), each from a new seed. Round 3 runs on the same rule as phase 3. Groups with a choice spread < 0.05 are removed after sampling.
 
 **Difficulty curve (`halo_sport/difficulty.py`), for both Stage 2 paths**
@@ -645,7 +645,46 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 - **MMLU, IFEval, GSM8K, and leakage (M6):** 500 stratified MMLU questions, all 541 IFEval prompts with the official checker, 250 GSM8K questions, 3 seeds. These are public third-party benchmarks. If the stock image lacks a package one of them needs, that benchmark runs in our own eval jobs only, and the writeup says so.
 - **`run.command`:** a short stock-Halo run using only scripts and config keys that exist at `base_commit`: `python scripts/training/sft.py <chosen model's stock SFT example, e.g. examples/sft/inkling2/inkling2-mini-1gpu-lora.yaml> --dataset=mrsladoje/halo-kscev-conflation-traps --output_dir=/tmp/halo_run_check --overwrite_output_dir=true --max_steps=2 --report_to=none`. It writes outside the repository tree, supports repeated runs, and is timed from a clean clone on both sides before the final push.
 
-### 6.6 Submission
+### 6.6 Error analysis (`halo_sport/error_analysis.py`)
+
+The engine makes every training label. One engine or data bug teaches the model a wrong rule in thousands of rows. Error analysis finds such bugs with cheap signals and sends only the flagged rows to a person. Every detector runs on the CPU, except one forward pass after SFT.
+
+**Detectors**
+
+| Detector | When | Signal | Flags per run (DEFAULT) |
+| --- | --- | --- | --- |
+| Random sample | Generator, before SFT | Uniform random rows of the SFT corpus | 100 rows, the control for detector precision |
+| Residual probe | Generator, before SFT | Two gradient-boosted tree models (scikit-learn `HistGradientBoostingRegressor`, already in Halo's `uv.lock`, so no package change) predict the engine's `P` and `V` of each option from surface features: pass distance, angle, forward distance, ball type, xT at the aim point, the nearest defender's distance to the ball path, and defenders within 5 m of the aim point. 5-fold, grouped by match. A large out-of-fold error marks an option that the engine labels far from what its surface suggests | 50 options with the largest error |
+| External check | Generator, before SFT | SkillCorner xPass, xThreat, and EPV (§6.2) | 50 options |
+| Learned shortcut check | Generator, Gate 1b | A gradient-boosted classifier sees only option features that need no reading of the players: distance, angle, forward distance, ball type, target kind (teammate, space, goal), xT at the aim point, and list position. It scores each option, and its top score is its pick. 5-fold, grouped by match. It generalizes the 5 simple rules: it finds a lazy rule that nobody wrote down | Gate 1b criterion (§8). On failure, its 50 most confident correct picks show the shortcut |
+| SFT top-loss | After SFT, Gate 2 | One forward pass of the SFT model over the SFT corpus. Per row, the mean token loss on the `p`, `v`, and `c` values only. Each row is seen once in SFT, and rows seen late have a lower loss, so the loss is ranked inside each tenth of the training order. A row whose numbers the model cannot predict from the prompt has a bad label or a fact the prompt does not show | 50 rows |
+| Confident disagreement | End of each GRPO phase | Decisions where at least 14 of 16 valid answers (DEFAULT) choose the same option, that option is not the engine's best, and the gap is sure (`g ≥ 2 · g_min`, §6.4). The promoted checkpoint answers each such decision 16 more times. A decision stays flagged only if the same disagreement holds again, so the reward did not teach it in a full phase. If the model's option is the best in at least 3 of the 12 hidden-state samples (§6.2), the case is a perception close call, not a bug | 30 decisions with the largest gap |
+
+The training-side detectors also exist in §6.3: the engine vs. reality monitor and the expert-disagreement monitor. Their flags go to the same queue.
+
+**Review queue**
+
+- All flags go to one queue in the Gate 1a review tool, each with its detector tag and score. The tool draws the scene on a pitch with the options, speed arrows, and uncertainty circles.
+- **Triage by the agent first.** Data faults need no expert: flipped axes, wrong team labels, speed spikes (over 12 m/s, DEFAULT), offside line errors, NaN, degenerate options (aim point off the pitch, two options with the same aim point and ball type). The agent checks each flag against the raw tracking frame and fixes data faults directly.
+- **Expert rounds.** Flags that need football judgment go to the raters, at most 20 scenes per round (DEFAULT), in three rounds: after the generator, after SFT, and after GRPO Round 1. This is about 20 minutes per round. Each scene uses the Gate 1a flow: a blind pick with "sure" or "not sure" first, then the reveal of the engine's answer. The expert test set (Gate 1a) is never in the queue.
+- **Fix rule.** Each confirmed bug gets a unit test that fails before the fix, a fix in `kscev.py` or the generator, and regenerated affected rows. Fixes from a GRPO round enter the pool of the next phase; the running phase continues, unless the bug touches more than 5% of its pool rows (DEFAULT), when the engine vs. reality action (§6.3) applies.
+- **Engine version.** Every label file and every eval log records the git hash of `kscev.py`. Every model answer (base, prompting baselines, frontier, and checkpoints) is archived. An engine fix after the baselines are frozen rescores all archived answers on the new labels on the CPU. No new model calls are needed, and the frozen prompts and subsets do not change.
+
+**Bug ledger and detector precision**
+
+- `halo_sport/docs/bug_ledger.md` holds one row per confirmed bug: detector, row ID, cause, fix commit, unit test, rows regenerated.
+- **Detector precision:** for each detector, confirmed bugs divided by reviewed flags, with a Wilson 95% CI. The random sample gives the base rate. A detector is useful when its precision is above the base rate.
+- **Label fault rate:** the random sample estimates the share of rows with a fault after all fixes, with a 95% upper bound (zero faults in 100 rows gives at most 3%).
+- The writeup shows the ledger table and the precision of each detector against the random base rate. This is a measured result on how to find label errors in a physics environment, not a claim of clean data.
+
+**Slice report (eval, CPU only)**
+
+- M1 errors split by difficulty band, trap or safe-best, hidden speeds, camera or full-pitch view, option count, pitch third, and the best option's ball type.
+- Each slice: skill with its 95% bootstrap CI for the final model, the SFT model, base with the factored prompt, and the best frontier prompt.
+- A confusion table of the chosen ball type against the best option's ball type.
+- The writeup shows the three weakest slices as "where the model still fails", with one drawn scene each.
+
+### 6.7 Submission
 
 - Manifest `competition/submission.yaml` filled for sections 1, 2, 3, 5, 6 (only partners really used), and 7, with exactly the template's keys and types.
 - `competition/SUBMISSION.md`: one page, the same numbers as the manifest.
