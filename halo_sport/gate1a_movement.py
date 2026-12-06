@@ -1,26 +1,28 @@
 """Gate 1a movement and event-tree checks (PRD §6.1 "Movement and event-tree checks", items 2 to 10).
 
-    python -m halo_sport.gate1a_movement <check> [--model MODULE:FACTORY] [--calibrated MODULE:FACTORY] [--out DIR]
+    python -m halo_sport.gate1a_movement <check> [--model NAME] [--future NAME] [--out DIR]
+    python -m halo_sport.gate1a_movement scoreboard --future learned --scope inner|dev
 
 Each check has a pure decision function (``decide_*``, unit-tested on planted cases) and a runner (``run_*``) that
 builds its inputs from the calibration and development matches, never the held-out ones. Every runner writes
 ``check_<n>.json`` with its state (``pass``, ``fail``, ``waits`` or ``not_applicable``), its bar, its numbers, its log
 and, on a failure, the fallback of PRD §6.1. Bars live in ``halo_sport.gate1a_bars``.
 
-A movement model plugs in as a factory ``MovementQuery -> SceneFuture`` named ``module:callable``; the baselines
-``static`` (``FrameFuture``) and ``constant_velocity`` (``ConstantVelocityFuture``) are built in.
+A future is a factory ``MovementQuery -> SceneFuture``: ``static`` and ``constant_velocity`` are built in,
+``calibrated_physics`` and ``learned`` come from session A's movement module, and ``module:callable`` names any other.
+The scoreboard puts every movement metric of the baselines and one model side by side on one scope.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
 import importlib
+import importlib.util
 import json
 import math
+import subprocess
 import sys
 import time
-from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -29,6 +31,7 @@ from pathlib import Path
 import numpy as np
 
 from halo_sport import gate1a_bars as bars
+from halo_sport import oracle
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc, engine_pass_p, usable
 from halo_sport.decision import DEFENDERS, Frame, PerceptionConstants, perceive, sample_scene
@@ -100,18 +103,9 @@ def _state(ok: bool) -> str:
 
 
 @dataclass(frozen=True)
-class Possession:
-    """One SkillCorner ``player_possession``: frames, the team column value of ``Tracking.team``, how it ended."""
-
-    frame_start: int
-    frame_end: int
-    team: int
-    end_type: str
-
-
-@dataclass(frozen=True)
 class MovementEvent:
-    """A real pass and its end: ``end_frame`` is the next possession's first frame (an arrival or an interception)."""
+    """A real pass and its end: ``end_frame`` is the first touch after the kick, by the receiver (``arrival``) or by
+    an opponent (``interception``)."""
 
     rp: td.RealPass
     end_frame: int
@@ -122,63 +116,44 @@ class MovementEvent:
         return self.rp.match_id
 
 
-def possessions(match_id: str, track: td.Tracking) -> list[Possession]:
-    col = {pid: i for i, pid in enumerate(track.player_ids)}
-    seen: set[str] = set()
-    out = []
-    path = td.SKILLCORNER / "matches" / match_id / f"{match_id}_dynamic_events.csv"
-    with path.open() as f:
-        for row in csv.DictReader(f):
-            if row["event_type"] != "player_possession" or row["event_id"] in seen or row["player_id"] not in col:
-                continue
-            seen.add(row["event_id"])
-            team = int(track.team[col[row["player_id"]]])
-            out.append(Possession(int(row["frame_start"]), int(row["frame_end"]), team, row["end_type"]))
-    return sorted(out, key=lambda p: p.frame_start)
-
-
-def movement_events(match_id: str, track: td.Tracking, max_horizon: float = bars.MAX_HORIZON_S) -> list[MovementEvent]:
-    """Every usable real pass whose next possession starts in the same period within ``max_horizon`` seconds."""
-    poss = possessions(match_id, track)
-    starts = [p.frame_start for p in poss]
-    out = []
-    for rp in td.skillcorner_passes(match_id, track):
-        if not usable(track, rp):
-            continue
-        k = bisect_right(starts, rp.frame)
-        if k == len(poss):
-            continue
-        nxt = poss[k]
-        horizon = (nxt.frame_start - rp.frame) / track.fps
-        if not 0.0 < horizon <= max_horizon or track.period[nxt.frame_start] != track.period[rp.frame]:
-            continue
-        own = nxt.team == track.team[rp.passer]
-        out.append(MovementEvent(rp, nxt.frame_start, "arrival" if own else "interception"))
-    return out
-
-
-def shot_frames(match_id: str, track: td.Tracking) -> dict[int, np.ndarray]:
-    """Frames of every shot, per ``Tracking.team`` value."""
-    shots: dict[int, list[int]] = {0: [], 1: []}
-    for p in possessions(match_id, track):
-        if p.end_type == "shot" and p.team in shots:
-            shots[p.team].append(p.frame_end)
-    return {t: np.array(sorted(v), int) for t, v in shots.items()}
-
-
-def shot_within(shots: np.ndarray, frame: int, fps: float, window: float = bars.SHOT_WINDOW_S) -> bool:
-    k = np.searchsorted(shots, frame, side="right")
-    return bool(k < len(shots) and shots[k] - frame <= window * fps)
-
-
 def track(match_id: str) -> td.Tracking:
     if match_id not in _TRACKS:
-        _TRACKS[match_id] = td.skillcorner_tracking(match_id)
+        idsse = match_id in td.IDSSE_MATCHES
+        _TRACKS[match_id] = td.idsse_tracking(match_id) if idsse else td.skillcorner_tracking(match_id)
     return _TRACKS[match_id]
 
 
+def _samples(match_id: str) -> list[oracle.Sample]:
+    """The oracle's completed passes and clean interceptions of one match, cached as JSON (IDSSE parses its XML)."""
+    cached = OUT / "events" / f"{match_id}.json"
+    if cached.exists():
+        return [oracle.Sample(**d) for d in json.loads(cached.read_text())]
+    tr = track(match_id)
+    found = (
+        oracle.idsse_samples(match_id, tr)
+        if match_id in td.IDSSE_MATCHES
+        else oracle.skillcorner_samples(match_id, tr)
+    )
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_text(json.dumps([asdict(x) for x in found[0]]) + "\n")
+    return found[0]
+
+
+def movement_events(match_id: str, max_horizon: float = bars.MAX_HORIZON_S) -> list[MovementEvent]:
+    """Every completed pass and clean interception of the match (oracle samples) that ends within ``max_horizon``."""
+    tr = track(match_id)
+    out = []
+    for s in _samples(match_id):
+        if not 0 < (s.end_row - s.kick_row) / tr.fps <= max_horizon:
+            continue
+        end = tuple(float(x) for x in oracle.end_point(tr, s))
+        rp = td.RealPass(match_id, s.kick_row, s.passer, s.end_col, s.kind == "pass", False, s.sign, end, end)
+        out.append(MovementEvent(rp, s.end_row, "arrival" if s.kind == "pass" else "interception"))
+    return out
+
+
 def load_events(matches: Sequence[str]) -> list[MovementEvent]:
-    return [e for m in matches for e in movement_events(m, track(m))]
+    return [e for m in matches for e in movement_events(m)]
 
 
 def load_passes(matches: Sequence[str]) -> list[MovementEvent]:
@@ -249,8 +224,8 @@ def build_query(event: MovementEvent) -> MovementQuery:
     rp = event.rp
     tr = track(rp.match_id)
     sm = td.scene_at(tr, rp.frame, rp.passer, rp.attack_sign, fitted_engine().consts, fitted_kinematics())
-    step = max(1, round(BALL_STEP_S * tr.fps))
-    frames = np.arange(rp.frame, min(len(tr.ball), rp.frame + int(bars.MAX_HORIZON_S * tr.fps) + 1), step)
+    offsets = np.unique(np.rint(np.arange(0.0, bars.MAX_HORIZON_S + 1e-9, BALL_STEP_S) * tr.fps).astype(int))
+    frames = rp.frame + offsets[rp.frame + offsets < len(tr.ball)]
     frames = frames[tr.period[frames] == tr.period[rp.frame]]
     ball = tr.ball[frames].astype(float)
     xyz = np.column_stack([_turn(ball[:, :2], rp.attack_sign), ball[:, 2]])
@@ -271,16 +246,35 @@ def constant_velocity_factory(query: MovementQuery) -> SceneFuture:
 
 
 BUILT_IN = {"static": static_factory, "constant_velocity": constant_velocity_factory}
+# Session A's movement sources, through its ``QueryFuture(source, consts)`` adapter over ``MovementQuery``.
+MOVEMENT_SOURCES = {"calibrated_physics": "physics", "learned": "learned"}
+MOVEMENT_ADAPTER = "halo_sport.fit_value_shape"
+_RESOLVED: dict[str, Callable] = {}
+
+
+def available(spec: str) -> bool:
+    """Whether ``spec`` resolves here: A's sources need its module and their fitted files."""
+    if spec in BUILT_IN:
+        return True
+    module = MOVEMENT_ADAPTER if spec in MOVEMENT_SOURCES else spec.partition(":")[0]
+    return importlib.util.find_spec(module) is not None
 
 
 def resolve(spec: str | None):
-    """A built-in factory by name, or ``module:callable``; ``None`` stays ``None``."""
+    """A built-in factory by name, one of A's movement sources by name, or ``module:callable``; ``None`` stays
+    ``None``. Resolved factories are cached per process, so a model loads once per worker."""
     if spec is None:
         return None
     if spec in BUILT_IN:
         return BUILT_IN[spec]
-    module, _, name = spec.partition(":")
-    return getattr(importlib.import_module(module), name)
+    if spec not in _RESOLVED:
+        if spec in MOVEMENT_SOURCES:
+            adapter = importlib.import_module(MOVEMENT_ADAPTER).QueryFuture
+            _RESOLVED[spec] = adapter(MOVEMENT_SOURCES[spec], fitted_engine().consts)
+        else:
+            module, _, name = spec.partition(":")
+            _RESOLVED[spec] = getattr(importlib.import_module(module), name)
+    return _RESOLVED[spec]
 
 
 def _scene_positions(scene: Scene) -> np.ndarray:
@@ -642,13 +636,17 @@ def _realism_job(args) -> tuple[np.ndarray, np.ndarray]:
     return real, pred
 
 
-def realism_features(events, spec: str, workers: int) -> dict[str, np.ndarray]:
-    """Shape features of the real arrival frame (label 1) and the predicted one (label 0) of every event."""
+def realism_features(events, spec: str, workers: int, block_s: float | None = None) -> dict[str, np.ndarray]:
+    """Shape features of the real arrival frame (label 1) and the predicted one (label 0) of every event. Folds group
+    by match, or by match and ``block_s`` time block when a scope holds fewer matches than folds."""
     with ProcessPoolExecutor(workers) as ex:
         pairs = list(ex.map(_realism_job, [(e, spec) for e in events], chunksize=16))
     real = np.array([p[0] for p in pairs])
     pred = np.array([p[1] for p in pairs])
-    groups = np.array([e.match_id for e in events])
+    if block_s is None:
+        groups = np.array([e.match_id for e in events])
+    else:
+        groups = np.array([f"{e.match_id}:{int(e.rp.frame / track(e.match_id).fps // block_s)}" for e in events])
     return {
         "x": np.concatenate([real, pred]),
         "y": np.concatenate([np.ones(len(real)), np.zeros(len(pred))]),
@@ -657,18 +655,60 @@ def realism_features(events, spec: str, workers: int) -> dict[str, np.ndarray]:
     }
 
 
-def decide_realism(oof_scores, labels) -> tuple[str, dict, list[str]]:
-    """Pass when the pooled out-of-fold AUC of the real-vs-predicted classifier is at most 0.65."""
+PROBE = Path(__file__).with_name("realism_probe.py")
+
+
+def run_probe(features: dict[str, np.ndarray], future: str, out_json: Path) -> Path | None:
+    """Runs the offline classifier in a child process (scikit-learn never enters this module); ``None`` when the
+    interpreter has no scikit-learn."""
+    if importlib.util.find_spec("sklearn") is None:
+        return None
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    npz = out_json.with_suffix(".npz")
+    np.savez(npz, future=future, **features)
+    cmd = [sys.executable, str(PROBE), str(npz), "--out", str(out_json)]
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f"realism probe failed on {npz.name}: {done.stderr.strip().splitlines()[-1]}")
+    return out_json
+
+
+def decide_realism(oof_scores, labels, cv_auc: float | None) -> tuple[str, dict, list[str]]:
+    """Pass when the pooled out-of-fold AUC of the real-vs-predicted classifier is at most 0.65 and at least 0.05
+    below constant velocity's on the same passes. Without constant velocity's AUC the check waits."""
     a = auc(np.asarray(oof_scores, float), np.asarray(labels, bool))
-    return _state(a <= bars.REALISM_MAX_AUC), {"auc": a, "n": len(labels)}, [f"classifier AUC {a:.3f}"]
+    numbers = {"auc": a, "constant_velocity_auc": cv_auc, "n": len(labels)}
+    if cv_auc is None:
+        return "waits", numbers, [f"classifier AUC {a:.3f}; constant velocity's AUC is missing"]
+    ok = a <= bars.REALISM_MAX_AUC and a <= cv_auc - bars.REALISM_MIN_MARGIN_VS_CONSTANT_VELOCITY
+    lines = [
+        f"classifier AUC {a:.3f} (bar <= {bars.REALISM_MAX_AUC} and <= constant velocity {cv_auc:.3f} - "
+        f"{bars.REALISM_MIN_MARGIN_VS_CONSTANT_VELOCITY})"
+    ]
+    return _state(ok), numbers, lines
 
 
-def run_realism(path: Path) -> CheckResult:
-    bar = "gradient-boosted classifier, 5-fold grouped by match, AUC <= 0.65"
+def realism_path(out: Path, future: str, tag: str = "gate") -> Path:
+    return out / f"realism_{tag}_{future.replace(':', '_')}.json"
+
+
+def realism_auc(path: Path) -> float | None:
     if not path.exists():
-        return CheckResult(6, "realism", "waits", bar, log=[f"run halo_sport/realism_probe.py first: {path.name}"])
+        return None
     d = json.loads(path.read_text())
-    state, numbers, lines = decide_realism(d["oof"], d["y"])
+    return auc(np.asarray(d["oof"], float), np.asarray(d["y"], bool))
+
+
+def run_realism(out: Path, future: str) -> CheckResult:
+    bar = (
+        "gradient-boosted classifier on the 5 non-training matches, 5-fold grouped by match: AUC <= 0.65 and >= 0.05 "
+        "below constant velocity's"
+    )
+    path = realism_path(out, future)
+    if not path.exists():
+        return CheckResult(6, "realism", "waits", bar, log=[f"run realism-features and the probe first: {path.name}"])
+    d = json.loads(path.read_text())
+    state, numbers, lines = decide_realism(d["oof"], d["y"], realism_auc(realism_path(out, "constant_velocity")))
     numbers.update({"future": d.get("future"), "fold_aucs": d.get("fold_aucs")})
     return CheckResult(6, "realism", state, bar, numbers, lines)
 
@@ -737,8 +777,14 @@ def _write_pair(path_a: Path, a, path_b: Path, b) -> tuple[Path, Path]:
 
 
 def anticipation_gap(event: MovementEvent, factory: Factory) -> float | None:
-    """Mean over defenders of (displacement toward the real destination) minus (displacement toward the mirrored,
-    unplayed destination) in the first ``ANTICIPATION_WINDOW_S``, each under its own option's future."""
+    """Mean over defenders of (reaction to the played option) minus (reaction to the mirrored, unplayed option).
+
+    From the same frame, each defender's predicted displacement over ``ANTICIPATION_WINDOW_S`` under the played ball
+    path and under the path mirrored across ``y = y_passer``. His reaction to an option is that displacement minus the
+    mean of the two, projected toward the option's destination, so everything both options share (the frame
+    velocities, a static or constant-velocity future) cancels exactly. ``None`` when the mirrored destination is off
+    the pitch.
+    """
     q = build_query(event)
     dest = _ball_at(q, event.end_frame)
     mirrored = np.array([dest[0], 2 * q.scene.ball[1] - dest[1]])
@@ -746,17 +792,18 @@ def anticipation_gap(event: MovementEvent, factory: Factory) -> float | None:
         return None
     t = bars.ANTICIPATION_WINDOW_S
     start = q.scene.defenders.pos
-    toward = []
-    for query, target in ((q, dest), (q.mirrored_ball(), mirrored)):
-        moved = factory(query).at(t).defenders.pos - start
+    moved = [factory(query).at(t).defenders.pos - start for query in (q, q.mirrored_ball())]
+    mean = (moved[0] + moved[1]) / 2
+    reaction = []
+    for move, target in zip(moved, (dest, mirrored), strict=True):
         u = target - start
         u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9)
-        toward.append(np.sum(moved * u, axis=1))
-    return float(np.mean(toward[0] - toward[1]))
+        reaction.append(np.sum((move - mean) * u, axis=1))
+    return float(np.mean(reaction[0] - reaction[1]))
 
 
 def decide_anticipation(gaps, groups=None) -> tuple[str, dict, list[str]]:
-    """Pass when the 95% CI of the mean gap (played minus unplayed destination) contains 0."""
+    """Pass when the 95% CI of the mean gap (played minus unplayed reaction) contains 0."""
     gaps = np.asarray(gaps, float)
     ci = paired_bootstrap(lambda i: float(gaps[i].mean()), len(gaps), groups)
     return _state(ci.contains_zero), {"mean_gap_m": ci, "n": len(gaps)}, [f"mean gap {ci.as_list()} m"]
@@ -986,6 +1033,171 @@ def run_speed(events, label_spec: str | None, decisions: int = 200, seed: int = 
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# Scoreboard: every movement metric for every future, on one scope
+# --------------------------------------------------------------------------------------------------------------------
+
+# The inner-validation matches equal ``movement_data.VAL_MATCHES`` (session A); ``scoreboard`` refuses a mismatch.
+INNER_MATCHES = ("J03WR9", "2006229")
+SCOPES = {"inner": INNER_MATCHES, "dev": td.SC_DEVELOPMENT}
+REALISM_MATCHES = INNER_MATCHES + td.SC_DEVELOPMENT  # no movement model trains on these
+SCOREBOARD_BASELINES = ("static", "constant_velocity", "calibrated_physics")
+REALISM_BLOCK_S = 300.0  # fold groups inside a scope: 5-minute blocks of each match
+GATE_FILES = (3, 4, 5, 8, 9, 10)
+
+
+def _verify_inner_matches() -> None:
+    if importlib.util.find_spec("halo_sport.movement_data") is None:
+        return
+    val = tuple(importlib.import_module("halo_sport.movement_data").VAL_MATCHES)
+    if set(val) != set(INNER_MATCHES):
+        raise ValueError(f"INNER_MATCHES {INNER_MATCHES} differ from movement_data.VAL_MATCHES {val}: align them")
+
+
+def future_row(events, spec: str, ex: ProcessPoolExecutor, workers: int, realism_json: Path | None) -> dict:
+    """Check 2, 6 and 7 metrics of one future on ``events``."""
+    rows = [
+        r for part in ex.map(_errors_job, [(i, e, spec) for i, e in enumerate(events)], chunksize=16) for r in part
+    ]
+    summary = summarize_errors(rows)
+    lo, hi = bars.FDE_BAR_BAND
+    band = [r for r in rows if lo < r.horizon <= hi]
+    gaps = [g for g in ex.map(_anticipation_job, [(e, spec) for e in events], chunksize=16) if g is not None]
+    _, anticipation, _ = decide_anticipation(gaps)
+    row = {
+        "fde_1_3s": summary["fde_bar_band"],
+        "ade_1_3s": float(np.mean([r.ade for r in band])) if band else math.nan,
+        "fde_by_band": {k: v["all"].get("fde") for k, v in summary["bands"].items()},
+        "fde_by_role_1_3s": _role_fde(band),
+        "coverage_2_sigma": summary["coverage"],
+        "anticipation_gap_m": anticipation["mean_gap_m"].as_list(),
+        "players_1_3s": summary["players_in_bar_band"],
+    }
+    if realism_json is not None:
+        feats = realism_features(events, spec, workers, REALISM_BLOCK_S)
+        got = run_probe(feats, spec, realism_json)
+        row["realism_auc"] = realism_auc(got) if got else None
+    return row
+
+
+def _role_fde(rows: Sequence[PlayerError]) -> dict:
+    roles = sorted({r.role for r in rows})
+    return {k: round(float(np.mean([r.fde for r in rows if r.role == k])), 3) for k in roles}
+
+
+def scoreboard_verdicts(table: dict, model: str) -> dict:
+    """The model's state on each movement bar, with the baselines of the same table."""
+    m = table.get(model)
+    cv = table["constant_velocity"]
+    physics = table.get("calibrated_physics")
+    if m is None:
+        return {}
+    acc, acc_lines = decide_movement_accuracy(
+        m["fde_1_3s"], cv["fde_1_3s"], physics["fde_1_3s"] if physics else None, m["coverage_2_sigma"]
+    )
+    out = {"2_movement_accuracy": {"state": acc, "log": acc_lines}}
+    low, high = m["anticipation_gap_m"][1:]
+    out["7_anticipation"] = {"state": _state(low <= 0.0 <= high), "log": [f"gap CI [{low:.3f}, {high:.3f}] m"]}
+    if m.get("realism_auc") is not None and cv.get("realism_auc") is not None:
+        a, c = m["realism_auc"], cv["realism_auc"]
+        ok = a <= bars.REALISM_MAX_AUC and a <= c - bars.REALISM_MIN_MARGIN_VS_CONSTANT_VELOCITY
+        out["6_realism"] = {"state": _state(ok), "log": [f"AUC {a:.3f} vs constant velocity {c:.3f}"]}
+    return out
+
+
+def gate_files(out: Path) -> dict:
+    """State and log of the latest ``check_<n>.json`` of the checks the scoreboard does not recompute."""
+    got = {}
+    for n in GATE_FILES:
+        path = out / f"check_{n}.json"
+        if path.exists():
+            d = json.loads(path.read_text())
+            got[str(n)] = {"name": d["name"], "state": d["state"], "log": d["log"]}
+    return got
+
+
+def scoreboard_markdown(board: dict) -> str:
+    futures = list(board["futures"])
+    t = board["futures"]
+
+    def cell(name, key, fmt="{:.3f}"):
+        v = t[name].get(key)
+        if v is None or (isinstance(v, float) and math.isnan(v)):
+            return "–"
+        if isinstance(v, list):
+            return f"{v[0]:+.3f} [{v[1]:+.3f}, {v[2]:+.3f}]"
+        return fmt.format(v)
+
+    lines = [
+        f"# Gate 1a movement scoreboard: {board['scope']} ({', '.join(board['matches'])})",
+        "",
+        f"{board['events']} passes and interceptions within 4 s; detected players only. Bars: `halo_sport/gate1a_bars.py`.",
+        "",
+        "| Metric | " + " | ".join(futures) + " | Bar (model) |",
+        "|---|" + "---|" * len(futures) + "---|",
+    ]
+    bar_text = {
+        "fde_1_3s": "≤ 0.60 × constant velocity and ≤ 0.80 × calibrated physics",
+        "ade_1_3s": "reported",
+        "coverage_2_sigma": "0.86 ± 0.04",
+        "realism_auc": "≤ 0.65 and ≤ constant velocity − 0.05",
+        "anticipation_gap_m": "95% CI contains 0",
+    }
+    names = {
+        "fde_1_3s": "FDE 1–3 s (m)",
+        "ade_1_3s": "ADE 1–3 s (m)",
+        "coverage_2_sigma": "2-σ coverage",
+        "realism_auc": "Realism AUC",
+        "anticipation_gap_m": "Anticipation gap (m)",
+    }
+    for key in ("fde_1_3s", "ade_1_3s", "coverage_2_sigma", "realism_auc", "anticipation_gap_m"):
+        lines.append(f"| {names[key]} | " + " | ".join(cell(f, key) for f in futures) + f" | {bar_text[key]} |")
+    for b in board["futures"][futures[0]]["fde_by_band"]:
+        values = " | ".join(f"{t[f]['fde_by_band'][b]:.3f}" if t[f]["fde_by_band"][b] else "–" for f in futures)
+        lines.append(f"| FDE {b} (m) | {values} | reported |")
+    if board["verdicts"]:
+        lines += ["", f"Model `{board['model']}`:", ""]
+        lines += [
+            f"- Check {k.replace('_', ' ', 1)}: **{v['state']}** ({'; '.join(v['log'])})"
+            for k, v in board["verdicts"].items()
+        ]
+    if board["gate_files"]:
+        lines += ["", "Latest gate runs of the other checks (not recomputed here):", ""]
+        lines += [
+            f"- Check {n} {d['name']}: {d['state']} ({'; '.join(d['log'])})" for n, d in board["gate_files"].items()
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def run_scoreboard(scope: str, model: str, workers: int, out: Path, limit: int | None = None) -> dict:
+    """Every movement metric of the baselines and ``model`` on one scope (never the held-out matches)."""
+    _verify_inner_matches()
+    matches = SCOPES[scope]
+    events = load_events(matches)[:limit] if limit else load_events(matches)
+    futures = [f for f in (*SCOREBOARD_BASELINES, model) if available(f)]
+    table = {}
+    with ProcessPoolExecutor(workers) as ex:
+        for f in dict.fromkeys(futures):
+            start = time.time()
+            table[f] = future_row(events, f, ex, workers, realism_path(out, f, f"scoreboard_{scope}"))
+            _say(f"scoreboard {scope} {f}: FDE 1-3 s {table[f]['fde_1_3s']:.3f} m ({time.time() - start:.0f}s)")
+    board = {
+        "scope": scope,
+        "matches": list(matches),
+        "events": len(events),
+        "model": model,
+        "futures": table,
+        "verdicts": scoreboard_verdicts(table, model) if model not in SCOREBOARD_BASELINES else {},
+        "gate_files": gate_files(out),
+        "missing": [f for f in (*SCOREBOARD_BASELINES, model) if f not in table],
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    stem = out / f"scoreboard_{scope}_{model.replace(':', '_')}"
+    stem.with_suffix(".json").write_text(json.dumps(board, indent=1, default=_json_default) + "\n")
+    stem.with_suffix(".md").write_text(scoreboard_markdown(board))
+    return board
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------------------------------------------------
 
@@ -997,14 +1209,17 @@ def _say(text: str) -> None:
 
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("check", choices=["2", "3", "4", "5", "6", "7", "8", "9", "10", "realism-features", "exports"])
-    ap.add_argument("--model", help="movement factory, module:callable (session A)")
-    ap.add_argument("--calibrated", help="calibrated-physics factory, module:callable (session A)")
+    ap.add_argument(
+        "check", choices=["2", "3", "4", "5", "6", "7", "8", "9", "10", "realism-features", "exports", "scoreboard"]
+    )
+    ap.add_argument("--model", help="movement future for checks 2 and 3: a name (learned) or module:callable")
+    ap.add_argument("--calibrated", default="calibrated_physics", help="calibrated-physics future for check 2")
     ap.add_argument("--movement-p", help="movement-based pass P, module:callable(engine, query, future, rp)")
     ap.add_argument(
         "--label", help="label function for checks 8 and 10, module:callable(engine, scene, options, seed)"
     )
-    ap.add_argument("--future", default="constant_velocity", help="future for checks 6, 7 and the exports")
+    ap.add_argument("--future", default="constant_velocity", help="future of checks 6, 7, the exports, the scoreboard")
+    ap.add_argument("--scope", choices=sorted(SCOPES), default="inner", help="scoreboard matches")
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--limit", type=int, help="first N events only (smoke runs)")
     ap.add_argument("--out", type=Path, default=OUT)
@@ -1016,11 +1231,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         return got[: args.limit] if args.limit else got
 
     c = args.check
+    if c == "scoreboard":
+        board = run_scoreboard(args.scope, args.future, args.workers, args.out, args.limit)
+        sys.stdout.write(scoreboard_markdown(board))
+        _say(f"scoreboard written to {args.out} ({time.time() - start:.0f}s)")
+        return
     if c == "2":
         specs = {
             "static": "static",
             "constant_velocity": "constant_velocity",
-            "calibrated_physics": args.calibrated,
+            "calibrated_physics": args.calibrated if available(args.calibrated) else None,
             "model": args.model,
         }
         result = run_movement_accuracy(events(td.SC_DEVELOPMENT), specs, args.workers)
@@ -1031,7 +1251,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif c == "5":
         result = run_event_shares(args.out / "event_shares.json")
     elif c == "6":
-        result = run_realism(args.out / f"realism_{args.future.replace(':', '_')}.json")
+        result = run_realism(args.out, args.future)
     elif c == "7":
         result = run_anticipation(events(td.SC_DEVELOPMENT), args.future, args.workers)
     elif c == "8":
@@ -1041,11 +1261,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif c == "10":
         result = run_speed(events(td.SC_DEVELOPMENT), args.label)
     elif c == "realism-features":
-        feats = realism_features(events(td.SC_CALIBRATION + td.SC_DEVELOPMENT), args.future, args.workers)
-        path = args.out / f"realism_features_{args.future.replace(':', '_')}.npz"
-        args.out.mkdir(parents=True, exist_ok=True)
-        np.savez(path, future=args.future, **feats)
-        _say(f"wrote {path} ({len(feats['y'])} rows, {time.time() - start:.0f}s)")
+        feats = realism_features(events(REALISM_MATCHES), args.future, args.workers)
+        got = run_probe(feats, args.future, realism_path(args.out, args.future))
+        _say(f"realism {args.future}: {got or 'needs scikit-learn'} ({time.time() - start:.0f}s)")
         return
     else:
         factory = resolve(args.future)

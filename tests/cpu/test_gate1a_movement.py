@@ -236,8 +236,29 @@ def test_event_shares_must_lie_inside_the_measured_ci(tmp_path):
 def test_realism_passes_a_classifier_at_chance_and_fails_a_separating_one():
     rng = np.random.default_rng(6)
     y = np.repeat([1, 0], 300)
-    assert g.decide_realism(rng.random(600), y)[0] == "pass"
-    assert g.decide_realism(y + rng.normal(0, 0.3, 600), y)[0] == "fail"
+    assert g.decide_realism(rng.random(600), y, cv_auc=0.62)[0] == "pass"
+    assert g.decide_realism(y + rng.normal(0, 0.3, 600), y, cv_auc=0.99)[0] == "fail"  # above 0.65
+
+
+def test_realism_must_also_beat_constant_velocity_by_the_margin():
+    rng = np.random.default_rng(10)
+    y = np.repeat([1, 0], 2000)
+    scores = y * 0.5 + rng.normal(0, 1, 4000)  # AUC about 0.64
+    state, numbers, _ = g.decide_realism(scores, y, cv_auc=0.66)
+    assert numbers["auc"] < bars.REALISM_MAX_AUC and state == "fail"  # only about 0.02 below constant velocity
+    assert g.decide_realism(scores, y, cv_auc=0.72)[0] == "pass"
+    assert g.decide_realism(scores, y, cv_auc=None)[0] == "waits"
+
+
+def test_run_realism_reads_the_model_and_constant_velocity_probes(tmp_path):
+    y = np.repeat([1.0, 0.0], 50)
+    for future, oof in (("learned", np.full(100, 0.5)), ("constant_velocity", y)):
+        g.realism_path(tmp_path, future).write_text(
+            json.dumps({"future": future, "oof": oof.tolist(), "y": y.tolist()})
+        )
+    result = g.run_realism(tmp_path, "learned")
+    assert result.state == "pass" and result.numbers["constant_velocity_auc"] == 1.0
+    assert g.run_realism(tmp_path, "missing").state == "waits"
 
 
 def test_shape_features_read_the_scene(event):
@@ -263,8 +284,8 @@ def test_realism_probe_separates_shifted_shapes_offline():
     oof_same, _ = out_of_fold(same, y, groups)
     shifted = same + y[:, None] * 1.5
     oof_shifted, _ = out_of_fold(shifted, y, groups)
-    assert g.decide_realism(oof_same, y)[0] == "pass"
-    assert g.decide_realism(oof_shifted, y)[0] == "fail"
+    assert g.decide_realism(oof_same, y, cv_auc=0.7)[0] == "pass"
+    assert g.decide_realism(oof_shifted, y, cv_auc=0.7)[0] == "fail"
 
 
 def test_ghost_test_export_hides_the_key(event, tmp_path):
@@ -284,25 +305,33 @@ def test_ghost_test_export_hides_the_key(event, tmp_path):
 
 
 @dataclass(frozen=True)
-class _LeakyFuture:
-    """Moves every defender 2 m toward the real ball destination, read from the tracking after the release: the
-    leak a model trained on played passes can learn."""
+class _ReactingFuture:
+    """Moves every defender toward the destination of its own query's ball path: ``played`` metres when that path is
+    the real one (read from the tracking after the release), ``unplayed`` metres when it is not."""
 
     query: g.MovementQuery
+    played: float
+    unplayed: float
 
     def at(self, t):
         s = self.query.scene
-        dest = g._turn(self.query.track.ball[END, :2], self.query.attack_sign)
+        k = int(np.argmin(np.abs(self.query.ball_times - (END - RELEASE) / FPS)))
+        dest = self.query.ball_xyz[k, :2]
+        real = g._turn(self.query.track.ball[END, :2], self.query.attack_sign)
+        size = self.played if np.allclose(dest, real) else self.unplayed
         d = s.defenders
         u = dest - d.pos
         u /= np.linalg.norm(u, axis=1, keepdims=True)
-        moved = Team(d.pos + u * 2.0 * min(t, 1.0), d.vel, d.top_speed, d.max_acc, d.max_dec, d.is_gk)
+        moved = Team(d.pos + d.vel * t + u * size * min(t, 1.0), d.vel, d.top_speed, d.max_acc, d.max_dec, d.is_gk)
         return Scene(s.attackers, moved, s.passer)
 
 
-def test_anticipation_probe_flags_a_model_that_knows_the_played_pass(event):
-    assert g.anticipation_gap(event, g.static_factory) == pytest.approx(0.0)
-    assert g.anticipation_gap(event, _LeakyFuture) > 0.1
+def test_anticipation_probe_flags_a_model_that_reacts_more_to_the_played_pass(event):
+    # Everything both options share cancels: the frame velocities and the baselines give exactly 0.
+    assert g.anticipation_gap(event, g.static_factory) == 0.0
+    assert g.anticipation_gap(event, g.constant_velocity_factory) == 0.0
+    assert g.anticipation_gap(event, lambda q: _ReactingFuture(q, 1.0, 1.0)) == pytest.approx(0.0, abs=1e-12)
+    assert g.anticipation_gap(event, lambda q: _ReactingFuture(q, 2.0, 0.5)) > 0.3
     rng = np.random.default_rng(8)
     assert g.decide_anticipation(rng.normal(0, 0.3, 400))[0] == "pass"
     assert g.decide_anticipation(rng.normal(0.3, 0.3, 400))[0] == "fail"
@@ -376,6 +405,54 @@ def test_decision_options_hold_a_shot_near_goal_and_the_nearest_teammates(event)
     assert len(options) == bars.SPEED_OPTIONS  # 9 outfield teammates, far from goal: no shot
     mates = {tuple(p) for i, p in enumerate(scene.attackers.pos) if i != scene.passer and not scene.attackers.is_gk[i]}
     assert all(o.aim in mates for o in options)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Scoreboard
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _row(fde, coverage=None, realism=None, gap=(0.0, -0.1, 0.1)):
+    return {
+        "fde_1_3s": fde,
+        "ade_1_3s": fde / 2,
+        "fde_by_band": {"0-1s": fde / 3, "1-2s": fde},
+        "coverage_2_sigma": coverage,
+        "realism_auc": realism,
+        "anticipation_gap_m": list(gap),
+    }
+
+
+def test_scoreboard_verdicts_judge_the_model_against_the_baselines_of_the_same_table():
+    table = {
+        "static": _row(4.0, realism=0.64),
+        "constant_velocity": _row(2.0, realism=0.62),
+        "calibrated_physics": _row(1.6, realism=0.60),
+        "learned": _row(1.1, coverage=0.87, realism=0.55),
+    }
+    good = g.scoreboard_verdicts(table, "learned")
+    assert {v["state"] for v in good.values()} == {"pass"} and len(good) == 3
+    table["learned"] = _row(1.5, coverage=0.87, realism=0.60, gap=(0.2, 0.1, 0.3))
+    bad = g.scoreboard_verdicts(table, "learned")
+    assert {v["state"] for v in bad.values()} == {"fail"}
+    board = {
+        "scope": "inner",
+        "matches": ["a"],
+        "events": 3,
+        "model": "learned",
+        "futures": table,
+        "verdicts": bad,
+        "gate_files": {},
+    }
+    text = g.scoreboard_markdown(board)
+    assert "| FDE 1–3 s (m) | 4.000 | 2.000 | 1.600 | 1.500 |" in text
+    assert "Check 2 movement_accuracy: **fail**" in text
+
+
+def test_inner_matches_are_calibration_matches_and_scopes_never_hold_held_out_ones():
+    assert set(g.INNER_MATCHES) <= set(td.IDSSE_MATCHES) | set(td.SC_CALIBRATION)
+    for matches in (*g.SCOPES.values(), g.REALISM_MATCHES):
+        assert not set(matches) & set(td.SC_HELD_OUT)
 
 
 if __name__ == "__main__":
