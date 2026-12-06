@@ -1,0 +1,930 @@
+"""Player movement after the kick (PRD §6.1): a learned set transformer picks where each player heads and how hard,
+and the player kinematics execute it. Pure NumPy inference from ``halo_sport/fitted/movement_weights.npz``.
+
+``MovementModel.future`` and ``CalibratedPhysics.future`` return a ``SceneFuture``; ``halo_sport/train_movement.py``
+trains the weights and holds the PyTorch twin of ``rollout``.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import numpy as np
+
+from halo_sport.kscev import (
+    PITCH_X,
+    PITCH_Y,
+    SAMPLE_TIMES,
+    EngineConstants,
+    PassPlan,
+    Scene,
+    Team,
+    _logistic,
+    loss_query_times,
+    reach_time,
+    reach_time_pairs,
+)
+from halo_sport.scene_future import PITCH_MARGIN
+
+FITTED = Path(__file__).parent / "fitted"
+WEIGHTS = FITTED / "movement_weights.npz"
+PHYSICS = FITTED / "movement_physics.json"
+
+# Knot start times (s); the last knot runs to HORIZON_END (DEFAULT).
+KNOTS = (0.0, 0.3, 0.6, 1.0, 1.5, 2.5)
+HORIZON_END = 4.0
+DT = 0.05
+N_MODES = 6
+# Observation delay: the intent of a knot starting at t_k sees ball-path tokens at times <= t_k - TAU_OBS (DEFAULT).
+TAU_OBS = 0.15
+PATH_DT = 0.1
+N_PATH = int(round(HORIZON_END / PATH_DT)) + 1
+# Share of the interception mass or of the "arrives first" contest that puts a defender in the contest set (DEFAULT).
+CONTEST_SHARE = 0.10
+POSSESSION_OURS, POSSESSION_THEIRS, POSSESSION_LOOSE = 0, 1, 2
+# Each knot's intent is a learned offset from where the player's frame velocity would carry him by the knot's end
+# plus GOAL_LEAD seconds, so an untrained network plays constant velocity.
+KNOT_ENDS = KNOTS[1:] + (HORIZON_END,)
+GOAL_LEAD = 0.5
+CLOCK_CAP = 10.0
+MIN_EFFORT = 0.05
+MIN_SPREAD = 0.1
+_REACH_SLACK = 1e-6
+_BISECT_ROUNDS = 12
+
+# Feature columns that change sign under the left-right mirror (y -> 68 - y).
+PLAYER_FEATURES = 14
+PLAYER_MIRROR = (1, 3, 11, 13)
+BALL_FEATURES = 7
+BALL_MIRROR = (1, 4)
+PATH_FEATURES = 10
+PATH_MIRROR = (1, 4)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Inputs
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BallPath:
+    """Ball tokens from the kick: ``times`` ``(T,)``, ``xyz`` ``(T, 3)``, ``vel`` ``(T, 3)``, ``possession`` ``(T,)``
+    (0 our team, 1 the opponent, 2 in flight or loose)."""
+
+    times: np.ndarray
+    xyz: np.ndarray
+    vel: np.ndarray
+    possession: np.ndarray
+
+    @classmethod
+    def from_samples(
+        cls, xyz: np.ndarray, sample_dt: float = DT, control_time: float | None = None, owner: int = POSSESSION_OURS
+    ) -> BallPath:
+        """Tokens every ``PATH_DT`` from a ball path sampled every ``sample_dt``; the ball is loose until
+        ``control_time`` and belongs to ``owner`` from then on (the ball stays where it was controlled)."""
+        xyz = np.asarray(xyz, float)
+        t_src = np.arange(len(xyz)) * sample_dt
+        times = np.arange(N_PATH) * PATH_DT
+        pos = np.stack([np.interp(times, t_src, xyz[:, j]) for j in range(3)], axis=1)
+        possession = np.full(N_PATH, POSSESSION_LOOSE, np.int64)
+        if control_time is not None:
+            held = times >= control_time - 1e-9
+            k = int(np.argmax(held)) if held.any() else N_PATH
+            pos[k:] = np.array([np.interp(control_time, t_src, xyz[:, j]) for j in range(3)])
+            possession[held] = owner
+        vel = np.gradient(pos, PATH_DT, axis=0)
+        return cls(times, pos, vel, possession)
+
+    def mirrored(self) -> BallPath:
+        return BallPath(self.times, _flip_xyz(self.xyz, PITCH_Y), _flip_xyz(self.vel, 0.0), self.possession)
+
+
+@dataclass(frozen=True)
+class SceneContext:
+    """What the scene does not hold: formation slots (each player's offset from his team centroid, averaged over the
+    last 60 s of the same phase), the transition clock (s since the last possession change), the pre-kick ball
+    velocity ``(3,)`` and ball height."""
+
+    att_slot: np.ndarray
+    def_slot: np.ndarray
+    clock: float = CLOCK_CAP
+    ball_vel: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    ball_z: float = 0.0
+
+    @classmethod
+    def from_scene(cls, scene: Scene) -> SceneContext:
+        """Slots from the frame itself, when the caller has no history."""
+        return cls(_centred(scene.attackers.pos), _centred(scene.defenders.pos))
+
+    def mirrored(self) -> SceneContext:
+        flip = np.array([1.0, -1.0])
+        return replace(
+            self,
+            att_slot=self.att_slot * flip,
+            def_slot=self.def_slot * flip,
+            ball_vel=self.ball_vel * np.array([1.0, -1.0, 1.0]),
+        )
+
+
+def _centred(pos: np.ndarray) -> np.ndarray:
+    return pos - pos.mean(axis=0)
+
+
+def _flip_xyz(a: np.ndarray, centre_total: float) -> np.ndarray:
+    out = np.array(a, float)
+    out[..., 1] = centre_total - out[..., 1]
+    return out
+
+
+def mirror_scene(scene: Scene) -> Scene:
+    """The left-right mirror ``y -> 68 - y``, ``vy -> -vy``."""
+    return Scene(_mirror_team(scene.attackers), _mirror_team(scene.defenders), scene.passer)
+
+
+def _mirror_team(team: Team) -> Team:
+    return replace(team, pos=_flip_xyz(team.pos, PITCH_Y), vel=_flip_xyz(team.vel, 0.0))
+
+
+def player_features(scene: Scene, context: SceneContext) -> np.ndarray:
+    """Player tokens ``(n_att + n_def, PLAYER_FEATURES)``, attackers first."""
+    rows = []
+    ball = scene.ball
+    for side, team, slot in ((1.0, scene.attackers, context.att_slot), (-1.0, scene.defenders, context.def_slot)):
+        n = len(team)
+        passer = np.zeros(n)
+        if side > 0:
+            passer[scene.passer] = 1.0
+        rows.append(
+            np.column_stack(
+                [
+                    team.pos[:, 0] / (PITCH_X / 2) - 1,
+                    team.pos[:, 1] / (PITCH_Y / 2) - 1,
+                    team.vel / 8.0,
+                    np.full(n, side),
+                    team.is_gk.astype(float),
+                    passer,
+                    team.top_speed / 8.0 - 1,
+                    team.max_acc / 6.0 - 1,
+                    team.max_dec / 7.0 - 1,
+                    slot / 20.0,
+                    (team.pos - ball) / 30.0,
+                ]
+            )
+        )
+    return np.concatenate(rows)
+
+
+def ball_features(scene: Scene, context: SceneContext) -> np.ndarray:
+    b = scene.ball
+    v = context.ball_vel
+    return np.array(
+        [
+            b[0] / (PITCH_X / 2) - 1,
+            b[1] / (PITCH_Y / 2) - 1,
+            context.ball_z / 3.0,
+            v[0] / 15.0,
+            v[1] / 15.0,
+            v[2] / 5.0,
+            min(context.clock, CLOCK_CAP) / CLOCK_CAP,
+        ]
+    )
+
+
+def path_features(path: BallPath) -> np.ndarray:
+    onehot = np.eye(3)[path.possession]
+    return np.column_stack(
+        [
+            path.xyz[:, 0] / (PITCH_X / 2) - 1,
+            path.xyz[:, 1] / (PITCH_Y / 2) - 1,
+            path.xyz[:, 2] / 3.0,
+            path.vel[:, 0] / 15.0,
+            path.vel[:, 1] / 15.0,
+            path.vel[:, 2] / 5.0,
+            onehot,
+            path.times / HORIZON_END,
+        ]
+    )
+
+
+def knot_visibility(times: np.ndarray, tau_obs: float) -> np.ndarray:
+    """``(n_knots, T)``: knot ``k`` sees the path token at ``times[j]`` only when ``times[j] <= t_k - tau_obs``."""
+    return np.asarray(times)[None, :] <= np.asarray(KNOTS)[:, None] - tau_obs + 1e-9
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Kinematics: the PyTorch twin in ``train_movement.torch_rollout`` repeats these operations one to one
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def knot_of_step(n_steps: int) -> np.ndarray:
+    """The knot whose intent steers step ``s`` (time ``s * DT`` to ``(s + 1) * DT``)."""
+    t = np.arange(n_steps) * DT + 1e-9
+    return np.searchsorted(np.asarray(KNOTS), t, side="right") - 1
+
+
+def kinematic_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT):
+    """One step towards ``goal``: brake the velocity part that does not point at the goal (at most ``dec``), move the
+    part that does towards the wanted speed (up ``effort * acc``, down ``dec``), capped at ``effort * vmax``. A
+    player who is not chasing slows so he can stop at his goal; a chaser runs through at full speed. A player who
+    would pass his goal stops on it."""
+    d = goal - p
+    dist = np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2 + 1e-24)
+    dhat = d / np.maximum(dist, 1e-9)[..., None]
+    good = np.maximum(v[..., 0] * dhat[..., 0] + v[..., 1] * dhat[..., 1], 0.0)
+    bad = v - good[..., None] * dhat
+    bad_speed = np.sqrt(bad[..., 0] ** 2 + bad[..., 1] ** 2 + 1e-24)
+    cut = np.minimum(bad_speed, dec * dt)
+    bad = bad * (1.0 - cut / np.maximum(bad_speed, 1e-9))[..., None]
+    cap = effort * vmax
+    wanted = np.where(chase, cap, np.minimum(cap, np.sqrt(2.0 * dec * dist + 1e-12)))
+    new_good = np.maximum(np.minimum(wanted, good + effort * acc * dt), good - dec * dt)
+    new_good = np.maximum(new_good, 0.0)
+    passes = new_good * dt >= dist
+    new_good = np.where(passes, 0.0, new_good)
+    p_new = np.where(passes[..., None], goal + bad * dt, p + (new_good[..., None] * dhat + bad) * dt)
+    v_new = new_good[..., None] * dhat + bad
+    return p_new, v_new
+
+
+def rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0):
+    """Positions and velocities ``(n_steps + 1, *pos.shape)`` every ``DT`` from the frame.
+
+    ``goals`` ``(n_knots, ..., 2)`` and ``effort`` ``(n_knots, ...)`` per knot. For ``reaction`` seconds every player
+    drifts with his frame velocity.
+    """
+    p = np.array(pos, float)
+    v = np.array(vel, float)
+    ps, vs = [p], [v]
+    knot = knot_of_step(n_steps)
+    for s in range(n_steps):
+        if s * DT < reaction - 1e-9:
+            p = p + v * DT
+        else:
+            k = knot[s]
+            p, v = kinematic_step(p, v, goals[k], effort[k], vmax, acc, dec, chase)
+        ps.append(p)
+        vs.append(v)
+    return np.stack(ps), np.stack(vs)
+
+
+def _interp_steps(track: np.ndarray, t: float) -> np.ndarray:
+    x = t / DT
+    i = min(int(np.floor(x)), len(track) - 2)
+    f = x - i
+    return track[i] * (1 - f) + track[i + 1] * f
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Network (NumPy inference)
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _layer_norm(x, w, b):
+    mu = x.mean(axis=-1, keepdims=True)
+    var = ((x - mu) ** 2).mean(axis=-1, keepdims=True)
+    return (x - mu) / np.sqrt(var + 1e-5) * w + b
+
+
+def _attention(q_in, kv_in, w, prefix: str, heads: int, mask=None):
+    """Multi-head attention; ``mask`` broadcasts to ``(..., Lq, Lk)``, True where a key is visible."""
+    width = q_in.shape[-1]
+    dh = width // heads
+
+    def split(x, transpose=False):
+        x = x.reshape(x.shape[:-1] + (heads, dh))
+        return np.ascontiguousarray(np.moveaxis(x, -3, -1) if transpose else x.swapaxes(-2, -3))
+
+    q = split((q_in @ w[f"{prefix}.wq"] + w[f"{prefix}.bq"]) / np.sqrt(dh))
+    k = split(kv_in @ w[f"{prefix}.wk"] + w[f"{prefix}.bk"], transpose=True)
+    v = split(kv_in @ w[f"{prefix}.wv"] + w[f"{prefix}.bv"])
+    scores = q @ k
+    if mask is not None:
+        scores = np.where(np.expand_dims(mask, -3), scores, np.float32(-1e30))
+    scores -= scores.max(axis=-1, keepdims=True)
+    att = np.exp(scores, out=scores)
+    att /= att.sum(axis=-1, keepdims=True)
+    out = np.ascontiguousarray((att @ v).swapaxes(-2, -3))
+    out = out.reshape(out.shape[:-2] + (width,))
+    return out @ w[f"{prefix}.wo"] + w[f"{prefix}.bo"]
+
+
+def _feed_forward(x, w, prefix: str):
+    h = np.maximum(x @ w[f"{prefix}.w1"] + w[f"{prefix}.b1"], 0.0)
+    return h @ w[f"{prefix}.w2"] + w[f"{prefix}.b2"]
+
+
+def _softplus(x):
+    return np.logaddexp(0.0, x)
+
+
+def _sigmoid(x):
+    return 0.5 + 0.5 * np.tanh(0.5 * x)
+
+
+def weight_shapes(config: dict) -> dict[str, tuple[int, ...]]:
+    """Name and shape of every weight; the PyTorch model in ``train_movement`` is built from this table."""
+    w, ff, k = int(config["width"]), int(config["ff"]), len(KNOTS)
+    shapes: dict[str, tuple[int, ...]] = {
+        "embed.player.w": (PLAYER_FEATURES, w),
+        "embed.player.b": (w,),
+        "embed.ball.w": (BALL_FEATURES, w),
+        "embed.ball.b": (w,),
+        "embed.path.w": (PATH_FEATURES, w),
+        "embed.path.b": (w,),
+        "embed.null": (w,),
+        "embed.knot": (k, w),
+    }
+
+    def norm(name):
+        shapes[f"{name}.w"] = (w,)
+        shapes[f"{name}.b"] = (w,)
+
+    def attention(name):
+        for x in "qkvo":
+            shapes[f"{name}.w{x}"] = (w, w)
+            shapes[f"{name}.b{x}"] = (w,)
+
+    def feed_forward(name):
+        shapes.update({f"{name}.w1": (w, ff), f"{name}.b1": (ff,), f"{name}.w2": (ff, w), f"{name}.b2": (w,)})
+
+    for i in range(int(config["enc_layers"])):
+        norm(f"enc.{i}.ln1")
+        attention(f"enc.{i}.attn")
+        norm(f"enc.{i}.ln2")
+        feed_forward(f"enc.{i}.ff")
+    norm("enc.ln")
+    shapes["mode.w"] = (w, N_MODES)
+    shapes["mode.b"] = (N_MODES,)
+    for i in range(int(config["dec_layers"])):
+        norm(f"dec.{i}.ln1")
+        attention(f"dec.{i}.cross")
+        norm(f"dec.{i}.ln2")
+        attention(f"dec.{i}.self")
+        norm(f"dec.{i}.ln3")
+        feed_forward(f"dec.{i}.ff")
+    norm("dec.ln")
+    shapes["head.w"] = (w, N_MODES * 5)
+    shapes["head.b"] = (N_MODES * 5,)
+    return shapes
+
+
+DEFAULT_CONFIG = {"width": 64, "ff": 256, "heads": 4, "enc_layers": 3, "dec_layers": 2, "tau_obs": TAU_OBS,
+                  "goal_scale": 10.0}  # fmt: skip
+
+
+def random_weights(config: dict, seed: int = 0, scale: float = 0.3) -> dict[str, np.ndarray]:
+    """Random weights of the right shapes (norm gains 1): an untrained network for tests."""
+    rng = np.random.default_rng(seed)
+    out = {}
+    for name, shape in weight_shapes(config).items():
+        is_gain = name.endswith(".w") and len(shape) == 1
+        out[name] = np.ones(shape) if is_gain else rng.normal(0.0, scale / np.sqrt(shape[0]), shape)
+    return out
+
+
+@dataclass(frozen=True)
+class Intents:
+    """Per mode ``m``, knot ``k`` and player ``i``: intent target ``goal (M, K, n, 2)``, effort ``(M, K, n)``, spread
+    ``(M, K, n, 2)``; mode probabilities ``(M,)``."""
+
+    goal: np.ndarray
+    effort: np.ndarray
+    spread: np.ndarray
+    prob: np.ndarray
+
+
+@dataclass(frozen=True)
+class Encoded:
+    tokens: np.ndarray
+    prob: np.ndarray
+    scene: Scene
+
+
+class Network:
+    """The set transformer: an encoder over the player tokens and one ball token, a decoder per knot in which the
+    player tokens cross-attend to the causally visible ball-path tokens and then to each other."""
+
+    def __init__(self, weights: dict[str, np.ndarray], config: dict):
+        self.w = {k: np.asarray(v, np.float32) for k, v in weights.items()}
+        self.heads = int(config["heads"])
+        self.enc_layers = int(config["enc_layers"])
+        self.dec_layers = int(config["dec_layers"])
+        self.tau_obs = float(config["tau_obs"])
+        self.goal_scale = float(config["goal_scale"])
+
+    def encode(self, scene: Scene, context: SceneContext) -> Encoded:
+        w = self.w
+        players = player_features(scene, context).astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
+        ball = ball_features(scene, context).astype(np.float32) @ w["embed.ball.w"] + w["embed.ball.b"]
+        x = np.concatenate([players, ball[None]])
+        for i in range(self.enc_layers):
+            h = _layer_norm(x, w[f"enc.{i}.ln1.w"], w[f"enc.{i}.ln1.b"])
+            x = x + _attention(h, h, w, f"enc.{i}.attn", self.heads)
+            x = x + _feed_forward(_layer_norm(x, w[f"enc.{i}.ln2.w"], w[f"enc.{i}.ln2.b"]), w, f"enc.{i}.ff")
+        x = _layer_norm(x, w["enc.ln.w"], w["enc.ln.b"])
+        logits = (x.mean(axis=0) @ w["mode.w"] + w["mode.b"]).astype(float)
+        logits = logits - logits.max()
+        prob = np.exp(logits) / np.exp(logits).sum()
+        return Encoded(x[:-1], prob, scene)
+
+    def decode(self, encs: list[Encoded], paths: list[BallPath]) -> list[Intents]:
+        """Intents for each ball path ``paths[j]`` of scene ``encs[j]`` (all with the same players), in one batch.
+
+        Cross-attention reads the knots and players as one token axis and masks each knot's path tokens;
+        self-attention runs per knot, so each knot's players attend only to each other.
+        """
+        w = self.w
+        n = len(encs[0].tokens)
+        n_knots = len(KNOTS)
+        n_paths = len(paths)
+        # Tokens after the last knot's reveal time are never visible: leave them out.
+        vis = np.stack([knot_visibility(p.times, self.tau_obs) for p in paths])
+        used = vis.any(axis=(0, 1))
+        vis = vis[:, :, used]
+        feats = np.stack([path_features(p)[used] for p in paths]).astype(np.float32)
+        tokens = feats @ w["embed.path.w"] + w["embed.path.b"]
+        null = np.broadcast_to(w["embed.null"], (n_paths, 1, tokens.shape[-1]))
+        mem = np.concatenate([null, tokens], axis=1)
+        vis = np.concatenate([np.ones((n_paths, n_knots, 1), bool), vis], axis=2)
+        cross_mask = np.repeat(vis, n, axis=1)
+        enc_tokens = np.stack([e.tokens for e in encs])
+        x = (enc_tokens[:, None] + w["embed.knot"][None, :, None]).reshape(n_paths, n_knots * n, -1)
+        for i in range(self.dec_layers):
+            h = _layer_norm(x, w[f"dec.{i}.ln1.w"], w[f"dec.{i}.ln1.b"])
+            x = x + _attention(h, mem, w, f"dec.{i}.cross", self.heads, cross_mask)
+            h = _layer_norm(x, w[f"dec.{i}.ln2.w"], w[f"dec.{i}.ln2.b"]).reshape(n_paths, n_knots, n, -1)
+            x = x + _attention(h, h, w, f"dec.{i}.self", self.heads).reshape(x.shape)
+            x = x + _feed_forward(_layer_norm(x, w[f"dec.{i}.ln3.w"], w[f"dec.{i}.ln3.b"]), w, f"dec.{i}.ff")
+        x = _layer_norm(x, w["dec.ln.w"], w["dec.ln.b"])
+        out = (x @ w["head.w"] + w["head.b"]).astype(float).reshape(n_paths, n_knots, n, N_MODES, 5)
+        out = np.moveaxis(out, 3, 1)  # (paths, M, K, n, 5)
+        pos = np.stack([np.concatenate([e.scene.attackers.pos, e.scene.defenders.pos]) for e in encs])
+        vel = np.stack([np.concatenate([e.scene.attackers.vel, e.scene.defenders.vel]) for e in encs])
+        lead = (np.asarray(KNOT_ENDS) + GOAL_LEAD)[None, None, :, None, None]
+        goal = pos[:, None, None] + vel[:, None, None] * lead + self.goal_scale * out[..., :2]
+        effort = np.clip(_sigmoid(out[..., 2]), MIN_EFFORT, 1.0)
+        spread = MIN_SPREAD + _softplus(out[..., 3:5])
+        return [Intents(goal[j], effort[j], spread[j], encs[j].prob) for j in range(n_paths)]
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Mirror averaging
+# --------------------------------------------------------------------------------------------------------------------
+
+_PERMS = np.array(list(itertools.permutations(range(N_MODES))))
+
+
+def _mirror_intents(it: Intents) -> Intents:
+    return Intents(_flip_xyz(it.goal, PITCH_Y), it.effort, it.spread, it.prob)
+
+
+def merge_mirror(own: Intents, back: Intents) -> Intents:
+    """Average the scene's modes with the mirrored-back modes of its mirror.
+
+    Modes are paired by the best assignment on the first knot's intents and ordered by probability, the first knot's
+    mean intent breaking ties. Both use only the first knot, which sees no ball motion, so the pairing and order are
+    the same for every option of a decision; the scene and its mirror get mirrored results.
+    """
+    a, b = own.goal[:, 0], back.goal[:, 0]
+    cost = ((a[:, None] - b[None]) ** 2).sum(axis=(-1, -2))
+    perm = _PERMS[int(np.argmin(cost[np.arange(N_MODES)[None], _PERMS].sum(axis=1)))]
+    goal = (own.goal + back.goal[perm]) / 2
+    effort = (own.effort + back.effort[perm]) / 2
+    spread = (own.spread + back.spread[perm]) / 2
+    prob = (own.prob + back.prob[perm]) / 2
+    tie = np.abs(goal[:, 0, :, 1] - PITCH_Y / 2).mean(axis=1) + goal[:, 0, :, 0].mean(axis=1)
+    order = np.lexsort((tie, -np.round(prob, 12)))
+    return Intents(goal[order], effort[order], spread[order], prob[order])
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Futures
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Draw:
+    """One hidden-state sample's draws, shared by every option (common random numbers): ``u`` picks the scene mode,
+    ``z`` ``(n_att + n_def, 2)`` is the per-player standard normal noise on the intents."""
+
+    u: float
+    z: np.ndarray | None = None
+
+
+@dataclass(frozen=True)
+class Contest:
+    """A contest player: ``side`` 0 attackers, 1 defenders; he chases ``point`` at full effort."""
+
+    side: int
+    index: int
+    point: tuple[float, float]
+
+
+class PlannedFuture:
+    """One option's future: the players' rolled-out tracks every ``DT``; ``at(t)`` gives ``Ŝ(t)``.
+
+    Every returned position lies within ``PITCH_MARGIN`` of the pitch and is reachable from the frame within ``t``
+    by the reach-time model: a position out of reach is moved back towards the player's drift point until it is in
+    reach. ``prefetch`` runs that check for many futures and times in one batch.
+    """
+
+    def __init__(self, scene: Scene, pos: np.ndarray, vel: np.ndarray, plan: tuple, consts: EngineConstants):
+        self.scene = scene
+        self.consts = consts
+        self.track_pos = pos
+        self.track_vel = vel
+        self.plan = plan  # (goal (K, n, 2), effort (K, n), chase (n,)): rolls the tracks on past their end
+        self.mixture: tuple | None = None  # (mode tracks (M, S + 1, n, 2), prob (M,), spread (M, K, n, 2))
+        self._cache: dict[float, Scene] = {}
+
+    def at(self, t: float) -> Scene:
+        if t <= 0.0:
+            return self.scene
+        if t not in self._cache:
+            prefetch([self], [[t]])
+        return self._cache[t]
+
+    def covariance(self, t: float) -> np.ndarray:
+        """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``:
+        every scene mode's rolled-out position and spread, weighted by its probability. Only for futures built with
+        ``covariance=True``."""
+        if self.mixture is None:
+            raise ValueError("build the future with MovementModel.futures(..., covariance=True)")
+        tracks, prob, spread = self.mixture
+        centre = self.raw(t)[0]
+        knot = int(np.searchsorted(np.asarray(KNOTS), t + 1e-9, side="right") - 1)
+        mu = np.stack([_interp_steps(tr, min(t, (len(tr) - 1) * DT)) for tr in tracks]) - centre
+        var = spread[:, knot] ** 2
+        cov = np.einsum("m,mni,mnj->nij", prob, mu, mu)
+        cov[:, 0, 0] += prob @ var[..., 0]
+        cov[:, 1, 1] += prob @ var[..., 1]
+        return cov
+
+    def raw(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+        """Positions and velocities ``(n_att + n_def, 2)`` at ``t``, before the pitch and reach checks."""
+        if t > (len(self.track_pos) - 1) * DT + 1e-9:
+            team = _joint_team(self.scene)
+            goal, effort, chase = self.plan
+            self.track_pos, self.track_vel = rollout(
+                team.pos, team.vel, goal, effort, team.top_speed, team.max_acc, team.max_dec, chase,
+                int(np.ceil(t / DT - 1e-9)) + 1, self.consts.reaction,
+            )  # fmt: skip
+        return _interp_steps(self.track_pos, t), _interp_steps(self.track_vel, t)
+
+    def _store(self, t: float, p: np.ndarray, v: np.ndarray) -> None:
+        att, dfn = self.scene.attackers, self.scene.defenders
+        n = len(att)
+        self._cache[t] = Scene(
+            replace(att, pos=p[:n], vel=v[:n]), replace(dfn, pos=p[n:], vel=v[n:]), self.scene.passer
+        )
+
+
+def plan_futures(
+    scene: Scene,
+    goal: np.ndarray,
+    effort: np.ndarray,
+    chase: np.ndarray,
+    consts: EngineConstants,
+    t_max: float = HORIZON_END,
+) -> list[PlannedFuture]:
+    """Roll out ``B`` futures of one scene in one batch: ``goal (B, K, n, 2)``, ``effort (B, K, n)``, ``chase
+    (B, n)``."""
+    team = _joint_team(scene)
+    n_steps = max(int(np.ceil(t_max / DT - 1e-9)), 1) + 1
+    p, v = rollout(
+        np.broadcast_to(team.pos, chase.shape + (2,)),
+        np.broadcast_to(team.vel, chase.shape + (2,)),
+        np.moveaxis(goal, 1, 0),
+        np.moveaxis(effort, 1, 0),
+        team.top_speed,
+        team.max_acc,
+        team.max_dec,
+        chase,
+        n_steps,
+        consts.reaction,
+    )
+    return [PlannedFuture(scene, p[:, b], v[:, b], (goal[b], effort[b], chase[b]), consts) for b in range(len(goal))]
+
+
+def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
+    """Compute and cache ``Ŝ(t)`` for every future and each of its ``times`` (all of one scene), with one batched
+    reach check."""
+    rows = [(f, t) for f, ts in zip(futures, times, strict=True) for t in ts if t > 0.0 and t not in f._cache]
+    if not rows:
+        return
+    scene = rows[0][0].scene
+    consts = rows[0][0].consts
+    team = _joint_team(scene)
+    n = len(team)
+    raw = [f.raw(t) for f, t in rows]
+    pos = _clip_pitch(np.stack([r[0] for r in raw])).reshape(-1, 2)
+    t_of = np.repeat([t for _, t in rows], n)
+    who = np.tile(np.arange(n), len(rows))
+    late = reach_time_pairs(team, who, pos, consts.reaction) > t_of + _REACH_SLACK
+    if late.any():
+        idx = np.flatnonzero(late)
+        anchor = _drift_point(team, who[idx], t_of[idx], consts.reaction)
+        lo = np.zeros(len(idx))
+        hi = np.ones(len(idx))
+        for _ in range(_BISECT_ROUNDS):
+            mid = (lo + hi) / 2
+            pts = anchor + mid[:, None] * (pos[idx] - anchor)
+            ok = reach_time_pairs(team, who[idx], pts, consts.reaction) <= t_of[idx] + _REACH_SLACK
+            lo = np.where(ok, mid, lo)
+            hi = np.where(ok, hi, mid)
+        pos[idx] = anchor + lo[:, None] * (pos[idx] - anchor)
+    pos = pos.reshape(len(rows), n, 2)
+    for j, (f, t) in enumerate(rows):
+        f._store(t, pos[j], raw[j][1])
+
+
+def _clip_pitch(p: np.ndarray) -> np.ndarray:
+    return np.clip(p, (-PITCH_MARGIN, -PITCH_MARGIN), (PITCH_X + PITCH_MARGIN, PITCH_Y + PITCH_MARGIN))
+
+
+def _joint_team(scene: Scene) -> Team:
+    a, d = scene.attackers, scene.defenders
+    return Team(
+        np.concatenate([a.pos, d.pos]),
+        np.concatenate([a.vel, d.vel]),
+        np.concatenate([a.top_speed, d.top_speed]),
+        np.concatenate([a.max_acc, d.max_acc]),
+        np.concatenate([a.max_dec, d.max_dec]),
+        np.concatenate([a.is_gk, d.is_gk]),
+    )
+
+
+def _drift_point(team: Team, who: np.ndarray, t: np.ndarray, reaction: float) -> np.ndarray:
+    """A point each player surely reaches by ``t``: straight on along his velocity, at most at his top speed after
+    the reaction delay, cut where that line leaves the pitch margin (the margin box is convex)."""
+    p0, v0 = team.pos[who], team.vel[who]
+    speed = np.hypot(v0[:, 0], v0[:, 1])
+    scale = np.minimum(1.0, team.top_speed[who] / np.maximum(speed, 1e-9))
+    start = p0 + v0 * reaction
+    step = v0 * (scale * np.maximum(np.asarray(t) - reaction, 0.0))[:, None]
+    lo = np.array([-PITCH_MARGIN, -PITCH_MARGIN])
+    hi = np.array([PITCH_X + PITCH_MARGIN, PITCH_Y + PITCH_MARGIN])
+    frac = np.ones(len(who))
+    for j in range(2):
+        end = start[:, j] + step[:, j]
+        safe = np.where(np.abs(step[:, j]) > 1e-12, step[:, j], 1.0)
+        frac = np.where(end > hi[j], np.minimum(frac, (hi[j] - start[:, j]) / safe), frac)
+        frac = np.where(end < lo[j], np.minimum(frac, (lo[j] - start[:, j]) / safe), frac)
+    return _clip_pitch(start + step * np.clip(frac, 0.0, 1.0)[:, None])
+
+
+def _contest_arrays(scene: Scene, goal, effort, contest: list[Contest] | None):
+    """Override the intents of the contest players with their chase points at full effort."""
+    goal = np.array(goal, float)
+    effort = np.array(effort, float)
+    chase = np.zeros(goal.shape[1], bool)
+    for c in contest or []:
+        i = c.index + (len(scene.attackers) if c.side == 1 else 0)
+        goal[:, i] = c.point
+        effort[:, i] = 1.0
+        chase[i] = True
+    return goal, effort, chase
+
+
+class MovementModel:
+    """The learned movement model with mirror averaging. One encoder pass per scene; one decoder batch and one
+    rollout batch for all options of a decision."""
+
+    def __init__(self, network: Network, consts: EngineConstants | None = None):
+        self.network = network
+        self.consts = consts or EngineConstants()
+
+    @classmethod
+    def load(cls, path: Path = WEIGHTS, consts: EngineConstants | None = None) -> MovementModel:
+        with np.load(path, allow_pickle=False) as z:
+            config = json.loads(str(z["config"]))
+            weights = {k: z[k] for k in z.files if k != "config"}
+        return cls(Network(weights, config), consts)
+
+    def encode(self, scene: Scene, context: SceneContext | None = None) -> tuple[Encoded, Encoded]:
+        context = context or SceneContext.from_scene(scene)
+        return self.network.encode(scene, context), self.network.encode(mirror_scene(scene), context.mirrored())
+
+    def intents(self, encoded: tuple[Encoded, Encoded], paths: list[BallPath]) -> list[Intents]:
+        """Mirror-averaged intents for each ball path of one scene."""
+        k = len(paths)
+        both = self.network.decode([encoded[0]] * k + [encoded[1]] * k, paths + [p.mirrored() for p in paths])
+        return [merge_mirror(a, _mirror_intents(b)) for a, b in zip(both[:k], both[k:], strict=True)]
+
+    def futures(
+        self,
+        scene: Scene,
+        paths: list[BallPath],
+        context: SceneContext | None = None,
+        draw: Draw | None = None,
+        contests: list[list[Contest] | None] | None = None,
+        t_max: float = HORIZON_END,
+        encoded: tuple[Encoded, Encoded] | None = None,
+        covariance: bool = False,
+    ) -> list[PlannedFuture]:
+        """One future per ball path, all with the same draw (common random numbers): ``draw.u`` picks the scene
+        mode (the most likely without a draw), and ``draw.z`` times the spread moves every knot's intent.
+        ``covariance=True`` also rolls out every mode, for ``PlannedFuture.covariance``."""
+        encoded = encoded or self.encode(scene, context)
+        contests = contests or [None] * len(paths)
+        intents = self.intents(encoded, paths)
+        goals, efforts, chases = [], [], []
+        for it, contest in zip(intents, contests, strict=True):
+            g, e, c = _contest_arrays(scene, *_pick(it, draw), contest)
+            goals.append(g)
+            efforts.append(e)
+            chases.append(c)
+        futures = plan_futures(scene, np.stack(goals), np.stack(efforts), np.stack(chases), self.consts, t_max)
+        if covariance:
+            for f, it, contest in zip(futures, intents, contests, strict=True):
+                modes = [_contest_arrays(scene, it.goal[m], it.effort[m], contest) for m in range(N_MODES)]
+                rolled = plan_futures(
+                    scene, *(np.stack([x[j] for x in modes]) for j in range(3)), self.consts, max(t_max, HORIZON_END)
+                )
+                f.mixture = (np.stack([r.track_pos for r in rolled]), it.prob, it.spread)
+        return futures
+
+    def future(self, scene: Scene, path: BallPath, **kwargs) -> PlannedFuture:
+        contest = kwargs.pop("contest", None)
+        return self.futures(scene, [path], contests=[contest], **kwargs)[0]
+
+
+def _pick(it: Intents, draw: Draw | None) -> tuple[np.ndarray, np.ndarray]:
+    m = 0 if draw is None else int(min(np.searchsorted(np.cumsum(it.prob), draw.u, side="right"), N_MODES - 1))
+    goal = it.goal[m]
+    if draw is not None and draw.z is not None:
+        goal = goal + it.spread[m] * np.asarray(draw.z)[None]
+    return goal, it.effort[m]
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Calibrated physics: the baseline and fallback
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CalibratedPhysics:
+    """Each team's centroid follows the ball with a gain and a delay per axis (index 0 our team, 1 the opponent).
+    At each knot's end ``t`` a player aims at ``pos + vel min(t, lead) + shift_scale shift(t) + pull (slot - offset)``
+    (his own velocity carried for up to ``lead`` s, the team's ball-driven shift, and a pull towards his slot offset
+    from the centroid), at the effort that covers that distance in ``t``, executed by the same kinematics. The ball is
+    read causally: knot ``k`` sees it only up to ``t_k - tau_obs``."""
+
+    gain: np.ndarray = field(default_factory=lambda: np.array([[0.5, 0.3], [0.5, 0.3]]))
+    delay: np.ndarray = field(default_factory=lambda: np.array([[0.5, 0.5], [0.5, 0.5]]))
+    tau_obs: float = TAU_OBS
+    lead: float = 1.0
+    pull: float = 0.0
+    shift_scale: float = 1.0
+
+    @classmethod
+    def load(cls, path: Path = PHYSICS) -> CalibratedPhysics:
+        d = json.loads(path.read_text())
+        return cls(
+            np.array(d["gain"]),
+            np.array(d["delay"]),
+            float(d.get("tau_obs", TAU_OBS)),
+            float(d["lead"]),
+            float(d["pull"]),
+            float(d["shift_scale"]),
+        )
+
+    def centroid_shift(self, path: BallPath, side: int, t_target: float, t_seen: float) -> np.ndarray:
+        """The centroid's displacement at ``t_target`` from the ball seen up to ``t_seen``."""
+        out = np.zeros(2)
+        for j in range(2):
+            t_ball = float(np.clip(min(t_target - self.delay[side, j], t_seen), 0.0, path.times[-1]))
+            out[j] = self.gain[side, j] * (np.interp(t_ball, path.times, path.xyz[:, j]) - path.xyz[0, j])
+        return out
+
+    def futures(
+        self,
+        scene: Scene,
+        paths: list[BallPath],
+        context: SceneContext | None = None,
+        contests: list[list[Contest] | None] | None = None,
+        consts: EngineConstants | None = None,
+        t_max: float = HORIZON_END,
+    ) -> list[PlannedFuture]:
+        context = context or SceneContext.from_scene(scene)
+        contests = contests or [None] * len(paths)
+        ends = list(KNOTS[1:]) + [HORIZON_END]
+        team = _joint_team(scene)
+        pull = np.concatenate([
+            (t.pos.mean(axis=0) + slot - t.pos) * self.pull
+            for t, slot in ((scene.attackers, context.att_slot), (scene.defenders, context.def_slot))
+        ])  # fmt: skip
+        n_att = len(scene.attackers)
+        goals, efforts, chases = [], [], []
+        for path, contest in zip(paths, contests, strict=True):
+            per_knot, effort = [], []
+            for t_k, t_end in zip(KNOTS, ends, strict=True):
+                shift = np.concatenate([
+                    np.repeat(self.centroid_shift(path, side, t_end, t_k - self.tau_obs)[None], n, axis=0)
+                    for side, n in ((0, n_att), (1, len(scene.defenders)))
+                ])  # fmt: skip
+                g = _clip_pitch(team.pos + team.vel * min(t_end, self.lead) + self.shift_scale * shift + pull)
+                per_knot.append(g)
+                need = np.linalg.norm(g - team.pos, axis=1) / (t_end * team.top_speed)
+                effort.append(np.clip(need, 0.05, 1.0))
+            g, e, c = _contest_arrays(scene, np.stack(per_knot), np.stack(effort), contest)
+            goals.append(g)
+            efforts.append(e)
+            chases.append(c)
+        return plan_futures(scene, np.stack(goals), np.stack(efforts), np.stack(chases), consts or EngineConstants(),
+                            t_max)  # fmt: skip
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Contest players of a pass option
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def contest_players(
+    scene: Scene,
+    path: np.ndarray,
+    samples: np.ndarray,
+    fail_weights: np.ndarray,
+    receiver: int,
+    arrival_sample: int,
+    consts: EngineConstants,
+    share: float = CONTEST_SHARE,
+) -> list[Contest]:
+    """The receiver plus every defender with at least ``share`` of the interception mass or of the "arrives first"
+    contest at the arrival point, each with the point he chases (the receiver: the arrival point; a defender: the
+    path point that carries most of his interception mass, or the arrival point when his contest there is larger).
+
+    ``path`` ``(N_SAMPLES, 3)`` and ``fail_weights`` over ``samples`` are the ones ``evaluate_passes`` used.
+    """
+    xy = path[samples, :2]
+    z = path[samples, 2]
+    t_ball = SAMPLE_TIMES[samples]
+    dfn = scene.defenders
+    k_arr = int(np.searchsorted(samples, arrival_sample))
+    arr_xy = path[arrival_sample, :2]
+    playable = (z <= max(consts.playable_height, consts.keeper_playable_height))[None]
+    t_def = reach_time(dfn, xy, consts.reaction)
+    chance = np.where(playable, _logistic(t_ball[None] - t_def, consts.timing_scale), 0.0)
+    total = chance.sum(axis=0)
+    owned = np.where(total > 1e-12, chance / np.maximum(total, 1e-12), 0.0) * fail_weights[None]
+    owned[:, k_arr + 1 :] = 0.0
+    inter_share = owned.sum(axis=1)
+    t_rec = float(reach_time(_single(scene.attackers, receiver), arr_xy[None], consts.reaction)[0, 0])
+    first_share = 1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)
+    out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])))]
+    for d in np.flatnonzero((inter_share >= share) | (first_share >= share)):
+        point = arr_xy if first_share[d] >= inter_share[d] else xy[int(np.argmax(owned[d]))]
+        out.append(Contest(1, int(d), (float(point[0]), float(point[1]))))
+    return out
+
+
+def _single(team: Team, i: int) -> Team:
+    s = slice(i, i + 1)
+    return Team(team.pos[s], team.vel[s], team.top_speed[s], team.max_acc[s], team.max_dec[s], team.is_gk[s])
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Futures of the pass options of one decision (``Engine(futures=...)``)
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class PassFutures:
+    """Builds ``Ŝ`` for every pass option of a decision from one movement source (the learned model or calibrated
+    physics) and one hidden-state draw shared by all options: the ball follows the option's nominal path to the
+    receiver, the contest players chase their points, and the times ``V`` and ``C`` query are computed in one batch.
+    """
+
+    source: MovementModel | CalibratedPhysics
+    consts: EngineConstants
+    context: SceneContext | None = None
+    draw: Draw | None = None
+
+    def __call__(self, scene: Scene, plans: list[PassPlan]) -> list[PlannedFuture]:
+        arrivals = [float(SAMPLE_TIMES[p.arrival]) for p in plans]
+        paths = [BallPath.from_samples(p.path, DT, t, POSSESSION_OURS) for p, t in zip(plans, arrivals, strict=True)]
+        contests = [
+            contest_players(scene, p.path, p.samples, p.fail_weights, p.receiver, p.arrival, self.consts)
+            for p in plans
+        ]
+        t_max = max(arrivals + [DT])
+        if isinstance(self.source, MovementModel):
+            futures = self.source.futures(scene, paths, self.context, self.draw, contests, t_max)
+        else:
+            futures = self.source.futures(scene, paths, self.context, contests, self.consts, t_max)
+        prefetch(futures, [_query_times(p, t) for p, t in zip(plans, arrivals, strict=True)])
+        return futures
+
+
+def _query_times(plan: PassPlan, arrival: float) -> list[float]:
+    """The arrival time and the loss-quantile times at which ``V`` and ``C`` read ``Ŝ``."""
+    w = np.asarray(plan.fail_weights, float)
+    keep = w > 1e-9
+    times = [arrival]
+    if keep.any():
+        t = SAMPLE_TIMES[np.asarray(plan.samples)[keep]]
+        times += np.unique(loss_query_times(t, w[keep] / w[keep].sum())).tolist()
+    return times
