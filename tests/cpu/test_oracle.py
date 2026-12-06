@@ -4,7 +4,15 @@ import numpy as np
 import pytest
 
 from halo_sport.kscev import ValueModel
-from halo_sport.oracle import SCENES, cluster_bootstrap, concordance, decide, fit_beta
+from halo_sport.oracle import (
+    SCENES,
+    cluster_bootstrap,
+    concordance,
+    decide,
+    fit_beta,
+    fit_offset_logistic,
+    shape_report,
+)
 
 MODEL = ValueModel()
 CAP = 95.0
@@ -94,6 +102,40 @@ def test_fit_beta_recovers_a_known_slope():
     y = rng.random(20000) < 1 / (1 + np.exp(-(-1.0 + 0.3 * centred + offset)))
     _, beta = fit_beta(centred, offset, y.astype(float))
     assert beta == pytest.approx(0.3, abs=0.05)
+
+
+def test_fit_offset_logistic_recovers_two_free_slopes():
+    rng = np.random.default_rng(7)
+    n = 20000
+    cols = np.column_stack([np.log(rng.uniform(0.2, 1.0, n)), rng.normal(0, 2, n)])
+    offset = np.log(rng.uniform(0.01, 0.3, n))
+    y = rng.random(n) < 1 / (1 + np.exp(-(-1.0 - 0.8 * cols[:, 0] + 0.3 * cols[:, 1] + offset)))
+    w = fit_offset_logistic(cols, offset, y.astype(float))
+    assert w[1] == pytest.approx(-0.8, abs=0.15)
+    assert w[2] == pytest.approx(0.3, abs=0.05)
+
+
+def test_shape_report_finds_an_inverted_pc_and_a_planted_arrival_signal():
+    # PC_att lowers the shot chance (gamma < 0) and DB at the true arrival raises it; the frame carries nothing.
+    rng = np.random.default_rng(8)
+    feats, groups = _table(rng, 3000, "pass")
+    feats["pc_true"] = rng.uniform(0.2, 1.0, 3000)
+    z = -2.5 - 1.5 * np.log(feats["pc_true"]) + 0.6 * (feats["count_true"] - 2.5)
+    y = rng.random(3000) < 1 / (1 + np.exp(-z))
+    report = shape_report("pass", feats, y, groups, MODEL, draws=DRAWS)
+    assert report["shapes"]["true"]["coef"]["gamma_true"] < -0.5
+    assert "true" in report["any_shape_beats_xt"]["held_out_match"]
+    assert "frame" not in report["any_shape_beats_xt"]["held_out_match"]
+    assert report["oracle_rule_free_shape"]["held_out_match"]["go"]
+
+
+def test_shape_report_on_noise_beats_nothing_out_of_match():
+    rng = np.random.default_rng(9)
+    feats, groups = _table(rng, 3000, "turnover")
+    y = rng.random(3000) < 0.07
+    report = shape_report("turnover", feats, y, groups, MODEL, draws=DRAWS)
+    assert report["any_shape_beats_xt"]["held_out_match"] == []
+    assert not report["oracle_rule_free_shape"]["held_out_match"]["go"]
 
 
 if __name__ == "__main__":

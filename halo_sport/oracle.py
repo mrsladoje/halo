@@ -61,6 +61,11 @@ MAX_FLIGHT_S = 6.0
 FIELD_PLAYABLE_Z = 2.0
 
 
+def _say(text: str) -> None:
+    sys.stderr.write(f"{text}\n")
+    sys.stderr.flush()
+
+
 @dataclass(frozen=True)
 class Sample:
     """One completed pass (``kind = "pass"``) or turnover (``"turnover"``) on the tracking rows of its match.
@@ -326,17 +331,17 @@ def _log_likelihood(z: np.ndarray, y: np.ndarray) -> float:
     return float(np.sum(y * z - np.logaddexp(0.0, z)))
 
 
-def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> tuple[float, float]:
-    """Logistic regression ``logit P(y) = a + beta * centred + offset`` by Newton steps, each halved until the
-    likelihood rises; returns ``(a, beta)``."""
-    x = np.stack([np.ones_like(centred), centred], axis=1)
-    w = np.zeros(2)
+def fit_offset_logistic(columns: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> np.ndarray:
+    """Logistic regression ``logit P(y) = a + columns @ coef + offset`` by Newton steps, each halved until the
+    likelihood rises; returns ``[a, *coef]``."""
+    x = np.column_stack([np.ones(len(y)), np.asarray(columns, float).reshape(len(y), -1)])
+    w = np.zeros(x.shape[1])
     best = _log_likelihood(offset, y)
     for _ in range(iters):
         z = x @ w + offset
         p = np.exp(-np.logaddexp(0.0, -z))
         grad = x.T @ (y - p)
-        hess = (x * (p * (1 - p))[:, None]).T @ x + 1e-9 * np.eye(2)
+        hess = (x * (p * (1 - p))[:, None]).T @ x + 1e-9 * np.eye(x.shape[1])
         step = np.linalg.solve(hess, grad)
         for _ in range(40):
             got = _log_likelihood(x @ (w + step) + offset, y)
@@ -346,7 +351,13 @@ def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int 
         w, best = w + step, max(best, got)
         if np.abs(step).max() < 1e-10:
             break
-    return float(w[0]), float(w[1])
+    return w
+
+
+def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> tuple[float, float]:
+    """``fit_offset_logistic`` with one column; returns ``(a, beta)``."""
+    a, beta = fit_offset_logistic(centred[:, None], offset, y, iters)
+    return float(a), float(beta)
 
 
 def scores(kind: str, feats: dict[str, np.ndarray], scene: str, y: np.ndarray, model: ValueModel, cap: float):
@@ -443,6 +454,108 @@ def decide(
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# Fitted value shapes (analysis on the saved oracle tables)
+# --------------------------------------------------------------------------------------------------------------------
+
+# Each shape: the scenes whose features enter one joint fit, with xT (or xT_opp) as a fixed offset.
+SHAPES = {
+    "frame": ("frame",),
+    "constant_velocity": ("constant_velocity",),
+    "true": ("true",),
+    "frame+constant_velocity": ("frame", "constant_velocity"),
+    "frame+true": ("frame", "true"),
+}
+
+
+def shape_columns(kind: str, feats: dict[str, np.ndarray], scenes: tuple[str, ...]) -> tuple[np.ndarray, list[str]]:
+    """Free covariates of a shape: per scene ``ln PC_att`` (passes only) and the count minus its xT-cell mean."""
+    x, y = (feats["x"], feats["y"]) if kind == "pass" else (PITCH_X - feats["x"], PITCH_Y - feats["y"])
+    cols, names = [], []
+    for scene in scenes:
+        if kind == "pass":
+            cols.append(np.log(np.clip(feats[f"pc_{scene}"], 1e-6, 1.0)))
+            names.append(f"gamma_{scene}")
+        count = feats[f"count_{scene}"].astype(float)
+        cols.append(count - cell_mean(x, y, count))
+        names.append(f"beta_{scene}")
+    return np.column_stack(cols), names
+
+
+def xt_offset(kind: str, feats: dict[str, np.ndarray], model: ValueModel) -> np.ndarray:
+    base = xt_at(model.xt, feats["x"], feats["y"]) if kind == "pass" else xt_opp_at(model.xt, feats["x"], feats["y"])
+    return np.log(np.maximum(base, 1e-9))
+
+
+def shape_scores(
+    kind: str, feats: dict[str, np.ndarray], scenes: tuple[str, ...], y: np.ndarray, groups: np.ndarray, model
+) -> tuple[dict[str, float], np.ndarray, np.ndarray]:
+    """The fitted coefficients, the in-sample logit, and the leave-one-match-out logit (each match scored by a fit on
+    the other matches)."""
+    cols, names = shape_columns(kind, feats, scenes)
+    offset = xt_offset(kind, feats, model)
+    yf = y.astype(float)
+    w = fit_offset_logistic(cols, offset, yf)
+    inside = w[0] + cols @ w[1:] + offset
+    held = np.empty(len(y))
+    for g in np.unique(groups):
+        test = groups == g
+        wg = fit_offset_logistic(cols[~test], offset[~test], yf[~test])
+        held[test] = wg[0] + cols[test] @ wg[1:] + offset[test]
+    return dict(zip(names, (float(v) for v in w[1:]), strict=True)), inside, held
+
+
+def _gain(a: np.ndarray, b: np.ndarray, y: np.ndarray, groups: np.ndarray, draws: int) -> dict:
+    diff = cluster_bootstrap(a, b, y, groups, draws, SEED)
+    lo_q, hi_q = (1 - CONFIDENCE) / 2, 1 - (1 - CONFIDENCE) / 2
+    return {"gain": concordance(a, y) - concordance(b, y),
+            "ci": [float(np.quantile(diff, lo_q)), float(np.quantile(diff, hi_q))]}  # fmt: skip
+
+
+def shape_report(
+    kind: str, feats: dict[str, np.ndarray], y: np.ndarray, groups: np.ndarray, model, draws: int = BOOTSTRAP_DRAWS
+) -> dict:
+    """Per shape: coefficients, concordance in-sample and leave-one-match-out, the gain over xT alone with its
+    cluster-bootstrap CI; then the PRD oracle rule (true against frame) on the free shape, both ways."""
+    xt_only = xt_offset(kind, feats, model)
+    out = {"xt_only": concordance(xt_only, y), "shapes": {}}
+    fitted = {}
+    for name, scenes in SHAPES.items():
+        coef, inside, held = shape_scores(kind, feats, scenes, y, groups, model)
+        fitted[name] = (inside, held)
+        out["shapes"][name] = {
+            "coef": coef,
+            "concordance": concordance(inside, y),
+            "concordance_held_out_match": concordance(held, y),
+            "gain_over_xt": _gain(inside, xt_only, y, groups, draws),
+            "gain_over_xt_held_out_match": _gain(held, xt_only, y, groups, draws),
+        }
+    rule = {}
+    for way, k in (("in_sample", 0), ("held_out_match", 1)):
+        g = _gain(fitted["true"][k], fitted["frame"][k], y, groups, draws)
+        rule[way] = {**g, "go": bool(g["ci"][0] > 0)}
+    out["oracle_rule_free_shape"] = rule
+    out["any_shape_beats_xt"] = {
+        way: sorted(n for n, r in out["shapes"].items() if r[key]["ci"][0] > 0)
+        for way, key in (("in_sample", "gain_over_xt"), ("held_out_match", "gain_over_xt_held_out_match"))
+    }
+    return out
+
+
+def run_shapes(out_dir: Path) -> dict:
+    """``shape_report`` for ``V`` and ``C`` from the tables a full oracle run saved."""
+    model = ValueModel()
+    report = {}
+    for term, kind in (("V", "pass"), ("C", "turnover")):
+        with np.load(out_dir / f"oracle_{term}.npz") as z:
+            feats = {k: z[k] for k in z.files if k not in ("shot", "match")}
+            y, groups = z["shot"].astype(bool), z["match"]
+        report[term] = shape_report(kind, feats, y, groups, model)
+        _say(f"{term} shapes: {json.dumps(report[term])}")
+    (out_dir / "value_shapes.json").write_text(json.dumps(report, indent=1))
+    return report
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # corner_goal_rate
 # --------------------------------------------------------------------------------------------------------------------
 
@@ -483,11 +596,6 @@ def measure_corner_goal_rate() -> dict:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def _say(text: str) -> None:
-    sys.stderr.write(f"{text}\n")
-    sys.stderr.flush()
-
-
 def calibration_matches() -> list[tuple[str, str]]:
     return [("idsse", m) for m in td.IDSSE_MATCHES] + [("skillcorner", m) for m in td.SC_CALIBRATION]
 
@@ -510,7 +618,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", type=Path, default=td.CACHE / "oracle")
+    ap.add_argument("--shapes-only", action="store_true", help="fit the value shapes on the saved tables only")
     args = ap.parse_args()
+    if args.shapes_only:
+        run_shapes(args.out)
+        return
     args.out.mkdir(parents=True, exist_ok=True)
     consts, kin = fitted_engine()
     model = ValueModel()
