@@ -12,7 +12,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from halo_sport.kscev import GOAL_Y, PITCH_X, PITCH_Y, EngineConstants, ValueModel, turnover_costs, xt_at, xt_opp_at
+from halo_sport.kscev import (
+    GOAL_Y,
+    PITCH_X,
+    PITCH_Y,
+    EngineConstants,
+    Scene,
+    ValueModel,
+    turnover_costs,
+    xt_at,
+    xt_opp_at,
+)
 from halo_sport.scene_future import SceneFuture
 
 # A goal kick is taken from the goal area; 5.5 m is its depth.
@@ -25,13 +35,18 @@ def cost_opp(
     future: SceneFuture, points: np.ndarray, times: np.ndarray, consts: EngineConstants, model: ValueModel
 ) -> np.ndarray:
     """``cost_opp(r, t) = min(cap, 100 xT_opp(r) exp(beta_c OOP(r; S(t))) / Z_c(cell))`` for each point ``(m, 2)`` at
-    its own time ``(m,)``, with the players of ``future.at(t)``. Points that share a time share one scene."""
+    its own time ``(m,)``, with the players of ``future.at(t)``. Points whose times give the same scene object are
+    costed in one batch (each point's cost depends on its own point and scene only)."""
     pts = np.asarray(points, float).reshape(-1, 2)
     ts = np.broadcast_to(np.asarray(times, float), (len(pts),))
     out = np.zeros(len(pts))
+    by_scene: dict[int, tuple[Scene, list[float]]] = {}
     for t in np.unique(ts):
-        rows = ts == t
-        out[rows] = turnover_costs(future.at(float(t)), pts[rows], consts, model)
+        scene = future.at(float(t))
+        by_scene.setdefault(id(scene), (scene, []))[1].append(float(t))
+    for scene, group in by_scene.values():
+        rows = np.isin(ts, group)
+        out[rows] = turnover_costs(scene, pts[rows], consts, model)
     return out
 
 

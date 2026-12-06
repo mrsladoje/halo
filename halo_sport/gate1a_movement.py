@@ -35,7 +35,18 @@ from halo_sport import oracle
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc, engine_pass_p, usable
 from halo_sport.decision import DEFENDERS, Frame, PerceptionConstants, perceive, sample_scene
-from halo_sport.kscev import GOAL_Y, PITCH_X, PITCH_Y, Engine, EngineConstants, Option, OptionLabel, Scene
+from halo_sport.fit_value_shape import QueryFuture
+from halo_sport.kscev import (
+    GOAL_Y,
+    PITCH_X,
+    PITCH_Y,
+    Engine,
+    EngineConstants,
+    Option,
+    OptionLabel,
+    Scene,
+    fitted_constants,
+)
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, wilson
 
@@ -181,13 +192,7 @@ def fitted_engine() -> Engine:
     if not _ENGINE:
         consts = EngineConstants()
         if FITTED.exists():
-            f = json.loads(FITTED.read_text())
-            consts = EngineConstants(
-                reaction=f["reaction"],
-                timing_scale=f["timing_scale"],
-                offside_tolerance=f["offside_tolerance"],
-                pass_p_map=tuple(f["pass_p_map"]),
-            )
+            consts = fitted_constants(json.loads(FITTED.read_text()))
         _ENGINE.append(Engine(consts))
     return _ENGINE[0]
 
@@ -222,16 +227,19 @@ class MovementQuery:
 
 def build_query(event: MovementEvent) -> MovementQuery:
     rp = event.rp
-    tr = track(rp.match_id)
-    sm = td.scene_at(tr, rp.frame, rp.passer, rp.attack_sign, fitted_engine().consts, fitted_kinematics())
+    return query_at(rp.match_id, rp.frame, rp.passer, rp.attack_sign)
+
+
+def query_at(match_id: str, frame: int, kicker: int, attack_sign: int) -> MovementQuery:
+    """The query of a ball kicked by player column ``kicker`` at ``frame`` (a pass or a shot)."""
+    tr = track(match_id)
+    sm = td.scene_at(tr, frame, kicker, attack_sign, fitted_engine().consts, fitted_kinematics())
     offsets = np.unique(np.rint(np.arange(0.0, bars.MAX_HORIZON_S + 1e-9, BALL_STEP_S) * tr.fps).astype(int))
-    frames = rp.frame + offsets[rp.frame + offsets < len(tr.ball)]
-    frames = frames[tr.period[frames] == tr.period[rp.frame]]
+    frames = frame + offsets[frame + offsets < len(tr.ball)]
+    frames = frames[tr.period[frames] == tr.period[frame]]
     ball = tr.ball[frames].astype(float)
-    xyz = np.column_stack([_turn(ball[:, :2], rp.attack_sign), ball[:, 2]])
-    return MovementQuery(
-        sm.scene, tr, rp.frame, rp.attack_sign, sm.att_cols, sm.def_cols, (frames - rp.frame) / tr.fps, xyz
-    )
+    xyz = np.column_stack([_turn(ball[:, :2], attack_sign), ball[:, 2]])
+    return MovementQuery(sm.scene, tr, frame, attack_sign, sm.att_cols, sm.def_cols, (frames - frame) / tr.fps, xyz)
 
 
 Factory = Callable[[MovementQuery], SceneFuture]
@@ -247,9 +255,12 @@ def constant_velocity_factory(query: MovementQuery) -> SceneFuture:
 
 BUILT_IN = {"static": static_factory, "constant_velocity": constant_velocity_factory}
 # Session A's movement sources, through its ``QueryFuture(source, consts)`` adapter over ``MovementQuery``.
-MOVEMENT_SOURCES = {"calibrated_physics": "physics", "learned": "learned"}
-MOVEMENT_ADAPTER = "halo_sport.fit_value_shape"
-MOVEMENT_FILES = {"calibrated_physics": "PHYSICS", "learned": "WEIGHTS"}  # path constants of halo_sport.movement
+MOVEMENT_SOURCES = {"calibrated_physics": "physics", "physics": "physics", "learned": "learned"}
+MOVEMENT_FILES = {
+    "calibrated_physics": "PHYSICS",
+    "physics": "PHYSICS",
+    "learned": "WEIGHTS",
+}  # path constants of halo_sport.movement
 _RESOLVED: dict[str, Callable] = {}
 
 
@@ -258,8 +269,6 @@ def available(spec: str) -> bool:
     if spec in BUILT_IN:
         return True
     if spec in MOVEMENT_SOURCES:
-        if importlib.util.find_spec(MOVEMENT_ADAPTER) is None:
-            return False
         return Path(getattr(importlib.import_module("halo_sport.movement"), MOVEMENT_FILES[spec])).exists()
     return importlib.util.find_spec(spec.partition(":")[0]) is not None
 
@@ -273,8 +282,7 @@ def resolve(spec: str | None):
         return BUILT_IN[spec]
     if spec not in _RESOLVED:
         if spec in MOVEMENT_SOURCES:
-            adapter = importlib.import_module(MOVEMENT_ADAPTER).QueryFuture
-            _RESOLVED[spec] = adapter(MOVEMENT_SOURCES[spec], fitted_engine().consts)
+            _RESOLVED[spec] = QueryFuture(MOVEMENT_SOURCES[spec], fitted_engine().consts)
         else:
             module, _, name = spec.partition(":")
             _RESOLVED[spec] = getattr(importlib.import_module(module), name)
