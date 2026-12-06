@@ -1067,6 +1067,8 @@ _PC_DISC, _PC_DISC_WEIGHTS = _disc_offsets(PC_DISC_RADIUS)
 
 def pitch_control_disc(scene: Scene, point: np.ndarray, consts: EngineConstants) -> float:
     """Mean attacking pitch control over the 5 m disc around ``point`` (DEFAULT): the space after the reception."""
+    if len(scene.defenders) == 0:
+        return 1.0
     pts = np.clip(np.asarray(point, float) + _PC_DISC, (0.0, 0.0), (PITCH_X, PITCH_Y))
     t_att = reach_time(scene.attackers, pts, consts.reaction).min(axis=0)
     t_def = reach_time(scene.defenders, pts, consts.reaction).min(axis=0)
@@ -1080,11 +1082,11 @@ def pass_value(
 
     ``future`` (a ``SceneFuture``) gives ``Ŝ(time)``: DefendersBeaten reads it with the first-touch window, and
     PC_att is the mean over the 5 m disc around the arrival point. Without it both read the frame, with reach times
-    counted from the frame up to the arrival, and PC_att at the arrival point alone.
+    counted from the frame up to the arrival.
     """
     if future is None:
         beaten = defenders_beaten(scene, point, time, consts)
-        control = pitch_control(scene, point, consts)
+        control = pitch_control_disc(scene, point, consts)
     else:
         shape = future.at(time)
         beaten = defenders_beaten(shape, point, consts.touch_time, consts)

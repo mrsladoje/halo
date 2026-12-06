@@ -31,7 +31,6 @@ from halo_sport.kscev import (
     attackers_out_of_position,
     defenders_beaten,
     fit_cell_normalizer,
-    pitch_control,
     pitch_control_disc,
     xt_at,
     xt_cell,
@@ -292,8 +291,7 @@ def shape_counts(job) -> dict | None:
         if ev.completed:
             window = rs.t_end if future is None else consts.touch_time
             out[f"db_{source}"] = defenders_beaten(scene, rs.point, window, consts)
-            control = pitch_control if future is None else pitch_control_disc
-            out[f"pc_{source}"] = control(scene, rs.point, consts)
+            out[f"pc_{source}"] = pitch_control_disc(scene, rs.point, consts)
         else:
             out[f"oop_{source}"] = attackers_out_of_position(scene, rs.point, consts)
     out["y_for"] = ev.shot_for
