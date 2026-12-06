@@ -51,6 +51,7 @@ from halo_sport.movement_data import (
     VAL_MATCHES,
     build_all,
     fit_physics,
+    fit_physics_blend,
 )
 
 CARD = FITTED / "movement_model_card.json"
@@ -456,6 +457,7 @@ def main() -> None:
         build_all(TRAIN_MATCHES + VAL_MATCHES)
     elif args.cmd == "physics":
         fit = fit_physics(TRAIN_MATCHES)
+        fit |= fit_physics_blend(TRAIN_MATCHES, fit["gain"], fit["delay"])
         PHYSICS.write_text(json.dumps(fit, indent=1) + "\n")
         _say(json.dumps(fit))
     else:

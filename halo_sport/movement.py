@@ -767,18 +767,30 @@ def _pick(it: Intents, draw: Draw | None) -> tuple[np.ndarray, np.ndarray]:
 
 @dataclass(frozen=True)
 class CalibratedPhysics:
-    """Each team's centroid follows the ball with a gain and a delay per axis (index 0 our team, 1 the opponent);
-    each player heads to his slot offset from the moving centroid at each knot's end, executed by the same
-    kinematics. The ball is read causally: knot ``k`` sees it only up to ``t_k - tau_obs``."""
+    """Each team's centroid follows the ball with a gain and a delay per axis (index 0 our team, 1 the opponent).
+    At each knot's end ``t`` a player aims at ``pos + vel min(t, lead) + shift_scale shift(t) + pull (slot - offset)``
+    (his own velocity carried for up to ``lead`` s, the team's ball-driven shift, and a pull towards his slot offset
+    from the centroid), at the effort that covers that distance in ``t``, executed by the same kinematics. The ball is
+    read causally: knot ``k`` sees it only up to ``t_k - tau_obs``."""
 
     gain: np.ndarray = field(default_factory=lambda: np.array([[0.5, 0.3], [0.5, 0.3]]))
     delay: np.ndarray = field(default_factory=lambda: np.array([[0.5, 0.5], [0.5, 0.5]]))
     tau_obs: float = TAU_OBS
+    lead: float = 1.0
+    pull: float = 0.0
+    shift_scale: float = 1.0
 
     @classmethod
     def load(cls, path: Path = PHYSICS) -> CalibratedPhysics:
         d = json.loads(path.read_text())
-        return cls(np.array(d["gain"]), np.array(d["delay"]), float(d.get("tau_obs", TAU_OBS)))
+        return cls(
+            np.array(d["gain"]),
+            np.array(d["delay"]),
+            float(d.get("tau_obs", TAU_OBS)),
+            float(d["lead"]),
+            float(d["pull"]),
+            float(d["shift_scale"]),
+        )
 
     def centroid_shift(self, path: BallPath, side: int, t_target: float, t_seen: float) -> np.ndarray:
         """The centroid's displacement at ``t_target`` from the ball seen up to ``t_seen``."""
@@ -800,20 +812,25 @@ class CalibratedPhysics:
         context = context or SceneContext.from_scene(scene)
         contests = contests or [None] * len(paths)
         ends = list(KNOTS[1:]) + [HORIZON_END]
+        team = _joint_team(scene)
+        pull = np.concatenate([
+            (t.pos.mean(axis=0) + slot - t.pos) * self.pull
+            for t, slot in ((scene.attackers, context.att_slot), (scene.defenders, context.def_slot))
+        ])  # fmt: skip
+        n_att = len(scene.attackers)
         goals, efforts, chases = [], [], []
         for path, contest in zip(paths, contests, strict=True):
-            per_knot = []
+            per_knot, effort = [], []
             for t_k, t_end in zip(KNOTS, ends, strict=True):
-                parts = []
-                for side, team, slot in (
-                    (0, scene.attackers, context.att_slot),
-                    (1, scene.defenders, context.def_slot),
-                ):
-                    centre = team.pos.mean(axis=0) + self.centroid_shift(path, side, t_end, t_k - self.tau_obs)
-                    parts.append(_clip_pitch(centre + slot))
-                per_knot.append(np.concatenate(parts))
-            g = np.stack(per_knot)
-            g, e, c = _contest_arrays(scene, g, np.ones(g.shape[:2]), contest)
+                shift = np.concatenate([
+                    np.repeat(self.centroid_shift(path, side, t_end, t_k - self.tau_obs)[None], n, axis=0)
+                    for side, n in ((0, n_att), (1, len(scene.defenders)))
+                ])  # fmt: skip
+                g = _clip_pitch(team.pos + team.vel * min(t_end, self.lead) + self.shift_scale * shift + pull)
+                per_knot.append(g)
+                need = np.linalg.norm(g - team.pos, axis=1) / (t_end * team.top_speed)
+                effort.append(np.clip(need, 0.05, 1.0))
+            g, e, c = _contest_arrays(scene, np.stack(per_knot), np.stack(effort), contest)
             goals.append(g)
             efforts.append(e)
             chases.append(c)

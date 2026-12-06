@@ -11,13 +11,14 @@ import re
 import sys
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
 
 from halo_sport import tracking_data as td
-from halo_sport.kscev import PITCH_X, PITCH_Y, Scene, Team
+from halo_sport.kscev import PITCH_X, PITCH_Y, EngineConstants, Scene, Team
 from halo_sport.movement import (
     FITTED,
     HORIZON_END,
@@ -26,7 +27,9 @@ from halo_sport.movement import (
     POSSESSION_LOOSE,
     POSSESSION_OURS,
     POSSESSION_THEIRS,
+    TAU_OBS,
     BallPath,
+    CalibratedPhysics,
     SceneContext,
     ball_features,
     path_features,
@@ -423,6 +426,11 @@ def build_all(matches) -> None:
 # --------------------------------------------------------------------------------------------------------------------
 
 PHYSICS_DELAYS = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+PHYSICS_LEADS = (0.25, 0.5, 1.0, 2.0, 4.0)
+PHYSICS_PULLS = (0.0, 0.15, 0.3, 0.5)
+PHYSICS_SHIFTS = (0.0, 0.5, 1.0)
+PHYSICS_ANCHORS = 200  # kick anchors per training match for the blend fit
+PHYSICS_TIMES = tuple(np.arange(1, 9) * 0.5)
 
 
 def fit_physics(matches) -> dict:
@@ -461,3 +469,52 @@ def fit_physics(matches) -> dict:
             gain[side, axis], delay[side, axis] = best[1], best[2]
             report[f"side{side}_axis{axis}"] = {"gain": best[1], "delay": best[2], "mse": best[0]}
     return {"gain": gain.tolist(), "delay": delay.tolist(), "fit": report, "matches": list(matches)}
+
+
+def _blend_errors(job) -> np.ndarray:
+    """Summed error and count ``(leads, pulls, shifts, 2)`` of every blend over the kick anchors of one match."""
+    match, gain, delay = job
+    ms = MatchState.build(load_match(match))
+    frames, is_kick = anchors(ms)
+    kicks = frames[is_kick]
+    kicks = kicks[np.linspace(0, len(kicks) - 1, min(PHYSICS_ANCHORS, len(kicks))).astype(int)]
+    consts = EngineConstants(reaction=0.0)
+    out = np.zeros((len(PHYSICS_LEADS), len(PHYSICS_PULLS), len(PHYSICS_SHIFTS), 2))
+    steps = [int(round(t * HZ)) - 1 for t in PHYSICS_TIMES]
+    for a in kicks:
+        w = anchor_window(ms, int(a))
+        if w is None or not w.on_ball:
+            continue
+        pos0 = np.concatenate([w.scene.attackers.pos, w.scene.defenders.pos])
+        for i, lead in enumerate(PHYSICS_LEADS):
+            for j, pull in enumerate(PHYSICS_PULLS):
+                for k, shift in enumerate(PHYSICS_SHIFTS):
+                    phys = CalibratedPhysics(np.asarray(gain), np.asarray(delay), TAU_OBS, lead, pull, shift)
+                    fut = phys.futures(w.scene, [w.path], w.context, [None], consts)[0]
+                    for t, h in zip(PHYSICS_TIMES, steps, strict=True):
+                        m = w.tmask[h]
+                        p = fut.raw(t)[0]
+                        out[i, j, k, 0] += np.linalg.norm(p[m] - pos0[m] - w.target[h][m], axis=1).sum()
+                        out[i, j, k, 1] += m.sum()
+    return out
+
+
+def fit_physics_blend(matches, gain, delay, workers: int = 6) -> dict:
+    """The lead, slot pull and shift scale of the calibrated physics, by grid search of the mean displacement error
+    at 0.5-4 s over kick anchors of the given matches."""
+    with ProcessPoolExecutor(workers) as ex:
+        total = sum(ex.map(_blend_errors, [(m, gain, delay) for m in matches]))
+    err = total[..., 0] / np.maximum(total[..., 1], 1)
+    i, j, k = np.unravel_index(np.argmin(err), err.shape)
+    return {
+        "lead": PHYSICS_LEADS[i],
+        "pull": PHYSICS_PULLS[j],
+        "shift_scale": PHYSICS_SHIFTS[k],
+        "blend_mean_error_m": float(err[i, j, k]),
+        "blend_grid": {
+            "leads": PHYSICS_LEADS,
+            "pulls": PHYSICS_PULLS,
+            "shifts": PHYSICS_SHIFTS,
+            "mean_error_m": err.round(4).tolist(),
+        },  # fmt: skip
+    }
