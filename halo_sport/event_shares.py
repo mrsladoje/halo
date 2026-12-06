@@ -1,0 +1,639 @@
+"""Gate 1a check 5, event shares (PRD §6.1): what follows each real failed pass and failed shot of the calibration
+matches, measured on the tracking and the dynamic events, against the share the event trees simulate from the real
+release frame.
+
+    python -m halo_sport.event_shares [--future MODULE:FACTORY] [--workers N] [--out DIR]
+
+Each share is conditional on a measured branch (an interception, a loose ball, a blocked shot, ...): a real event
+counts toward a share only when it took that branch, and its simulated value is the tree's chance of the outcome
+inside the same branch. The output is ``event_shares.json`` in the shape ``gate1a_movement.run_event_shares`` reads.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import itertools
+import json
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+
+import numpy as np
+
+from halo_sport import gate1a_movement as gm
+from halo_sport import tracking_data as td
+from halo_sport.ball_events import column_of, idsse_clock, idsse_events
+from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES, usable
+from halo_sport.event_trees import FITTED, EventTrees, LooseBallRace, PassTrees, ShotTree, TreeConstants
+from halo_sport.fit_event_trees import idsse_shots, kick_row
+from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, Option
+from halo_sport.scene_future import FrameFuture, SceneFuture
+from halo_sport.validation_stats import wilson
+
+# A defender this close to a playable ball (at most this high) has reached it; the q_ctrl fit uses the same rule.
+REACH_RADIUS = 1.5
+PLAYABLE_Z = 2.0
+# A team that keeps the ball this long after its first contact controlled it.
+KEPT_S = 1.0
+# The next possession must start this soon after the kick, in the same period.
+NEXT_WITHIN_S = 5.0
+# A keeper possession that starts this soon after his save held the ball.
+HELD_WITHIN_S = 1.0
+# Attackers other than the shooter this close to the goal centre make a shot "near" (PRD §6.1).
+NEAR_GOAL_M = 11.0
+# Restart events: the first after a shot says whether it ended in a corner.
+RESTARTS = frozenset(("CornerKick", "GoalKick", "ThrowIn", "FreeKick", "KickOff", "Penalty"))
+# The IDSSE event clock runs at most this late against the tracking; the kick lies this close to the tagged frame.
+SHOT_MATCH_S = 3.0
+KICK_SEARCH_S = 0.3
+# The blocker or keeper reaches the ball within this time of the kick; the ball leaves him within LEAVE_S, and his
+# own reach counts as a recovery only after CONTACT_ACTION_S.
+CONTACT_SEARCH_S = 2.0
+LEAVE_S = 0.2
+CONTACT_ACTION_S = 1.0
+# A rebound scores when the attacking team scores before the opponent has the ball, within this time.
+REBOUND_GOAL_S = 10.0
+# A real shot leaves at this speed or faster: the power shot type.
+POWER_SPEED = 25.0
+OUT_OF_PLAY = frozenset(
+    ("throw_in_for", "throw_in_against", "corner_for", "corner_against", "goal_kick_for", "goal_kick_against")
+)
+# A branch the tree gives less mass than this has no simulated share for that event.
+MIN_BRANCH = 1e-4
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Real events
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Possession:
+    """One SkillCorner ``player_possession`` row, the fields check 5 reads."""
+
+    frame_start: int
+    frame_end: int
+    player: int
+    team: int
+    end_type: str
+    pass_outcome: str
+    interruption_after: str
+    attack_sign: int
+
+
+def possessions(match_id: str, track: td.Tracking) -> list[Possession]:
+    col = {pid: i for i, pid in enumerate(track.player_ids)}
+    seen: set[str] = set()
+    out = []
+    with (td.SKILLCORNER / "matches" / match_id / f"{match_id}_dynamic_events.csv").open() as f:
+        for row in csv.DictReader(f):
+            if row["event_type"] != "player_possession" or row["event_id"] in seen or row["player_id"] not in col:
+                continue
+            seen.add(row["event_id"])
+            p = col[row["player_id"]]
+            out.append(
+                Possession(
+                    int(row["frame_start"]),
+                    int(row["frame_end"]),
+                    p,
+                    int(track.team[p]),
+                    row["end_type"],
+                    row["pass_outcome"],
+                    row["game_interruption_after"],
+                    1 if row["attacking_side"] == "left_to_right" else -1,
+                )
+            )
+    return sorted(out, key=lambda r: r.frame_start)
+
+
+@dataclass(frozen=True)
+class FailedPass:
+    """A real unsuccessful pass and what followed it. ``intercepted``: a defender reached the playable ball first,
+    ``clean``: his team then kept it ``KEPT_S``. ``loose``: the ball stayed in play and nobody controlled it at once;
+    ``recovered_own``: our team had the next possession. ``None`` where the event does not take that branch."""
+
+    match_id: str
+    frame: int
+    passer: int
+    out_of_play: bool
+    intercepted: bool
+    clean: bool | None
+    loose: bool
+    recovered_own: bool | None
+
+
+def first_reach(track: td.Tracking, start: int, end: int, team: int) -> int | None:
+    """The first frame in ``start..end`` where a detected player of ``team`` is within ``REACH_RADIUS`` of a playable
+    ball."""
+    for f in range(start, min(end, len(track.ball) - 1) + 1):
+        b = track.ball[f]
+        if np.isnan(b).any() or b[2] > PLAYABLE_Z:
+            continue
+        d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
+        if ((track.team == team) & track.detected[f] & (d <= REACH_RADIUS)).any():
+            return f
+    return None
+
+
+def kept_from(poss: list[Possession], k: int, team: int) -> int:
+    """The last frame of the run of possessions from index ``k`` that ``team`` holds."""
+    last = poss[k].frame_start
+    for p in poss[k:]:
+        if p.team != team:
+            break
+        last = p.frame_end
+    return last
+
+
+def failed_passes(match_id: str, track: td.Tracking) -> list[FailedPass]:
+    """Every unsuccessful pass with a next possession. A pass whose possession ends in a restart went out of play;
+    the others count only when the next possession starts within ``NEXT_WITHIN_S`` in the same period."""
+    poss = possessions(match_id, track)
+    out = []
+    for i, p in enumerate(poss):
+        if p.end_type != "pass" or p.pass_outcome != "unsuccessful" or i + 1 >= len(poss):
+            continue
+        nxt = poss[i + 1]
+        if p.interruption_after in OUT_OF_PLAY:
+            out.append(FailedPass(match_id, p.frame_end, p.player, True, False, None, False, None))
+            continue
+        if p.interruption_after or (nxt.frame_start - p.frame_end) / track.fps > NEXT_WITHIN_S:
+            continue
+        if track.period[nxt.frame_start] != track.period[p.frame_end]:
+            continue
+        them = 1 - p.team
+        contact = first_reach(track, p.frame_end + 1, nxt.frame_start, them)
+        clean = None
+        if contact is not None:
+            kept = kept_from(poss, i + 1, them) if nxt.team == them else contact
+            clean = (kept - contact) / track.fps >= KEPT_S
+        loose = not clean
+        out.append(
+            FailedPass(
+                match_id,
+                p.frame_end,
+                p.player,
+                False,
+                contact is not None,
+                clean,
+                loose,
+                (nxt.team == p.team) if loose else None,
+            )
+        )
+    return out
+
+
+@dataclass(frozen=True)
+class FailedShot:
+    """A real shot without a goal and what followed it. ``branch``: ``blocked`` (first contact an outfield
+    defender), ``saved`` (the keeper) or ``missed`` (no defender contact). ``held``: the keeper's possession starts
+    at once. ``corner``: the shot or its deflection went out for a corner. ``attacker_recovery``: after a block or
+    a parry that stayed in play, the attackers had the next possession; ``rebound_goal``: they then scored."""
+
+    match_id: str
+    frame: int
+    shooter: int
+    attack_sign: int
+    speed: float
+    aim: tuple[float, float]
+    branch: str
+    held: bool | None
+    near: bool
+    corner: bool
+    attacker_recovery: bool | None
+    rebound_goal: bool | None
+
+
+def _turned(xy: np.ndarray, sign: int) -> np.ndarray:
+    centre = np.array([PITCH_X / 2, GOAL_Y])
+    return (np.asarray(xy, float) - centre) * sign + centre
+
+
+def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[float, float]] | None:
+    """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its first 0.3 s of flight under
+    gravity. ``None`` when the ball does not move towards the goal."""
+    later = min(frame + max(1, round(0.3 * track.fps)), len(track.ball) - 1)
+    if track.period[later] != track.period[frame] or np.isnan(track.ball[[frame, later]]).any():
+        return None
+    a, b = track.ball[frame].astype(float), track.ball[later].astype(float)
+    dt = (later - frame) / track.fps
+    xy0, xy1 = _turned(a[:2], sign), _turned(b[:2], sign)
+    v = np.r_[(xy1 - xy0) / dt, (b[2] - a[2]) / dt + 0.5 * 9.81 * dt]
+    if v[0] <= 1.0:
+        return None
+    t = (PITCH_X - xy0[0]) / v[0]
+    y = xy0[1] + v[1] * t
+    z = a[2] + v[2] * t - 0.5 * 9.81 * t**2
+    if abs(y - GOAL_Y) > 20.0:
+        return None
+    return float(np.linalg.norm(v)), (float(y), float(np.clip(z, 0.05, 4.0)))
+
+
+def _attack_sign(track: td.Tracking, row: int, shooter: int) -> int | None:
+    """+1 when the shooter attacks towards ``x = PITCH_X`` (the defending keeper stands in that half)."""
+    gk = np.flatnonzero(track.is_gk & (track.team != track.team[shooter]) & np.isfinite(track.pos[row, :, 0]))
+    if len(gk) != 1:
+        return None
+    return 1 if track.pos[row, gk[0], 0] > PITCH_X / 2 else -1
+
+
+def _contact_frame(track: td.Tracking, kick: int, player: int) -> int | None:
+    """The first frame within ``CONTACT_SEARCH_S`` after the kick where ``player`` is within ``REACH_RADIUS`` of the
+    ball."""
+    end = min(kick + round(CONTACT_SEARCH_S * track.fps), len(track.ball) - 1)
+    d = np.linalg.norm(track.pos[kick + 2 : end, player] - track.ball[kick + 2 : end, :2], axis=1)
+    hit = np.flatnonzero(d <= REACH_RADIUS)
+    return kick + 2 + int(hit[0]) if len(hit) else None
+
+
+def _recovery(track: td.Tracking, alive: np.ndarray, contact: int, player: int) -> int | None:
+    """The team of the first player within ``REACH_RADIUS`` of a playable ball after a contact (the contact player
+    only after ``CONTACT_ACTION_S``); ``None`` when the ball goes dead first or nobody reaches it in
+    ``NEXT_WITHIN_S``."""
+    start = contact + round(LEAVE_S * track.fps)
+    own_until = contact + round(CONTACT_ACTION_S * track.fps)
+    for f in range(start, min(contact + round(NEXT_WITHIN_S * track.fps), len(track.ball))):
+        if not alive[f]:
+            return None
+        b = track.ball[f]
+        if np.isnan(b).any() or b[2] > PLAYABLE_Z:
+            continue
+        d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
+        if f < own_until:
+            d[player] = np.inf
+        if np.nanmin(d) <= REACH_RADIUS:
+            return int(track.team[int(np.nanargmin(d))])
+    return None
+
+
+def failed_shots(match_id: str, track: td.Tracking) -> list[FailedShot]:
+    """Every IDSSE shot without a goal. The branch comes from the tags (``BlockedShot``, ``SavedShot`` and its
+    ``SaveResult``, else missed); the shot frame from ``CalculatedFrame``, since the event clock runs late. After a
+    block or a parry, the tracking gives who reaches the ball first while it is alive; the first restart event gives
+    a corner, and a goal event of the attackers before the next restart within ``REBOUND_GOAL_S`` a rebound goal."""
+    clock = idsse_clock(match_id, track)
+    events = idsse_events(match_id, track, clock)
+    col = column_of(track)
+    out = []
+    for shot in idsse_shots(match_id):
+        if shot.shooter not in col or shot.result in ("SuccessfulShot", "OtherShot"):
+            continue
+        shooter = col[shot.shooter]
+        row = kick_row(track, shot.row, KICK_SEARCH_S)
+        sign = _attack_sign(track, row, shooter)
+        aim = shot_aim(track, row, sign) if sign is not None else None
+        if aim is None:
+            continue
+        team = int(track.team[shooter])
+        branch = {"BlockedShot": "blocked", "SavedShot": "saved"}.get(shot.result, "missed")
+        held = shot.save_result == "held" if branch == "saved" else None
+        rebound = branch == "blocked" or (branch == "saved" and not held)
+        recovery, goal = None, None
+        if rebound and shot.other in col:
+            contact = _contact_frame(track, row, col[shot.other])
+            got = _recovery(track, clock.alive, contact, col[shot.other]) if contact is not None else None
+            recovery = None if got is None else got == team
+        # A restart event carries the time it is taken; a goal counts on the event clock, at most SHOT_MATCH_S late.
+        restart = next((e for e in events if e.row > row and e.tags[0] in RESTARTS), None)
+        if recovery:
+            horizon = row + (REBOUND_GOAL_S + SHOT_MATCH_S) * track.fps
+            goal = any(
+                "SuccessfulShot" in e.tags and e.team == team
+                for e in events
+                if row < e.row <= horizon and (restart is None or e.row < restart.row)
+            )
+        xy = _turned(track.pos[row], sign)
+        mates = (track.team == team) & (np.arange(len(xy)) != shooter) & np.isfinite(xy[:, 0])
+        out.append(
+            FailedShot(
+                match_id,
+                row,
+                shooter,
+                sign,
+                aim[0],
+                aim[1],
+                branch,
+                held,
+                bool((np.linalg.norm(xy[mates] - (PITCH_X, GOAL_Y), axis=1) <= NEAR_GOAL_M).any()),
+                restart is not None and restart.tags[0] == "CornerKick" and restart.team == team and not recovery,
+                recovery,
+                goal,
+            )
+        )
+    return out
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Simulated shares
+# --------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class RecordedTrees(EventTrees):
+    """``EventTrees`` that keep the inputs of every tree they build, so the trees can be rebuilt with other
+    constants without labelling again."""
+
+    pass_inputs: list[tuple] = field(default_factory=list)
+    shot_inputs: list[tuple] = field(default_factory=list)
+
+    def pass_trees(self, engine, future, placed, outcome, rows) -> PassTrees:
+        self.pass_inputs.append((engine, future, placed, outcome, rows))
+        return super().pass_trees(engine, future, placed, outcome, rows)
+
+    def shot_tree(self, engine, scene, future, shot) -> ShotTree:
+        self.shot_inputs.append((engine, scene, future, shot))
+        return super().shot_tree(engine, scene, future, shot)
+
+
+def _race_split(race: LooseBallRace) -> tuple[float, float, float, float]:
+    """Mass won by us, by them, out of play over the far goal line with their last touch (a corner), and out of play
+    (nets excluded)."""
+    out = np.isin(race.exit_line, ("far_line", "own_line", "side_line"))
+    corner = (race.exit_line == "far_line") & ~race.exit_last_us
+    return (
+        float(race.p_us.sum()),
+        float(race.p_them.sum()),
+        float(race.exit_mass[corner].sum()),
+        float(race.exit_mass[out].sum()),
+    )
+
+
+def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
+    """Option ``j``'s simulated shares: clean among interceptions, our recovery among loose balls in play, and out of
+    play among all failures."""
+    mine = trees.clean_owner == j
+    clean = float(trees.clean_mass[mine].sum())
+    touched, *_ = trees.loose_mass[j]
+    loose = sum(trees.loose_mass[j])
+    us, them, _, out = _race_split(trees.race.rows(*trees.spans[j]))
+    total = clean + loose
+    return {
+        "clean_interception": clean / (clean + touched) if clean + touched > MIN_BRANCH else None,
+        "loose_recovery_own": us / (us + them) if us + them > MIN_BRANCH else None,
+        "out_of_play_pass": out / total if total > MIN_BRANCH else None,
+    }
+
+
+def shot_shares(tree: ShotTree) -> dict[str, float | None]:
+    """Simulated shares of one shot: a corner among all failures; per rebound branch (``blocked``, ``parried``) the
+    attackers' recovery and the rebound goal rate among their recoveries; ``branch_<name>``, each branch's share of
+    the failures (a diagnostic)."""
+    total = sum(m for _, m, _ in tree.settled) + sum(m for *_, m in tree.loose)
+    corner = 0.0
+    out: dict[str, float | None] = {}
+    for name, mass, _ in tree.settled:
+        out[f"branch_{name}"] = mass / total if total > MIN_BRANCH else None
+    for name, lo, hi, mass in tree.loose:
+        out[f"branch_{name}"] = mass / total if total > MIN_BRANCH else None
+        race = tree.race.rows(lo, hi)
+        us, them, c, _ = _race_split(race)
+        corner += c
+        if name in ("blocked", "parried") and mass > MIN_BRANCH and us + them > MIN_BRANCH:
+            out[f"recovery_{name}"] = us / (us + them)
+            out[f"rebound_goal_{name}"] = float(race.p_us @ race.shot_p) / us if us > MIN_BRANCH else None
+    out["corner_after_shot"] = corner / total if total > MIN_BRANCH else None
+    return out
+
+
+def _engine() -> tuple[Engine, RecordedTrees]:
+    base = gm.fitted_engine()
+    trees = RecordedTrees(TreeConstants.fitted())
+    return Engine(base.consts, base.model, trees), trees
+
+
+def _future(query: gm.MovementQuery, spec: str | None) -> SceneFuture:
+    return FrameFuture(query.scene) if spec is None else gm.resolve(spec)(query)
+
+
+def simulate_pass(fp: FailedPass, rp: td.RealPass, tcs: list[TreeConstants], spec: str | None) -> list[dict] | None:
+    """The shares under each of ``tcs``, for the ball type the engine gives the highest ``P`` for the played pass (as
+    ``engine_pass_p``). ``P`` does not depend on the tree constants, so the engine labels each type once."""
+    engine, trees = _engine()
+    q = gm.query_at(fp.match_id, fp.frame, fp.passer, rp.attack_sign)
+    future = _future(q, spec)
+    for types in (HIGH_TYPES, GROUND_TYPES) if rp.high else (GROUND_TYPES, HIGH_TYPES):
+        best = None
+        for t in types:
+            trees.pass_inputs.clear()
+            label = engine.label_option(q.scene, Option(t, rp.played_aim), future)
+            if label.feasible and (best is None or label.p > best[0]):
+                best = (label.p, trees.pass_inputs[0])
+        if best is not None:
+            return [pass_shares(EventTrees(tc).pass_trees(*best[1])) for tc in tcs]
+    return None
+
+
+def simulate_shot(fs: FailedShot, tcs: list[TreeConstants], spec: str | None) -> list[dict] | None:
+    """The shares under each of ``tcs`` of the real shot: its speed picks the shot type, its line the aim."""
+    engine, trees = _engine()
+    q = gm.query_at(fs.match_id, fs.frame, fs.shooter, fs.attack_sign)
+    ball = "shot:power" if fs.speed >= POWER_SPEED else "shot:placed"
+    label = engine.label_option(q.scene, Option(ball, fs.aim), _future(q, spec))
+    if not label.feasible or not trees.shot_inputs:
+        return None
+    return [shot_shares(EventTrees(tc).shot_tree(*trees.shot_inputs[0])) for tc in tcs]
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Shares
+# --------------------------------------------------------------------------------------------------------------------
+
+PASS_SHARES = ("clean_interception", "loose_recovery_own", "out_of_play_pass")
+SHOT_SHARES = (
+    "attacker_recovery_block_near",
+    "attacker_recovery_block_far",
+    "attacker_recovery_save_near",
+    "attacker_recovery_save_far",
+    "corner_after_shot",
+    "rebound_goal",
+)
+# The contact constants each refit searches (PRD §6.1: a share outside its CI refits the contact constants).
+PASS_GRID = {
+    "leg_restitution": (0.2, 0.4, 0.6, 0.8),
+    "leg_spread": (0.2, 0.4, 0.8),
+    "heavy_share": (0.2, 0.35, 0.5, 0.7),
+    "heavy_spread": (0.2, 0.35, 0.7),
+}
+SHOT_GRID = {
+    "block_restitution": (0.2, 0.4, 0.6, 0.8),
+    "block_spread": (0.25, 0.5, 1.0),
+    "parry_restitution": (0.1, 0.3, 0.5),
+}
+
+
+def _pass_job(args) -> list[tuple[dict, list[dict]]]:
+    match_id, tcs, spec = args
+    track = gm.track(match_id)
+    rps = {(rp.frame, rp.passer): rp for rp in td.skillcorner_passes(match_id, track) if usable(track, rp)}
+    rows = []
+    for fp in failed_passes(match_id, track):
+        rp = rps.get((fp.frame, fp.passer))
+        sims = simulate_pass(fp, rp, tcs, spec) if rp is not None else None
+        if sims is not None:
+            rows.append((asdict(fp), sims))
+    return rows
+
+
+def _shot_job(args) -> list[tuple[dict, list[dict]]]:
+    match_id, tcs, spec = args
+    rows = []
+    for fs in failed_shots(match_id, gm.track(match_id)):
+        sims = simulate_shot(fs, tcs, spec)
+        if sims is not None:
+            rows.append((asdict(fs), sims))
+    return rows
+
+
+def _share(rows: list[tuple[bool, float]]) -> dict:
+    k = sum(r for r, _ in rows)
+    n = len(rows)
+    sim = float(np.mean([s for _, s in rows])) if rows else None
+    lo, hi = wilson(k, n) if n else (None, None)
+    inside = sim is not None and lo <= sim <= hi
+    return {"simulated": sim, "measured_k": k, "measured_n": n, "ci": [lo, hi], "inside": inside}
+
+
+def summarize(passes: list[tuple[dict, dict]], shots: list[tuple[dict, dict]]) -> dict[str, dict]:
+    """Each named share over the real events in its branch that also have a simulated value."""
+    pick: dict[str, list[tuple[bool, float]]] = {name: [] for name in PASS_SHARES + SHOT_SHARES}
+    for real, sim in passes:
+        if real["intercepted"] and sim["clean_interception"] is not None:
+            pick["clean_interception"].append((real["clean"], sim["clean_interception"]))
+        if real["loose"] and real["recovered_own"] is not None and sim["loose_recovery_own"] is not None:
+            pick["loose_recovery_own"].append((real["recovered_own"], sim["loose_recovery_own"]))
+        if sim["out_of_play_pass"] is not None:
+            pick["out_of_play_pass"].append((real["out_of_play"], sim["out_of_play_pass"]))
+    for real, sim in shots:
+        if sim.get("corner_after_shot") is not None:
+            pick["corner_after_shot"].append((real["corner"], sim["corner_after_shot"]))
+        if real["attacker_recovery"] is None:
+            continue
+        tree_branch = "blocked" if real["branch"] == "blocked" else "parried"
+        name = "block" if real["branch"] == "blocked" else "save"
+        side = "near" if real["near"] else "far"
+        if f"recovery_{tree_branch}" in sim:
+            pick[f"attacker_recovery_{name}_{side}"].append(
+                (real["attacker_recovery"], sim[f"recovery_{tree_branch}"])
+            )
+        if real["attacker_recovery"] and sim.get(f"rebound_goal_{tree_branch}") is not None:
+            pick["rebound_goal"].append((real["rebound_goal"], sim[f"rebound_goal_{tree_branch}"]))
+    return {name: _share(rows) for name, rows in pick.items()}
+
+
+def branch_diagnostics(shots: list[tuple[dict, dict]]) -> dict:
+    """Per real shot branch, the tree's mean share of each failure branch (shots the tree labels only)."""
+    out: dict[str, dict] = {}
+    for branch in ("missed", "blocked", "saved"):
+        sims = [sim for real, sim in shots if real["branch"] == branch]
+        keys = sorted({k for s in sims for k in s if k.startswith("branch_")})
+        out[branch] = {"n": len(sims)} | {k: float(np.mean([s.get(k) or 0.0 for s in sims])) for k in keys}
+    return out
+
+
+def _fit_score(shares: dict[str, dict], names) -> float:
+    """Binomial log-likelihood of the measured counts at the mean simulated shares of ``names``."""
+    score = 0.0
+    for name in names:
+        s = shares[name]
+        if not s["measured_n"]:
+            continue
+        p = min(max(s["simulated"], 1e-4), 1 - 1e-4)
+        score += s["measured_k"] * np.log(p) + (s["measured_n"] - s["measured_k"]) * np.log(1 - p)
+    return float(score)
+
+
+def simulate(
+    pass_tcs: list[TreeConstants], shot_tcs: list[TreeConstants], spec: str | None, workers: int
+) -> tuple[list, list]:
+    """Every calibration failed pass (SkillCorner) with its shares under each of ``pass_tcs``, and every failed shot
+    (IDSSE) under each of ``shot_tcs``."""
+    with ProcessPoolExecutor(workers) as ex:
+        passes = [r for rows in ex.map(_pass_job, [(m, pass_tcs, spec) for m in td.SC_CALIBRATION]) for r in rows]
+        shots = [r for rows in ex.map(_shot_job, [(m, shot_tcs, spec) for m in td.IDSSE_MATCHES]) for r in rows]
+    return passes, shots
+
+
+def _grid(base: TreeConstants, grid: dict[str, tuple]) -> list[TreeConstants]:
+    combos = itertools.product(*grid.values())
+    return [replace(base, contacts=replace(base.contacts, **dict(zip(grid, c, strict=True)))) for c in combos]
+
+
+def refit(spec: str | None, workers: int) -> tuple[dict, dict]:
+    """The contact constants of ``PASS_GRID`` and ``SHOT_GRID`` with the best likelihood of the shares they move
+    (the pass shares after clean interceptions; the shot shares but the rebound goal rate), on the calibration
+    matches. Returns them and the score of every grid point."""
+    base = TreeConstants.fitted()
+    pass_tcs, shot_tcs = _grid(base, PASS_GRID), _grid(base, SHOT_GRID)
+    passes, shots = simulate(pass_tcs, shot_tcs, spec, workers)
+    fitted: dict = {}
+    report: dict = {}
+    for kind, grid, tcs, names in (
+        ("pass", PASS_GRID, pass_tcs, PASS_SHARES[1:]),
+        ("shot", SHOT_GRID, shot_tcs, SHOT_SHARES[:-1]),
+    ):
+        scores = []
+        for i, tc in enumerate(tcs):
+            pick = [(r, s[i]) for r, s in passes] if kind == "pass" else []
+            shares = summarize(pick, [(r, s[i]) for r, s in shots] if kind == "shot" else [])
+            scores.append((_fit_score(shares, names), {k: getattr(tc.contacts, k) for k in grid}))
+        best = max(scores, key=lambda s: s[0])
+        fitted |= best[1]
+        report[kind] = {"best": best[1], "score": best[0], "grid": [{"score": sc, **c} for sc, c in scores]}
+    return fitted, report
+
+
+def _say(text: str) -> None:
+    sys.stderr.write(f"{text}\n")
+    sys.stderr.flush()
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--future", help="movement factory, module:callable (session A); the frame by default")
+    ap.add_argument("--refit", action="store_true", help="refit the contact constants on the shares first")
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--out", type=Path, default=gm.OUT)
+    args = ap.parse_args(argv)
+    start = time.time()
+    args.out.mkdir(parents=True, exist_ok=True)
+    if args.refit:
+        fitted, report = refit(args.future, args.workers)
+        (args.out / "event_shares_refit.json").write_text(json.dumps(report, indent=1, default=float))
+        data = json.loads(FITTED.read_text())
+        data["event_trees"]["contacts"] = data["event_trees"].get("contacts", {}) | fitted
+        FITTED.write_text(json.dumps(data, indent=1) + "\n")
+        _say(f"refit contacts: {fitted} ({time.time() - start:.0f}s)")
+    tc = TreeConstants.fitted()
+    passes, shots = simulate([tc], [tc], args.future, args.workers)
+    passes, shots = [(r, s[0]) for r, s in passes], [(r, s[0]) for r, s in shots]
+    shares = summarize(passes, shots)
+    path = args.out / "event_shares.json"
+    path.write_text(
+        json.dumps(
+            {
+                "future": args.future or "frame",
+                "tree_constants": asdict(tc),
+                "shares": shares,
+                "shot_branches": branch_diagnostics(shots),
+                "passes": passes,
+                "shots": shots,
+            },
+            indent=1,
+            default=float,
+        )
+    )
+    _say(f"wrote {path} ({len(passes)} passes, {len(shots)} shots, {time.time() - start:.0f}s)")
+    for name, s in shares.items():
+        lo, hi = s["ci"]
+        state = "inside" if s["inside"] else "OUTSIDE"
+        _say(
+            f"  {name}: simulated {s['simulated']:.3f}, measured {s['measured_k']}/{s['measured_n']} "
+            f"CI [{lo:.3f}, {hi:.3f}] {state}"
+        )
+
+
+if __name__ == "__main__":
+    main()

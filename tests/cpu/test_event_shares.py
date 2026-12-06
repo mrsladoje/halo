@@ -1,0 +1,146 @@
+"""Gate 1a check 5 (event shares): the measured outcome rules on synthetic tracks and the simulated shares on
+hand-built trees."""
+
+import numpy as np
+import pytest
+
+from halo_sport import event_shares as es
+from halo_sport import tracking_data as td
+from halo_sport.event_trees import EventTrees, LooseBalls, ShotTree, TreeConstants, loose_ball_race
+from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, EngineConstants, Option, Scene, Team
+from halo_sport.scene_future import FrameFuture
+from halo_sport.validation_stats import wilson
+
+FPS = 25.0
+
+
+def _track(ball: np.ndarray, pos: np.ndarray, team=(0, 1, 1)) -> td.Tracking:
+    n, players = pos.shape[:2]
+    return td.Tracking(
+        source="idsse",
+        match_id="synthetic",
+        fps=FPS,
+        period=np.ones(n, np.int8),
+        ball=ball.astype(np.float32),
+        pos=pos.astype(np.float32),
+        detected=np.ones((n, players), bool),
+        player_ids=np.array([str(i) for i in range(players)]),
+        team=np.array(team, np.int8),
+        is_gk=np.zeros(players, bool),
+        group=np.array(["midfield"] * players),
+    )
+
+
+def _rebound_track(attacker_at: float, defender_at: float) -> td.Tracking:
+    """A ball rolling along +x at 5 m/s from a blocker at x = 50 (frame 0), with one attacker and one defender
+    waiting on its line at the given x."""
+    n = 100
+    t = np.arange(n) / FPS
+    ball = np.stack([50.0 + 5.0 * t, np.full(n, 34.0), np.zeros(n)], -1)
+    pos = np.zeros((n, 3, 2))
+    pos[:, 0] = (attacker_at, 34.0)
+    pos[:, 1] = (defender_at, 34.0)
+    pos[:, 2] = (50.0, 34.0)  # the blocker stays put
+    return _track(ball, pos)
+
+
+def test_the_first_player_to_reach_a_rebound_wins_it():
+    tr = _rebound_track(attacker_at=55.0, defender_at=60.0)
+    assert es._recovery(tr, np.ones(100, bool), 0, 2) == 0
+    tr = _rebound_track(attacker_at=60.0, defender_at=55.0)
+    assert es._recovery(tr, np.ones(100, bool), 0, 2) == 1
+
+
+def test_the_blocker_counts_only_after_his_own_contact_and_a_dead_ball_ends_the_race():
+    tr = _rebound_track(attacker_at=90.0, defender_at=90.0)
+    # The ball starts at the blocker: his reach in the first CONTACT_ACTION_S is his contact, not a recovery.
+    assert es._recovery(tr, np.ones(100, bool), 0, 2) is None
+    tr = _rebound_track(attacker_at=60.0, defender_at=90.0)
+    alive = np.ones(100, bool)
+    alive[10:] = False
+    assert es._recovery(tr, alive, 0, 2) is None
+
+
+def test_shot_aim_projects_the_first_flight_to_the_goal_line():
+    n = 40
+    t = np.arange(n) / FPS
+    # From (85, 30) at 20 m/s along +x and 2 m/s along +y, rising at 3 m/s.
+    ball = np.stack([85.0 + 20.0 * t, 30.0 + 2.0 * t, 3.0 * t - 4.905 * t**2], -1)
+    tr = _track(ball, np.full((n, 3, 2), 50.0))
+    speed, (y, z) = es.shot_aim(tr, 0, 1)
+    assert y == pytest.approx(32.0, abs=0.05)
+    assert z == pytest.approx(3.0 - 4.905, abs=0.15) or z == pytest.approx(0.05)
+    assert speed == pytest.approx(np.sqrt(20.0**2 + 2.0**2 + 3.0**2), rel=0.05)
+    # Turned: the same flight towards x = 0 is a shot when the team attacks with sign -1, none with +1.
+    back = ball.copy()
+    back[:, 0] = PITCH_X - back[:, 0]
+    back[:, 1] = 2 * GOAL_Y - back[:, 1]
+    tr = _track(back, np.full((n, 3, 2), 50.0))
+    assert es.shot_aim(tr, 0, -1)[1][0] == pytest.approx(32.0, abs=0.05)
+    assert es.shot_aim(tr, 0, 1) is None
+
+
+def test_summarize_counts_each_share_inside_its_branch():
+    passes = [
+        ({"intercepted": True, "clean": True, "loose": False, "recovered_own": None, "out_of_play": False},
+         {"clean_interception": 0.8, "loose_recovery_own": 0.3, "out_of_play_pass": 0.1}),
+        ({"intercepted": True, "clean": False, "loose": True, "recovered_own": True, "out_of_play": False},
+         {"clean_interception": 0.6, "loose_recovery_own": 0.5, "out_of_play_pass": 0.2}),
+        ({"intercepted": False, "clean": None, "loose": False, "recovered_own": None, "out_of_play": True},
+         {"clean_interception": None, "loose_recovery_own": 0.4, "out_of_play_pass": 0.3}),
+    ]  # fmt: skip
+    shots = [
+        ({"branch": "blocked", "near": True, "corner": False, "attacker_recovery": True, "rebound_goal": True},
+         {"corner_after_shot": 0.1, "recovery_blocked": 0.4, "rebound_goal_blocked": 0.2}),
+        ({"branch": "saved", "near": False, "corner": True, "attacker_recovery": None, "rebound_goal": None},
+         {"corner_after_shot": 0.3, "recovery_parried": 0.2, "rebound_goal_parried": 0.1}),
+    ]  # fmt: skip
+    s = es.summarize(passes, shots)
+    assert (s["clean_interception"]["measured_k"], s["clean_interception"]["measured_n"]) == (1, 2)
+    assert s["clean_interception"]["simulated"] == pytest.approx(0.7)
+    assert (s["loose_recovery_own"]["measured_k"], s["loose_recovery_own"]["measured_n"]) == (1, 1)
+    assert s["loose_recovery_own"]["simulated"] == pytest.approx(0.5)
+    assert (s["out_of_play_pass"]["measured_k"], s["out_of_play_pass"]["measured_n"]) == (1, 3)
+    assert (s["corner_after_shot"]["measured_k"], s["corner_after_shot"]["measured_n"]) == (1, 2)
+    assert s["attacker_recovery_block_near"]["measured_n"] == 1
+    assert s["attacker_recovery_save_far"]["measured_n"] == 0  # a held or dead-ball save has no recovery
+    assert (s["rebound_goal"]["measured_k"], s["rebound_goal"]["simulated"]) == (1, pytest.approx(0.2))
+    lo, hi = wilson(1, 2)
+    assert s["clean_interception"]["ci"] == [lo, hi]
+    assert s["clean_interception"]["inside"] == (lo <= 0.7 <= hi)
+
+
+def test_the_refit_score_prefers_the_measured_share():
+    shares = {"x": {"simulated": 0.3, "measured_k": 30, "measured_n": 100}}
+    best = es._fit_score(shares, ["x"])
+    for other in (0.1, 0.25, 0.35, 0.6):
+        assert es._fit_score({"x": {**shares["x"], "simulated": other}}, ["x"]) < best
+
+
+def test_pass_shares_split_the_tree_masses():
+    scene = Scene(
+        Team.build([(50.0, 34.0), (70.0, 34.0)]), Team.build([(60.0, 35.0), (100.0, 60.0), (104.0, GOAL_Y)], gk=2), 0
+    )
+    trees = es.RecordedTrees(TreeConstants())
+    Engine(EngineConstants(), trees=trees).label_option(scene, Option("ground", (70.0, 34.0)))
+    tree = EventTrees(TreeConstants()).pass_trees(*trees.pass_inputs[0])
+    got = es.pass_shares(tree)
+    clean = tree.clean_mass[tree.clean_owner == 0].sum()
+    assert got["clean_interception"] == pytest.approx(clean / (clean + tree.loose_mass[0][0]))
+    us, them = tree.race.p_us.sum(), tree.race.p_them.sum()
+    assert got["loose_recovery_own"] == pytest.approx(us / (us + them))
+    assert 0.0 <= got["out_of_play_pass"] <= 1.0
+
+
+def test_a_block_over_the_goal_line_is_a_corner_share():
+    scene = Scene(Team.build([(90.0, 34.0), (60.0, 10.0)]), Team.build([(30.0, 60.0), (104.0, GOAL_Y)], gk=1), 0)
+    pos = np.stack([np.linspace(100.0, 108.0, 17), np.full(17, 20.0), np.full(17, 1.0)], -1)[None]
+    balls = LooseBalls(pos, 0.5 + np.arange(17)[None] * 0.1, np.array([0.5]), np.array([0.25]), np.array([False]),
+                       [None])  # fmt: skip
+    race = loose_ball_race(FrameFuture(scene), balls, EngineConstants())
+    tree = ShotTree([("wide", 0.75, 0.0)], [("blocked", 0, 1, 0.25)], race)
+    got = es.shot_shares(tree)
+    # Nobody gets near the ball before it crosses the line: all but a logistic tail of the block is a corner.
+    assert got["corner_after_shot"] == pytest.approx(0.25, abs=1e-3)
+    assert got["branch_blocked"] == pytest.approx(0.25)
+    assert got["branch_wide"] == pytest.approx(0.75)
