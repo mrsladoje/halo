@@ -1,9 +1,13 @@
 """Guarantees of the movement model (PRD §6.1 "Tests"): horizon 0, pitch margin, causality, mirror, reachability,
 the PyTorch twin of the kinematics, and contest players on their chase paths."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
+from halo_sport import tracking_data as td
+from halo_sport.fit_value_shape import QueryFuture, resolve_query_ball
 from halo_sport.kscev import (
     BALL_TYPES,
     PITCH_X,
@@ -33,6 +37,7 @@ from halo_sport.movement import (
     PassFutures,
     contest_players,
     mirror_scene,
+    prefetch,
     random_weights,
     rollout,
 )
@@ -265,3 +270,42 @@ def test_covariance_is_a_valid_covariance_that_covers_the_mode_spread(model):
         assert np.linalg.eigvalsh(cov).min() >= 0.1**2 - 1e-9  # every mode's spread is at least 0.1 m
     with pytest.raises(ValueError):
         model.future(scene, path).covariance(1.0)
+
+
+def test_query_ball_gaps_are_filled_and_a_nan_path_is_refused():
+    scene = _scene(4)
+    times = np.arange(41) * 0.1
+    xyz = np.column_stack([scene.ball[0] + 10 * times, np.full(41, scene.ball[1]), np.zeros(41)])
+    xyz[5:30] = np.nan
+    query = SimpleNamespace(scene=scene, ball_times=times, ball_xyz=xyz)
+    filled = resolve_query_ball(query, times)
+    assert np.isfinite(filled).all()
+    np.testing.assert_allclose(filled[:, 0], scene.ball[0] + 10 * times)
+    query = SimpleNamespace(scene=scene, ball_times=times, ball_xyz=np.full((41, 3), np.nan))
+    np.testing.assert_allclose(resolve_query_ball(query, times)[:, :2], np.tile(scene.ball, (41, 1)))
+    with pytest.raises(ValueError):
+        BallPath.from_samples(xyz, sample_dt=0.1)
+
+
+def _assert_finite_future(future) -> None:
+    prefetch([future], [list(np.arange(41) * 0.1)])
+    for t in np.arange(41) * 0.1:
+        scene = future.at(float(t))
+        assert np.isfinite(scene.attackers.pos).all() and np.isfinite(scene.defenders.pos).all(), t
+
+
+def test_calibrated_physics_has_no_nan_on_1000_real_calibration_passes():
+    """Session D's queries of real calibration passes, raw ball gaps included: every position at every 0.1 s in
+    [0, 4] s is finite. Calibration pass 6823 of the eighth SkillCorner match misses 39 of its 41 ball samples."""
+    gm = pytest.importorskip("halo_sport.gate1a_movement")
+    try:
+        events = gm.load_passes(td.SC_CALIBRATION)
+    except FileNotFoundError:
+        pytest.skip("SkillCorner calibration data not present")
+    factory = QueryFuture("physics", gm.fitted_engine().consts)
+    gap = next(e for e in events if e.rp.match_id == td.SC_CALIBRATION[7] and e.rp.frame == 6823)
+    query = gm.build_query(gap)
+    assert np.isnan(query.ball_xyz).any(axis=1).sum() >= 30
+    _assert_finite_future(factory(query))
+    for event in events[:: max(1, len(events) // 1000)][:1000]:
+        _assert_finite_future(factory(gm.build_query(event)))

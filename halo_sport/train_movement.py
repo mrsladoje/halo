@@ -289,9 +289,12 @@ def predict(net: TorchNet, w: Windows, vis: torch.Tensor, n_steps: int, reaction
     return torch.log_softmax(logits, dim=-1), ps, vs, spread
 
 
-def horizon_loss(net, w: Windows, h_idx: torch.Tensor, vis, reaction: float, wta: bool, vel_weight: float):
-    """Mixture NLL per valid player at horizon ``(h_idx + 1) * 0.1`` s, plus the L1 velocity term; ``wta`` trains
-    only the best mode (winner takes all) and teaches the mode logits to pick it."""
+def horizon_loss(
+    net, w: Windows, h_idx: torch.Tensor, vis, reaction: float, wta: bool, vel_weight: float, mean_weight: float = 0.0
+):
+    """Mixture NLL per valid player at horizon ``(h_idx + 1) * 0.1`` s, plus the L1 velocity term and the distance
+    of the probability-weighted mode mean (m); ``wta`` trains only the best mode (winner takes all) and teaches the
+    mode logits to pick it."""
     b = len(h_idx)
     rows = torch.arange(b, device=h_idx.device)
     h = (h_idx + 1).float() / HZ
@@ -317,7 +320,11 @@ def horizon_loss(net, w: Windows, h_idx: torch.Tensor, vis, reaction: float, wta
     else:
         nll = -torch.logsumexp(logp + per_mode, dim=-1) / count
     v_err = ((v_pred[rows, best] - v_real).abs().sum(-1) * valid).sum(-1) / count
-    return (nll + vel_weight * v_err).mean(), nll.detach(), mu.detach(), logp.detach(), real, valid
+    loss = nll + vel_weight * v_err
+    if mean_weight > 0:
+        mean = (logp.exp()[..., None, None] * mu).sum(1)
+        loss = loss + mean_weight * (torch.linalg.norm(mean - real, dim=-1) * valid).sum(-1) / count
+    return loss.mean(), nll.detach(), mu.detach(), logp.detach(), real, valid
 
 
 def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int = 0) -> dict:
@@ -328,13 +335,15 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
     with torch.no_grad():
         for h_s in (1.0, 2.0, 3.0, 4.0):
             idx = int(round(h_s * HZ)) - 1
-            nll_sum = fde = fde_cv = fde_static = count = 0.0
+            nll_sum = fde = fde_mean = fde_cv = fde_static = count = 0.0
             for lo in range(0, len(w), batch):
                 part = w.take(slice(lo, lo + batch))
                 h_idx = torch.full((len(part),), idx, device=part.pos.device)
                 _, nll, mu, logp, real, valid = horizon_loss(net, part, h_idx, vis, reaction, False, 0.0)
                 top = mu[torch.arange(len(part)), logp.argmax(-1)]
                 err = torch.linalg.norm(top - real, dim=-1)
+                mean = (logp.exp()[..., None, None] * mu).sum(1)
+                fde_mean += float((torch.linalg.norm(mean - real, dim=-1) * valid).sum())
                 cv = torch.linalg.norm(part.pos + part.vel * h_s - real, dim=-1)
                 st = torch.linalg.norm(part.pos - real, dim=-1)
                 nll_sum += float((nll * valid.sum(-1)).sum())
@@ -345,6 +354,7 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
             out[f"{h_s:.0f}s"] = {
                 "nll_per_player": nll_sum / count,
                 "fde_model": fde / count,
+                "fde_model_mean": fde_mean / count,
                 "fde_constant_velocity": fde_cv / count,
                 "fde_static": fde_static / count,
                 "players": int(count),
@@ -384,7 +394,9 @@ def train(args) -> None:
             idx = perm[s * args.batch : (s + 1) * args.batch]
             batch = mirror_batch(tr.take(idx), torch.rand(len(idx), device=device) < 0.5)
             h_idx = torch.randint(1, N_FUTURE, (len(idx),), device=device)
-            loss, *_ = horizon_loss(net, batch, h_idx, vis, args.reaction, epoch < args.wta_epochs, args.vel_weight)
+            loss, *_ = horizon_loss(
+                net, batch, h_idx, vis, args.reaction, epoch < args.wta_epochs, args.vel_weight, args.mean_weight
+            )
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -392,9 +404,13 @@ def train(args) -> None:
             sched.step()
             losses.append(float(loss.detach()))
         scores = evaluate(net, va, vis, args.reaction)
-        val = float(np.mean([v["nll_per_player"] for v in scores.values()]))
-        history.append({"epoch": epoch, "train_loss": float(np.mean(losses)), "val_nll": val,
-                        "fde_2s": scores["2s"]["fde_model"], "minutes": (time.time() - start) / 60})  # fmt: skip
+        nll = float(np.mean([v["nll_per_player"] for v in scores.values()]))
+        fde13 = float(np.mean([scores[h]["fde_model_mean"] for h in ("1s", "2s", "3s")]))
+        val = nll if args.select == "nll" else fde13
+        history.append({
+            "epoch": epoch, "train_loss": float(np.mean(losses)), "val_nll": nll, "fde_2s": scores["2s"]["fde_model"],
+            "fde_mean_1_3s": fde13, "minutes": (time.time() - start) / 60,
+        })  # fmt: skip
         _say(json.dumps(history[-1]))
         if val < best - 1e-4 and epoch >= args.wta_epochs:
             best, best_state, bad_epochs = val, {k: v.detach().clone() for k, v in net.state_dict().items()}, 0
@@ -422,7 +438,19 @@ def train(args) -> None:
         "history": history,
         "hyperparameters": {
             k: getattr(args, k)
-            for k in ("lr", "batch", "epochs", "epoch_size", "wta_epochs", "vel_weight", "patience", "seed")
+            for k in (
+                "lr",
+                "batch",
+                "epochs",
+                "epoch_size",
+                "wta_epochs",
+                "vel_weight",
+                "mean_weight",
+                "select",
+                "patience",
+                "seed",
+                "tau_obs",
+            )
         },  # fmt: skip
         "minutes": (time.time() - start) / 60,
     }
@@ -445,6 +473,8 @@ def main() -> None:
     t.add_argument("--epoch-size", type=int, default=10**9)
     t.add_argument("--wta-epochs", type=int, default=1)
     t.add_argument("--vel-weight", type=float, default=0.1)
+    t.add_argument("--mean-weight", type=float, default=0.0)
+    t.add_argument("--select", choices=("nll", "fde"), default="nll", help="early stopping and checkpoint score")
     t.add_argument("--patience", type=int, default=3)
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--val-limit", type=int, default=0)
