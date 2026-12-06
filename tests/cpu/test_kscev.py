@@ -25,6 +25,7 @@ from halo_sport.kscev import (
     launch_table,
     pass_failure_cost,
     reach_time,
+    reach_time_pairs,
     simulate_reach_time,
     turnover_cost,
     turnover_costs,
@@ -97,6 +98,18 @@ def test_defender_running_away_reaches_the_ball_later():
     running_away = Team.build([(0.0, 0.0)], [(-6.0, 0.0)])
     reaction = EngineConstants().reaction
     assert reach_time(running_away, point, reaction)[0, 0] > reach_time(standing, point, reaction)[0, 0]
+
+
+def test_reach_time_of_a_pair_does_not_depend_on_its_batch():
+    """Each pair's turning rounds use its own state only, so a batch gives every pair the bits it gets alone: the
+    batched callers (and the bit-equal label check) rely on it."""
+    rng = np.random.default_rng(2)
+    team = Team.build(rng.uniform(0, 60, (11, 2)), rng.uniform(-8, 8, (11, 2)))
+    who = rng.integers(0, 11, 300)
+    targets = rng.uniform(0, 60, (300, 2))
+    batch = reach_time_pairs(team, who, targets, 0.2)
+    alone = np.array([reach_time_pairs(team, who[i : i + 1], targets[i : i + 1], 0.2)[0] for i in range(300)])
+    np.testing.assert_array_equal(batch, alone)
 
 
 def test_closed_form_reach_time_matches_the_step_simulation():

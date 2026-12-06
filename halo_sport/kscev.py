@@ -390,26 +390,35 @@ def reach_time_pairs(team: Team, who: np.ndarray, targets: np.ndarray, reaction:
     v = team.vel[who].copy()
     vmax, acc, dec = team.top_speed[who], team.max_acc[who], team.max_dec[who]
     elapsed = np.full(len(who), reaction)
+    # The rows still turning, kept compact (goal, position, velocity, deceleration, time); a row is written back to
+    # the full arrays when it stops turning.
     active = np.arange(len(who))
+    g, h, vel, d, el = goal, here.copy(), v.copy(), dec, elapsed.copy()
     for _ in range(_TURN_ROUNDS):
-        delta = goal[active] - here[active]
-        dhat = delta / np.maximum(_norm(delta), 1e-9)[:, None]
-        vel = v[active]
+        delta = g - h
+        dist = _norm(delta)
+        dhat = delta / np.maximum(dist, 1e-9)[:, None]
         good = np.maximum(np.sum(vel * dhat, axis=-1), 0.0)
         bad = vel - good[:, None] * dhat
         bad_speed = _norm(bad)
         turning = bad_speed > 1e-6
-        if not turning.any():
-            break
-        active, dhat, good, bad, bad_speed = (x[turning] for x in (active, dhat, good, bad, bad_speed))
-        full = bad_speed / dec[active]
+        if not turning.all():
+            done = ~turning
+            here[active[done]], v[active[done]], elapsed[active[done]] = h[done], vel[done], el[done]
+            if not turning.any():
+                break
+            active, g, h, vel, d, el = (x[turning] for x in (active, g, h, vel, d, el))
+            dist, dhat, good, bad, bad_speed = (x[turning] for x in (dist, dhat, good, bad, bad_speed))
+        full = bad_speed / d
         # Brake fully in one step when the drift it causes is small next to the distance left: the aim barely turns.
-        far = (good + bad_speed / 2) * full <= _FAR_DRIFT * _norm(goal[active] - here[active])
+        far = (good + bad_speed / 2) * full <= _FAR_DRIFT * dist
         t_brake = np.where(far, full, np.minimum(full, _TURN_SLICE))
-        kept = 1 - t_brake * dec[active] / bad_speed
-        here[active] += bad * ((1 + kept) * t_brake / 2)[:, None] + (good * t_brake)[:, None] * dhat
-        v[active] = good[:, None] * dhat + bad * kept[:, None]
-        elapsed[active] += t_brake
+        kept = 1 - t_brake * d / bad_speed
+        h = h + (bad * ((1 + kept) * t_brake / 2)[:, None] + (good * t_brake)[:, None] * dhat)
+        vel = good[:, None] * dhat + bad * kept[:, None]
+        el = el + t_brake
+    else:
+        here[active], v[active], elapsed[active] = h, vel, el
     delta = goal - here
     remaining = _norm(delta)
     dhat = delta / np.maximum(remaining, 1e-9)[:, None]
