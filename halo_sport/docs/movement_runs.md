@@ -30,3 +30,4 @@ than static. Commit 83c648e7 replaced it.
 
 | Run | Change | Epochs | FDE 1-3 s model | FDE 1-3 s mean | ADE 0-3 s mean | Att / Def / GK FDE (mean) | Verdict |
 |---|---|---|---|---|---|---|---|
+| 1 | Width 64, 3+2 layers, 6 modes, tau_obs 0.15 s, NLL + 0.1 velocity L1, WTA epoch 1, lr 3e-4 cosine, batch 512, checkpoint by NLL | 30 | 1.638 | 1.603 | 1.161 | 1.664 / 1.632 / 0.945 | Mode: 26% below physics (bar 20%, pass), 37% below constant velocity (bar 40%, fail). Mean: 27% and 38%. Committed as the first weights |
