@@ -14,7 +14,17 @@ from halo_sport.kscev import (
     in_own_box,
     place_paths,
 )
-from halo_sport.movement import DT, KNOTS, Contest, _drift_point, contest_players, plan_futures, prefetch
+from halo_sport.movement import (
+    DT,
+    KNOTS,
+    OBS_NOISE,
+    SIGMA_POINTS,
+    Contest,
+    _drift_point,
+    contest_players,
+    plan_futures,
+    prefetch,
+)
 from halo_sport.scene_future import PITCH_MARGIN, ConstantVelocityFuture
 
 CONSTS = EngineConstants()
@@ -84,21 +94,73 @@ def test_a_reach_corrected_player_moves_at_the_velocity_of_his_corrected_positio
     np.testing.assert_allclose(moved.vel[0], (moved.pos[0] - before.pos[0]) / DT, atol=1e-6)
 
 
-def test_contest_players_count_interceptions_not_loose_ball_mass():
-    """A defender 11 m behind the receiver almost never intercepts; the loose-ball and miscontrol mass at the arrival
-    does not make him a contest player, while one 7 m behind with a real interception chance is one."""
+def _contest(defenders, ball_name: str, weights: str = "intercept"):
     consts = EngineConstants(reaction=0.0)
-    ball = BALL_TYPES["ground"]
-    found = {}
-    for gap in (7.0, 11.0):
-        att = Team.build([(30.0, 34.0), (55.0, 34.0)], consts=consts)
-        dfn = Team.build([(55.0 + gap, 36.0), (100.0, 34.0)], gk=1, consts=consts)
-        scene = Scene(att, dfn, 0)
-        placed = place_paths(ball.name, np.array([4]), scene.ball, np.array([55.0, 34.0]), consts)
-        out = evaluate_passes(scene, placed, np.array([ball.control]), consts)
-        contest = contest_players(
-            scene, placed.pos[0], out.samples, out.intercept[0], int(out.receiver[0]), int(out.arrival[0]), consts
-        )
-        found[gap] = {(c.side, c.index) for c in contest}
-    assert (1, 0) in found[7.0]
-    assert (1, 0) not in found[11.0]
+    att = Team.build([(30.0, 34.0), (55.0, 34.0)], consts=consts)
+    dfn = Team.build(defenders, gk=len(defenders) - 1, consts=consts)
+    scene = Scene(att, dfn, 0)
+    ball = BALL_TYPES[ball_name]
+    placed = place_paths(ball.name, np.array([4]), scene.ball, np.array([55.0, 34.0]), consts)
+    out = evaluate_passes(scene, placed, np.array([ball.control]), consts)
+    contest = contest_players(
+        scene, placed.pos[0], out.samples, getattr(out, weights)[0], int(out.receiver[0]), int(out.arrival[0]), consts
+    )
+    return {(c.side, c.index) for c in contest}, out
+
+
+def test_contest_players_split_the_interception_mass_not_the_loose_ball_mass():
+    """A defender in the lane takes the interceptions; one 8 m behind the receiver only collects the loose-ball and
+    miscontrol mass at the arrival, which the normalized failure weights would hand him."""
+    lane_and_far = [(43.0, 42.0), (63.0, 36.0), (100.0, 34.0)]
+    found, _ = _contest(lane_and_far, "driven")
+    assert (1, 0) in found and (1, 1) not in found
+    assert (1, 1) in _contest(lane_and_far, "driven", "fail_weights")[0]
+
+
+def test_a_lone_interceptor_is_chased_however_small_the_interception_chance():
+    found, out = _contest([(66.0, 36.0), (100.0, 34.0)], "ground")
+    assert out.intercept[0].sum() < 0.1
+    assert (1, 0) in found
+
+
+def test_a_player_leaving_a_reach_correction_moves_at_the_velocity_of_his_checked_positions():
+    """The rollout puts the attacker far out of reach at t - DT only; at t he is back in reach. His velocity at t is
+    the difference of the checked positions, so it reflects the correction one step before."""
+    consts = EngineConstants(reaction=0.0)
+    att = Team.build([(40.0, 34.0)], [(0.0, 0.0)], consts=consts)
+    dfn = Team.build([(70.0, 34.0)], [(0.0, 0.0)], consts=consts)
+    scene = Scene(att, dfn, 0)
+    goal = np.zeros((1, len(KNOTS), 2, 2))
+    goal[..., 0, :] = (40.0, 34.0)
+    goal[..., 1, :] = (70.0, 34.0)
+    future = plan_futures(scene, goal, np.ones((1, len(KNOTS), 2)), np.zeros((1, 2), bool), consts)[0]
+    t = 1.0
+    step = int(round((t - DT) / DT))
+    future.track_pos[step, 0] += (30.0, 0.0)
+    prefetch([future], [[t - DT, t]])
+    now, before = future.at(t).attackers, future.at(t - DT).attackers
+    assert before.pos[0, 0] > 40.0 + 1e-6  # corrected, not the raw 70 m
+    assert now.pos[0, 0] == 40.0
+    np.testing.assert_allclose(now.vel[0], (now.pos[0] - before.pos[0]) / DT, atol=1e-6)
+    assert now.vel[0, 0] < -1e-3
+
+
+def test_the_covariance_holds_the_sigma_points_at_the_pitch_limit():
+    """Every sigma-point rollout leaves the pitch across the touchline; all are held at the margin, so the reported
+    spread across that line is only the tracking noise."""
+    consts = EngineConstants(reaction=0.0)
+    att = Team.build([(50.0, 1.0)], [(0.0, -6.0)], consts=consts)
+    dfn = Team.build([(70.0, 34.0)], [(0.0, 0.0)], consts=consts)
+    scene = Scene(att, dfn, 0)
+    goal = np.zeros((1, len(KNOTS), 2, 2))
+    goal[..., 0, :] = (50.0, 1.0)
+    goal[..., 1, :] = (70.0, 34.0)
+    future = plan_futures(scene, goal, np.ones((1, len(KNOTS), 2)), np.zeros((1, 2), bool), consts)[0]
+    tracks = np.repeat(future.track_pos[None, None], len(SIGMA_POINTS), axis=1)
+    out = np.array([-6.0, -9.0, -4.0, -12.0, -7.0])  # y of each sigma point at every step after the start
+    tracks[0, :, 1:, 0, 1] = out[:, None]
+    future.track_pos = tracks[0, 0]
+    future.mixture = (tracks, np.ones(1))
+    cov = future.covariance(1.0)
+    assert future.at(1.0).attackers.pos[0, 1] == -PITCH_MARGIN
+    np.testing.assert_allclose(cov[0, 1, 1], OBS_NOISE**2, atol=1e-9)
