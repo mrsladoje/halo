@@ -176,7 +176,7 @@ class SceneContext:
 
 
 def _centred(pos: np.ndarray) -> np.ndarray:
-    return pos - pos.mean(axis=0)
+    return pos.copy() if len(pos) == 0 else pos - pos.mean(axis=0)
 
 
 def _flip_xyz(a: np.ndarray, centre_total: float) -> np.ndarray:

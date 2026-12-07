@@ -1,6 +1,7 @@
 """Guarantees of the movement model (PRD §6.1 "Tests"): horizon 0, pitch margin, causality, mirror, reachability,
 the PyTorch twin of the kinematics, and contest players on their chase paths."""
 
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -437,3 +438,12 @@ def test_pytorch_twin_matches_the_numpy_network(history):
     goal_t = pos + w.vel[0].numpy()[None, None] * lead + scale * out[0, ..., :2].numpy()
     np.testing.assert_allclose(it.goal, goal_t, atol=1e-3)
     np.testing.assert_allclose(it.prob, np.exp(logp[0].numpy()), atol=1e-5)
+
+
+def test_scene_context_handles_empty_defenders_without_warning():
+    """A perceived scene with zero visible defenders produces empty finite slots without a Mean-of-empty-slice warning."""
+    scene = Scene(Team.build([[50.0, 34.0], [60.0, 30.0]]), Team.build(np.zeros((0, 2))), 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        ctx = SceneContext.from_scene(scene)
+    assert ctx.def_slot.shape == (0, 2) and np.isfinite(ctx.att_slot).all()
