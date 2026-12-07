@@ -594,6 +594,10 @@ class PlannedFuture:
             prefetch([self], [[t]])
         return self._cache[t]
 
+    def prefetch_times(self, times) -> None:
+        """``prefetch`` of this future at each of ``times`` (``scene_future.BatchedFuture``)."""
+        prefetch([self], [sorted({float(t) for t in np.ravel(times)})])
+
     def covariance(self, t: float) -> np.ndarray:
         """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``: per
         scene mode, the intent noise carried through the kinematics (rollouts at ``SIGMA_POINTS``, after the contest
