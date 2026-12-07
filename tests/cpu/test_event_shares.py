@@ -108,6 +108,21 @@ def test_shot_aim_reads_the_launch_before_a_block():
     assert speed == pytest.approx(np.hypot(20.0, 2.0), rel=0.05)
 
 
+def test_shot_aim_reads_the_launch_before_a_vertical_deflection():
+    """A shot from (95, 30) at 20 m/s along +x, rising at 3 m/s, flicked up 0.08 s later to rise at 15 m/s with its
+    ground track unchanged: the crossing height (0.5 s on) comes from the flight before the flick."""
+    n = 40
+    t = np.arange(n) / FPS
+    ball = np.stack([95.0 + 20.0 * t, np.full(n, 30.0), 0.3 + 3.0 * t - 4.905 * t**2], -1)
+    hit = 2
+    after = t[hit:] - t[hit]
+    ball[hit:, 2] = ball[hit, 2] + 15.0 * after - 4.905 * after**2
+    tr = _track(ball, np.full((n, 3, 2), 50.0))
+    _, (y, z) = es.shot_aim(tr, 0, 1)
+    assert y == pytest.approx(30.0, abs=0.05)
+    assert z == pytest.approx(0.3 + 3.0 * 0.5 - 4.905 * 0.25, abs=0.15)
+
+
 def test_a_share_with_no_real_event_is_reported_unavailable():
     """A branch no real event takes (no rebound goal among the recoveries, say) has no simulated mean or interval;
     the log says so instead of failing."""
