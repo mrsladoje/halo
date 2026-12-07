@@ -1,8 +1,11 @@
 """The fitted scene-value model on top of xT: features, leave-one-match-out scores, the gain over xT."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
+from halo_sport import scene_value as sv
 from halo_sport import tracking_data as td
 from halo_sport.kscev import (
     GOAL_CENTRE,
@@ -21,11 +24,15 @@ from halo_sport.movement_data import TRAIN_MATCHES, VAL_MATCHES
 from halo_sport.oracle import Sample, end_point
 from halo_sport.scene_value import (
     MOVEMENT_UNSEEN,
+    PREDICTED_SOURCES,
     TABLE_VERSION,
+    added_report,
     held_out_scores,
     load_tables,
     past_ball,
+    press_features,
     recovery,
+    regain,
     release_estimate,
     unseen_gain,
 )
@@ -178,10 +185,6 @@ def test_unseen_gain_scores_only_unseen_matches_and_reports_each():
     assert empty["events"] == 0 and "undefined" in empty and "learned_recovery" not in empty
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 KICK, END = 50, 75
 
 
@@ -252,3 +255,87 @@ def test_the_past_ball_fills_gaps_from_earlier_rows_and_stops_at_the_scene_row()
     assert np.allclose(ball[-1, :2], (90.0, 5.0))
     track.ball[KICK] = np.nan
     assert np.allclose(past_ball(track, _sample())[0], (40.0, 34.0, 0.0))
+
+
+def test_press_features_read_the_two_nearest_outfield_defenders():
+    att = Team.build([(60.0, 34.0)], [(0.0, 0.0)])
+    # The keeper stands nearest and is no presser; the second defender runs away from the point.
+    dfn = Team.build([(70.0, 34.0), (62.0, 34.0), (50.0, 34.0), (60.5, 34.0)], [(-2.0, 0.0), (1.0, 0.0), (0, 0), (0, 0)],
+                     gk=3)  # fmt: skip
+    got = press_features(Scene(att, dfn, 0), np.array([60.0, 34.0]))
+    assert got == pytest.approx({"press_d1": 2.0, "press_c1": -1.0, "press_d2": 10.0, "press_c2": 2.0})
+    alone = Team.build([(70.0, 34.0), (104.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], gk=1)
+    assert press_features(Scene(att, alone, 0), np.array([60.0, 34.0]))["press_d2"] == 50.0
+
+
+def _long_track(frames: int = 200) -> td.Tracking:
+    t = _track((48.0, 32.0))
+    pad = frames - len(t.period)
+    return replace(t, period=np.ones(frames, int), ball=np.concatenate([t.ball, np.repeat(t.ball[-1:], pad, 0)]),
+                   pos=np.concatenate([t.pos, np.repeat(t.pos[-1:], pad, 0)]),
+                   detected=np.ones((frames, t.pos.shape[1]), bool))  # fmt: skip
+
+
+def _possession(start: int, end: int, team: str, dead: bool = False) -> dict:
+    return {"frame_start": str(start), "frame_end": str(end), "team_id": team,
+            "game_interruption_after": "out_of_play" if dead else ""}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("after", "want"),
+    [
+        ([_possession(END, END + 20, "them"), _possession(END + 50, END + 60, "us")], 1.0),  # back at 2 s
+        ([_possession(END, END + 90, "them"), _possession(END + 100, END + 110, "us")], 0.0),  # back at 4 s
+        ([_possession(END, END + 20, "them", dead=True), _possession(END + 50, END + 60, "us")], None),  # dead first
+        ([_possession(END, END + 60, "them"), _possession(END + 60, END + 70, "us", dead=True)], 1.0),  # regain wins
+    ],
+)
+def test_a_regain_counts_only_inside_three_seconds_of_open_play(monkeypatch, after, want):
+    monkeypatch.setattr(sv, "_possessions", lambda _: [_possession(KICK - 30, KICK, "us"), *after])
+    got = regain(_sample("turnover"), _long_track())
+    assert np.isnan(got) if want is None else got == want
+
+
+def test_a_regain_is_undefined_for_a_pass_and_past_the_period():
+    track = _long_track()
+    assert np.isnan(regain(_sample("pass"), track))
+    track.period[END + 40 :] = 2
+    assert np.isnan(regain(_sample("turnover"), track))
+
+
+@pytest.mark.parametrize("kind", ["pass", "turnover"])
+def test_the_predicted_sources_read_nothing_after_the_release(monkeypatch, kind):
+    """``learned_predicted`` runs along the engine's ball path, never the tracked one (the rollout itself needs a real
+    match, so a stand-in returns the kick scene and keeps the path it gets)."""
+    paths = []
+
+    def rollout(s, sm, path, contest, t):
+        paths.append((path.xyz.copy(), contest, t))
+        return sm.scene
+
+    monkeypatch.setattr(sv, "_rollout", rollout)
+    got = [sv.predicted_features(_sample(kind), _track(after), CONSTS, None) for after in [(48.0, 32.0), (44.0, 40.0)]]
+    assert got[0] == got[1]
+    np.testing.assert_array_equal(paths[0][0], paths[1][0])
+    assert paths[0][1] == paths[1][1]
+    assert {k.split(":")[0] for k in got[0]} == set(PREDICTED_SOURCES)
+    assert all(np.isfinite(v) for v in got[0].values())
+
+
+def test_the_added_report_gives_the_true_gain_and_each_share_of_it():
+    rng = np.random.default_rng(3)
+    n, groups = 3000, np.repeat(np.arange(10), 300).astype(str)
+    signal = rng.normal(size=n)
+    y = rng.random(n) < 1 / (1 + np.exp(-(-2.0 + 1.5 * signal)))
+    frame = rng.normal(size=n)
+    true = frame + 3 * signal
+    got = added_report({"true": true, "same": true, "nothing": frame}, frame, y, groups, 50)
+    assert got["frame+true"]["gain"] > 0.2 and got["frame+true"]["ci"][0] > 0
+    assert got["frame+same"]["share_of_true"]["share"] == pytest.approx(1.0)
+    assert got["frame+nothing"]["gain"] == 0.0
+    assert got["frame+nothing"]["share_of_true"]["share"] == 0.0
+    assert "share_of_true" not in got["frame+true"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
