@@ -181,7 +181,7 @@ class TorchNet(torch.nn.Module):
         return {name: self.p(name).detach().cpu().numpy().astype(np.float32) for name in weight_shapes(self.config)}
 
 
-def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, stop: bool = True):
+def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, time_left: float | None = None):
     """``movement.kinematic_step`` in PyTorch, operation for operation."""
     d = goal - p
     dist = torch.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2 + 1e-24)
@@ -192,13 +192,11 @@ def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, stop: 
     cut = torch.minimum(bad_speed, dec * dt)
     bad = bad * (1.0 - cut / torch.clamp(bad_speed, min=1e-9))[..., None]
     cap = effort * vmax
-    brakes = ~chase if stop else torch.zeros_like(chase)
-    wanted = torch.where(brakes, torch.minimum(cap, torch.sqrt(2.0 * dec * dist + 1e-12)), cap)
+    own = torch.sqrt(2.0 * dec * dist + 1e-12) if time_left is None else dist / time_left
+    wanted = torch.where(chase, cap, torch.minimum(cap, own))
     new_good = torch.maximum(torch.minimum(wanted, good + effort * acc * dt), good - dec * dt)
     new_good = torch.clamp(new_good, min=0.0)
     passes = new_good * dt >= dist
-    if not stop:
-        passes = passes & chase
     new_good = torch.where(passes, torch.zeros_like(new_good), new_good)
     p_new = torch.where(passes[..., None], goal + bad * dt, p + (new_good[..., None] * dhat + bad) * dt)
     v_new = new_good[..., None] * dhat + bad
@@ -217,8 +215,9 @@ def torch_rollout(
             p = p + v * DT
         else:
             k = int(knot[s])
+            paced = run_through and k < len(KNOTS) - 1
             p, v = torch_step(
-                p, v, goals[k], effort[k], vmax, acc, dec, chase, stop=not run_through or k == len(KNOTS) - 1
+                p, v, goals[k], effort[k], vmax, acc, dec, chase, time_left=KNOT_ENDS[k] - s * DT if paced else None
             )
         ps.append(p)
         vs.append(v)

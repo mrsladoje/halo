@@ -274,11 +274,11 @@ def knot_of_step(n_steps: int) -> np.ndarray:
     return np.searchsorted(np.asarray(KNOTS), t, side="right") - 1
 
 
-def kinematic_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, stop=True):
+def kinematic_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, time_left=None):
     """One step towards ``goal``: brake the velocity part that does not point at the goal (at most ``dec``), move the
     part that does towards the wanted speed (up ``effort * acc``, down ``dec``), capped at ``effort * vmax``. A
-    player who stops at his goal (``stop`` and not chasing) slows so he can stop on it; a chaser runs at full speed
-    and stops on his goal if he would pass it; any other player runs through his goal at his wanted speed."""
+    chaser wants full speed; with ``time_left`` (s) any other player wants the pace that reaches his goal in that
+    time, and without it he slows so he can stop on his goal. A player who would pass his goal stops on it."""
     d = goal - p
     dist = np.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2 + 1e-24)
     dhat = d / np.maximum(dist, 1e-9)[..., None]
@@ -288,11 +288,11 @@ def kinematic_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, st
     cut = np.minimum(bad_speed, dec * dt)
     bad = bad * (1.0 - cut / np.maximum(bad_speed, 1e-9))[..., None]
     cap = effort * vmax
-    brakes = np.logical_and(stop, np.logical_not(chase))
-    wanted = np.where(brakes, np.minimum(cap, np.sqrt(2.0 * dec * dist + 1e-12)), cap)
+    own = np.sqrt(2.0 * dec * dist + 1e-12) if time_left is None else dist / time_left
+    wanted = np.where(chase, cap, np.minimum(cap, own))
     new_good = np.maximum(np.minimum(wanted, good + effort * acc * dt), good - dec * dt)
     new_good = np.maximum(new_good, 0.0)
-    passes = (new_good * dt >= dist) & np.logical_or(stop, chase)
+    passes = new_good * dt >= dist
     new_good = np.where(passes, 0.0, new_good)
     p_new = np.where(passes[..., None], goal + bad * dt, p + (new_good[..., None] * dhat + bad) * dt)
     v_new = new_good[..., None] * dhat + bad
@@ -309,8 +309,8 @@ def rollout(
     ``goals`` ``(n_knots, ..., 2)`` and ``effort`` ``(n_knots, ...)`` per knot. For ``reaction`` seconds every player
     drifts with his frame velocity. Without ``chase_until`` a ``chase`` player runs through ``goals`` for the whole
     rollout; with it he runs at full effort to ``chase_goal`` while the time is below his ``chase_until`` and follows
-    ``goals`` and ``effort`` from then on. With ``run_through`` a player stops only at the last knot's goal and runs
-    through the earlier ones.
+    ``goals`` and ``effort`` from then on. With ``run_through`` a player paces himself to reach each knot's goal at
+    the knot's end and slows to stop only on the last knot's goal.
     """
     p = np.array(pos, float)
     v = np.array(vel, float)
@@ -326,9 +326,9 @@ def rollout(
                 chasing = chase & (s * DT < chase_until)
                 goal = np.where(chasing[..., None], chase_goal, goal)
                 eff = np.where(chasing, 1.0, eff)
-            p, v = kinematic_step(
-                p, v, goal, eff, vmax, acc, dec, chasing, stop=not run_through or k == len(KNOTS) - 1
-            )
+            paced = run_through and k < len(KNOTS) - 1
+            time_left = KNOT_ENDS[k] - s * DT if paced else None
+            p, v = kinematic_step(p, v, goal, eff, vmax, acc, dec, chasing, time_left=time_left)
         ps.append(p)
         vs.append(v)
     return np.stack(ps), np.stack(vs)
