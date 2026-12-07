@@ -203,7 +203,7 @@ def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, time_l
     return p_new, v_new
 
 
-def _schedule(n_steps: int, reaction: float, run_through: bool) -> list[tuple[int | None, float | None]]:
+def rollout_schedule(n_steps: int, reaction: float, run_through: bool) -> list[tuple[int | None, float | None]]:
     """Per step: the knot whose goal the step drives to (``None`` while the player still drifts in the reaction time)
     and the time left to that knot's end for a paced run-through step."""
     knot = np.searchsorted(np.asarray(KNOTS), np.arange(n_steps) * DT + 1e-9, side="right") - 1
@@ -221,7 +221,7 @@ def torch_rollout(
     """``movement.rollout`` in PyTorch: positions and velocities ``(n_steps + 1, ...)``."""
     p, v = pos, vel
     ps, vs = [p], [v]
-    for k, time_left in _schedule(n_steps, reaction, run_through):
+    for k, time_left in rollout_schedule(n_steps, reaction, run_through):
         if k is None:
             p = p + v * DT
         else:
@@ -248,7 +248,7 @@ def torch_rollout_at(
     active = [int((sorted_steps > s).sum()) for s in range(n_steps + 1)]
     quantum = max(1, -(-len(steps) // shapes)) if shapes else 1
     pieces_p, pieces_v = [p[active[0] :]], [v[active[0] :]]
-    for s, (k, time_left) in enumerate(_schedule(n_steps, reaction, run_through)):
+    for s, (k, time_left) in enumerate(rollout_schedule(n_steps, reaction, run_through)):
         n = min(len(steps), -(-active[s] // quantum) * quantum)
         p, v = p[:n], v[:n]
         if k is None:
