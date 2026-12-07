@@ -517,6 +517,8 @@ def release_report(
     predicted point; against xT there alone, and against the frame model at the observed point (same rows). ``v``
     holds a table per kinematic prior; the predicted point depends on it."""
     rows = np.logical_and.reduce([np.isfinite(t["release:db"]) for t in v.values()])
+    if not rows.any():
+        return {"events": 0, "undefined": "no event has a release estimate under every prior (no intended receiver?)"}
     t = {key: {k: col[rows] for k, col in table.items()} for key, table in v.items()}
     gr, yr = g[rows], y[rows]
 
@@ -586,6 +588,8 @@ def added_geometry(
     (passes), opponent xT gain and opponent shot (turnovers). Every source is scored on the same events: those where
     each source has a value under every prior. Leave-one-match-out as ``report``."""
     v, g, dropped = _added_rows(tables["pass"], groups["pass"])
+    if not len(g) or not len(groups["turnover"]):
+        return {"events": int(len(g)), "dropped": dropped, "undefined": "no event has every source under every prior"}
     pts = v[oracle.ALL_PRIOR]
     y = pts["shot"].astype(bool)
     offset = per_fold(lambda xt, _: np.log(np.maximum(xt_at(xt, pts["x"], pts["y"]), 1e-9)), g)
@@ -598,6 +602,13 @@ def added_geometry(
                     "own_shot": added_report(sc, base, y, g, draws)}}  # fmt: skip
 
     c, g, dropped = _added_rows(tables["turnover"], groups["turnover"])
+    if not len(g):
+        out["turnover"] = {
+            "events": 0,
+            "dropped": dropped,
+            "undefined": "no turnover has every source under every prior",
+        }
+        return out
     tov = c[oracle.ALL_PRIOR]
     y = tov["shot"].astype(bool)
     gain = per_fold(lambda xt, _: oracle.opponent_xt_gain(xt, tov["x"], tov["y"], tov["cells"]), g)
@@ -632,6 +643,8 @@ def pressing(tables: dict[str, dict[str, dict[str, np.ndarray]]], groups: dict[s
     ``PRESS_FEATURES`` of the frame at the pass) against the same model plus the ``PRESS_FEATURES`` of each of
     ``ADDED_SOURCES``; leave-one-match-out logistic, AUC with a match-cluster CI."""
     c, g, dropped = _added_rows(tables["turnover"], groups["turnover"], ("regain",))
+    if not len(g):
+        return {"events": 0, "dropped": dropped, "undefined": "no turnover has a regain label and every source"}
     y = c[oracle.ALL_PRIOR]["regain"].astype(bool)
     zero = np.zeros(len(g))
     frame = fold_design(c, g, (), added=("frame",), added_features=PRESS_FEATURES)
@@ -696,7 +709,7 @@ def report(tables: dict[str, dict[str, dict[str, np.ndarray]]], groups: dict[str
 def build_tables(out_dir: Path, workers: int) -> None:
     """Features of every oracle sample under every kinematic prior (``oracle.prior_kinematics``), saved per kind as
     ``scene_value_<kind>.npz`` with one column ``<feature>@<prior key>`` each."""
-    samples = [oracle.Sample(**d) for d in json.loads((out_dir / "samples.json").read_text())]
+    samples = oracle.load_samples(out_dir / "samples.json")
     consts, _ = oracle.fitted_engine()
     with ProcessPoolExecutor(workers) as ex:
         feats = {key: list(ex.map(_job, [(s, consts, kin) for s in samples], chunksize=64))
