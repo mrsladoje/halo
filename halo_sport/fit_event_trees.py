@@ -422,6 +422,15 @@ def _has_incoming_flight(track: td.Tracking, frames: np.ndarray, release: int, t
     return late & steady
 
 
+def _touches_at(track: td.Tracking, f: int, team: int, sign: int, consts: EngineConstants) -> bool:
+    """Whether at frame ``f`` the nearest player of both teams is a detected player of ``team`` who reaches the ball
+    (``td.reaching``)."""
+    d = np.linalg.norm(track.pos[f] - track.ball[f, :2], axis=1)
+    nearest = int(np.nanargmin(np.where(np.isfinite(d), d, np.inf)))
+    reach = (track.team == team) & track.detected[f] & td.reaching(track, f, team, sign, consts)
+    return bool(reach[nearest])
+
+
 def first_touch(
     track: td.Tracking, start: int, end: int, team: int, sign: int, consts: EngineConstants, threshold: float
 ) -> int | None:
@@ -430,7 +439,9 @@ def first_touch(
     its nearest player is closest: a touch when he is the nearest player of both teams there and the ball's velocity
     changes by at least ``threshold``. Nearness alone is no touch. The touch frame is the largest velocity change
     within ``TOUCH_SEARCH`` frames of that closest frame among those the ball flew into on its own
-    (``_has_incoming_flight``): a change whose incoming window holds the kick is the pass, not a touch."""
+    (``_has_incoming_flight``): a change whose incoming window holds the kick is the pass, not a touch. The touch
+    frame must itself pass the touch rule (``_touches_at``): a turn where another player is nearest, or where no
+    player of ``team`` reaches the ball, is not his touch."""
     release = start - 1
     end = min(end, len(track.ball) - TOUCH_WINDOW - 1)
     f = start
@@ -456,7 +467,9 @@ def first_touch(
             near = near[_has_incoming_flight(track, near, release, threshold)]
             dv = np.nan_to_num(velocity_change(track, near), nan=-np.inf)
             if len(near) and dv.max() >= threshold:
-                return int(near[np.argmax(dv)])
+                peak = int(near[np.argmax(dv)])
+                if _touches_at(track, peak, team, sign, consts):
+                    return peak
     return None
 
 
