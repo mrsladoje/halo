@@ -26,7 +26,9 @@ from halo_sport.kscev import (
     PassPlan,
     Scene,
     Team,
+    _SIM_RADIUS,
     _logistic,
+    _reach_one_capped,
     defender_can_play,
     in_own_box,
     loss_query_times,
@@ -404,6 +406,27 @@ def _segment(ops, px, py, vx, vy, gx, gy, eff, vmax, acc, dec, span, chase, pace
     return (px, py, ex, ey, dist, u0, bx, by, dec, r1, t1, vp, t2, t3, t_stop)
 
 
+def _state_pos(seg, tau, drift, x0, y0, vx0, vy0):
+    """Position-only fast path of ``_state`` for NumPy (skips velocity terms when ``need_vel=False``)."""
+    if drift is True:
+        return x0 + vx0 * tau, y0 + vy0 * tau
+    px, py, ex, ey, dist, u0, bx, by, dec, r1, t1, vp, t2, t3, t_stop = seg
+    tau1 = np.minimum(tau, t1)
+    tau2 = np.minimum(np.maximum(tau - t1, 0.0), t2)
+    tau3 = np.minimum(np.maximum(tau - t1 - t2, 0.0), t3)
+    s = u0 * tau1 + 0.5 * r1 * tau1 * tau1 + vp * (tau2 + tau3) - 0.5 * dec * tau3 * tau3
+    s = np.where(tau >= t_stop, dist, s)
+    b_sp = np.sqrt(bx * bx + by * by)
+    b_sp_s = np.where(b_sp > 0.0, b_sp, 1.0)
+    tb = np.minimum(tau, b_sp / dec)
+    move = tb - 0.5 * dec * tb * tb / b_sp_s
+    rx = px + s * ex + bx * move
+    ry = py + s * ey + by * move
+    if drift is False:
+        return rx, ry
+    return np.where(drift, x0 + vx0 * tau, rx), np.where(drift, y0 + vy0 * tau, ry)
+
+
 def _state(ops, seg, tau, drift, x0, y0, vx0, vy0):
     """Position and velocity components ``tau`` (s, >= 0) into a segment; a drifting segment keeps ``v``."""
     moved = (x0 + vx0 * tau, y0 + vy0 * tau, vx0 + 0.0 * tau, vy0 + 0.0 * tau)
@@ -506,6 +529,266 @@ def uses_closed_kinematics(config: dict) -> bool:
     return kinematics == "closed"
 
 
+def _pack_closed_batch(
+    pos, vel, goals, effort, vmax, acc, dec, chase, reaction: float = 0.0,
+    chase_goal=None, chase_until=None, run_through: bool = False,
+):
+    """Compile the closed-form segment table once for a batch ``(B, n)`` so any future time ``t`` evaluates in O(1)."""
+    shape = np.broadcast_shapes(np.shape(pos)[:-1], np.shape(chase))
+    pos = np.broadcast_to(np.asarray(pos, float), shape + (2,))
+    vel = np.broadcast_to(np.asarray(vel, float), shape + (2,))
+    chase = np.broadcast_to(np.asarray(chase, bool), shape)
+    goals, effort = np.asarray(goals, float), np.asarray(effort, float)
+    vmax, acc, dec = (np.broadcast_to(np.asarray(x, float), shape) for x in (vmax, acc, dec))
+    n_knots = len(KNOTS)
+    knots_arr = np.asarray(KNOTS)
+
+    cuts = sorted({0.0, max(float(reaction), 0.0), *map(float, KNOTS)})
+    cuts_arr = np.asarray(cuts, float)
+    base_chase = (chase if chase.any() else None) if chase_until is None else None
+    px, py = pos[..., 0], pos[..., 1]
+    vx, vy = vel[..., 0], vel[..., 1]
+    base_segs = []
+    for j, (s, e) in enumerate(zip(cuts, [*cuts[1:], None], strict=True)):
+        span = BIG_TIME if e is None else e - s
+        mid = s + 0.5 if e is None else 0.5 * (s + e)
+        k = int(np.searchsorted(knots_arr, mid, side="right") - 1)
+        drift = mid < reaction
+        paced = bool(run_through) and k < n_knots - 1
+        seg = None if drift else _segment(
+            NUMPY_OPS, px, py, vx, vy, goals[k, ..., 0], goals[k, ..., 1], effort[k], vmax, acc, dec, span,
+            base_chase, paced,
+        )  # fmt: skip
+        base_segs.append((s, span, drift, seg, px, py, vx, vy))
+        if j + 1 < len(cuts):
+            px, py, vx, vy = _state(NUMPY_OPS, seg, span, drift, px, py, vx, vy)
+
+    chaser_info = None
+    if chase_until is not None and chase.any():
+        c_mask = chase
+        c_pos = pos[c_mask]
+        c_vel = vel[c_mask]
+        c_goals = goals[:, c_mask]
+        c_eff = effort[:, c_mask]
+        c_vmax, c_acc, c_dec = vmax[c_mask], acc[c_mask], dec[c_mask]
+        c_cg = np.broadcast_to(np.asarray(chase_goal, float), shape + (2,))[c_mask]
+        c_cu = np.broadcast_to(np.asarray(chase_until, float), shape)[c_mask]
+        m_c = len(c_pos)
+        base_cuts = np.broadcast_to(np.array([*KNOTS[1:], reaction], float), (m_c, n_knots))
+        c_cuts = np.sort(
+            np.concatenate([np.zeros((m_c, 1)), base_cuts, np.clip(c_cu, 0.0, BIG_TIME)[:, None]], axis=-1), axis=-1
+        )
+        cpx, cpy = c_pos[:, 0], c_pos[:, 1]
+        cvx, cvy = c_vel[:, 0], c_vel[:, 1]
+        c_segs = []
+        n_cseg = c_cuts.shape[-1]
+        for j in range(n_cseg):
+            s = c_cuts[:, j]
+            span = c_cuts[:, j + 1] - s if j + 1 < n_cseg else np.full(m_c, BIG_TIME)
+            mid = s + np.minimum(0.5 * span, 0.5)
+            k = np.searchsorted(knots_arr, mid, side="right") - 1
+            drift = mid < reaction
+            chasing = (mid < c_cu) & ~drift
+            goal_j = np.where(chasing[:, None], c_cg, c_goals[k, np.arange(m_c)])
+            eff_j = np.where(chasing, 1.0, c_eff[k, np.arange(m_c)])
+            paced = bool(run_through) & (k < n_knots - 1) & ~chasing
+            seg = _segment(
+                NUMPY_OPS, cpx, cpy, cvx, cvy, goal_j[:, 0], goal_j[:, 1], eff_j, c_vmax, c_acc, c_dec, span,
+                chasing, paced,
+            )  # fmt: skip
+            c_segs.append((s, span, drift, seg, cpx, cpy, cvx, cvy))
+            if j + 1 < n_cseg:
+                cpx, cpy, cvx, cvy = _state(NUMPY_OPS, seg, span, drift, cpx, cpy, cvx, cvy)
+        # Map each batch element b -> (chaser_flat_indices, player_indices) for fast scatter
+        by_b: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        if len(shape) == 2:
+            c_b, c_i = np.nonzero(c_mask)
+            for b_val in range(shape[0]):
+                sel = np.flatnonzero(c_b == b_val)
+                if len(sel):
+                    by_b[b_val] = (sel, c_i[sel])
+        chaser_info = (c_mask, c_cuts, c_segs, by_b)
+
+    return _ClosedBatch(shape, cuts_arr, base_segs, chaser_info)
+
+
+class _ClosedBatch:
+    """Precomputed closed-form segments for a batch of futures; evaluates any grid or arbitrary times without
+    re-solving segments."""
+
+    __slots__ = ("shape", "cuts_arr", "base_segs", "chaser_info", "_step_cache")
+
+    def __init__(self, shape, cuts_arr, base_segs, chaser_info):
+        self.shape = shape
+        self.cuts_arr = cuts_arr
+        self.base_segs = base_segs
+        self.chaser_info = chaser_info
+        self._step_cache: dict[tuple[int, int], np.ndarray] = {}
+
+    def eval_grid(self, times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        tq = np.asarray(times, float).reshape((-1,) + (1,) * len(self.shape))
+        t_row = tq.reshape(-1)
+        pieces = []
+        n_segs = len(self.base_segs)
+        for j, (s, span, drift, seg, px, py, vx, vy) in enumerate(self.base_segs):
+            own = tq[(t_row >= (s if j else -np.inf)) & ((t_row < s + span) | (j + 1 == n_segs))]
+            if len(own):
+                pieces.append(_state(NUMPY_OPS, seg, own - s, drift, px, py, vx, vy))
+        out_shape = (-1, *self.shape)
+        out = [
+            np.concatenate([np.broadcast_to(p[c], (len(p[c]), *self.shape)).reshape(out_shape) for p in pieces])
+            for c in range(4)
+        ]
+        p = np.stack([out[0], out[1]], axis=-1)
+        v = np.stack([out[2], out[3]], axis=-1)
+        if self.chaser_info is not None:
+            c_mask, _, c_segs, _ = self.chaser_info
+            tc = np.asarray(times, float)[:, None]
+            cout = None
+            for s, _, drift, seg, cpx, cpy, cvx, cvy in c_segs:
+                here = _state(NUMPY_OPS, seg, np.maximum(tc - s, 0.0), drift, cpx, cpy, cvx, cvy)
+                cout = here if cout is None else tuple(np.where(tc >= s, h, o) for h, o in zip(here, cout, strict=True))
+            p[:, c_mask] = np.stack([cout[0], cout[1]], axis=-1)
+            v[:, c_mask] = np.stack([cout[2], cout[3]], axis=-1)
+        return p, v
+
+    def eval_batch_pos_vel(
+        self, b_idx: np.ndarray, t_arr: np.ndarray, need_vel: bool = False
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Evaluate ``(M, n, 2)`` positions (and optionally velocities) for batch indices ``b_idx (M,)`` at exact
+        times ``t_arr (M,)``."""
+        m = len(b_idx)
+        n = self.shape[1]
+        pos_out = np.empty((m, n, 2), float)
+        vel_out = np.empty((m, n, 2), float) if need_vel else None
+        j_arr = np.clip(np.searchsorted(self.cuts_arr, t_arr, side="right") - 1, 0, len(self.cuts_arr) - 1)
+        for j in np.unique(j_arr):
+            rows = np.flatnonzero(j_arr == j)
+            bs = b_idx[rows]
+            s, _, drift, seg, px, py, vx, vy = self.base_segs[int(j)]
+            tau = (t_arr[rows] - s)[:, None]
+            if drift:
+                rx = px[bs] + vx[bs] * tau
+                ry = py[bs] + vy[bs] * tau
+                pos_out[rows, :, 0] = rx
+                pos_out[rows, :, 1] = ry
+                if need_vel:
+                    vel_out[rows, :, 0] = vx[bs]
+                    vel_out[rows, :, 1] = vy[bs]
+            else:
+                s_sub = tuple(x[bs] for x in seg)
+                if need_vel:
+                    rx, ry, rvx, rvy = _state(NUMPY_OPS, s_sub, tau, False, px[bs], py[bs], vx[bs], vy[bs])
+                    pos_out[rows, :, 0] = rx
+                    pos_out[rows, :, 1] = ry
+                    vel_out[rows, :, 0] = rvx
+                    vel_out[rows, :, 1] = rvy
+                else:
+                    rx, ry = _state_pos(s_sub, tau, False, px[bs], py[bs], vx[bs], vy[bs])
+                    pos_out[rows, :, 0] = rx
+                    pos_out[rows, :, 1] = ry
+        if self.chaser_info is not None:
+            _, c_cuts, c_segs, by_b = self.chaser_info
+            # Collect (row, chaser_flat_idx, player_idx) pairs for all queried rows whose batch has chasers
+            r_list, c_list, p_list = [], [], []
+            for row, b_val in enumerate(b_idx):
+                hit = by_b.get(int(b_val))
+                if hit is not None:
+                    c_sel, p_sel = hit
+                    r_list.append(np.full(len(c_sel), row, int))
+                    c_list.append(c_sel)
+                    p_list.append(p_sel)
+            if r_list:
+                r_all = np.concatenate(r_list)
+                c_all = np.concatenate(c_list)
+                p_all = np.concatenate(p_list)
+                tc = t_arr[r_all]
+                # Find active chaser segment for each (row, chaser) pair
+                cuts_sel = c_cuts[c_all]  # (K_tot, n_cseg)
+                cj = np.sum(tc[:, None] >= cuts_sel, axis=1) - 1
+                cj = np.clip(cj, 0, cuts_sel.shape[1] - 1)
+                for j in np.unique(cj):
+                    sel = np.flatnonzero(cj == j)
+                    cs = c_all[sel]
+                    s, _, drift, seg, cpx, cpy, cvx, cvy = c_segs[int(j)]
+                    tau = np.maximum(tc[sel] - s[cs], 0.0)
+                    s_sub = tuple(x[cs] for x in seg)
+                    rr = r_all[sel]
+                    pp = p_all[sel]
+                    if need_vel:
+                        rx, ry, rvx, rvy = _state(NUMPY_OPS, s_sub, tau, drift[cs], cpx[cs], cpy[cs], cvx[cs], cvy[cs])
+                        pos_out[rr, pp, 0] = rx
+                        pos_out[rr, pp, 1] = ry
+                        vel_out[rr, pp, 0] = rvx
+                        vel_out[rr, pp, 1] = rvy
+                    else:
+                        rx, ry = _state_pos(s_sub, tau, drift[cs], cpx[cs], cpy[cs], cvx[cs], cvy[cs])
+                        pos_out[rr, pp, 0] = rx
+                        pos_out[rr, pp, 1] = ry
+        return pos_out, vel_out
+
+    def eval_grid_interp_batch(
+        self, b_idx: np.ndarray, t_arr: np.ndarray, need_vel: bool = False
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Exact match to ``_interp_steps`` on the ``DT`` grid for arbitrary ``(b_idx, t_arr)``."""
+        x = t_arr / DT
+        i = np.floor(x).astype(int)
+        f = x - i
+        if need_vel:
+            t0 = i * DT
+            p0, v0 = self.eval_batch_pos_vel(b_idx, t0, need_vel=True)
+            blend = f > 1e-12
+            if blend.any():
+                sel = np.flatnonzero(blend)
+                p1, v1 = self.eval_batch_pos_vel(b_idx[sel], (i[sel] + 1) * DT, need_vel=True)
+                w = f[sel, None, None]
+                p0[sel] = p0[sel] * (1.0 - w) + p1 * w
+                v0[sel] = v0[sel] * (1.0 - w) + v1 * w
+            return p0, v0
+
+        # Position-only fast path with (b, int_step) deduplication & caching across prefetch calls!
+        cache = self._step_cache
+        m = len(b_idx)
+        n = self.shape[1]
+        blend = f > 1e-12
+        miss_b: list[int] = []
+        miss_k: list[int] = []
+        seen_miss: set[tuple[int, int]] = set()
+        b_list = b_idx.tolist()
+        i_list = i.tolist()
+        bl_list = blend.tolist()
+        for row in range(m):
+            bv = b_list[row]
+            kv = i_list[row]
+            key = (bv, kv)
+            if key not in cache and key not in seen_miss:
+                seen_miss.add(key)
+                miss_b.append(bv)
+                miss_k.append(kv)
+            if bl_list[row]:
+                key1 = (bv, kv + 1)
+                if key1 not in cache and key1 not in seen_miss:
+                    seen_miss.add(key1)
+                    miss_b.append(bv)
+                    miss_k.append(kv + 1)
+        if miss_b:
+            mb = np.array(miss_b, int)
+            mk = np.array(miss_k, int)
+            mp, _ = self.eval_batch_pos_vel(mb, mk * DT, need_vel=False)
+            for idx_m in range(len(miss_b)):
+                cache[(miss_b[idx_m], miss_k[idx_m])] = mp[idx_m]
+        p0 = np.empty((m, n, 2), float)
+        for row in range(m):
+            bv = b_list[row]
+            kv = i_list[row]
+            if bl_list[row]:
+                w = float(f[row])
+                p0[row] = cache[(bv, kv)] * (1.0 - w) + cache[(bv, kv + 1)] * w
+            else:
+                p0[row] = cache[(bv, kv)]
+        return p0, None
+
+
 def closed_rollout(
     pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0, start: int = 0,
     chase_goal=None, chase_until=None, run_through: bool = False,
@@ -531,6 +814,9 @@ def closed_rollout(
         )  # fmt: skip
         p[:, chase], v[:, chase] = cp, cv
     return p, v
+
+
+_ORIG_CLOSED_ROLLOUT = closed_rollout
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -617,22 +903,32 @@ def _interp_steps(track: np.ndarray, t: float) -> np.ndarray:
 # --------------------------------------------------------------------------------------------------------------------
 
 
+_LN_EPS = np.float32(1e-5)
+_F32_ZERO = np.float32(0.0)
+
+
 def _layer_norm(x, w, b):
     mu = x.mean(axis=-1, keepdims=True)
-    var = ((x - mu) ** 2).mean(axis=-1, keepdims=True)
-    return (x - mu) / np.sqrt(var + 1e-5) * w + b
+    d = x - mu
+    var = (d * d).mean(axis=-1, keepdims=True)
+    inv_std = np.float32(1.0) / np.sqrt(var + _LN_EPS)
+    d *= inv_std
+    d *= w
+    d += b
+    return d
 
 
 def _attention(q_in, kv_in, w, prefix: str, heads: int, mask=None):
     """Multi-head attention; ``mask`` broadcasts to ``(..., Lq, Lk)``, True where a key is visible."""
     width = q_in.shape[-1]
     dh = width // heads
+    inv_scale = np.float32(1.0 / math.sqrt(dh))
 
     def split(x, transpose=False):
         x = x.reshape(x.shape[:-1] + (heads, dh))
-        return np.ascontiguousarray(np.moveaxis(x, -3, -1) if transpose else x.swapaxes(-2, -3))
+        return np.moveaxis(x, -3, -1) if transpose else x.swapaxes(-2, -3)
 
-    q = split((q_in @ w[f"{prefix}.wq"] + w[f"{prefix}.bq"]) / np.sqrt(dh))
+    q = split((q_in @ w[f"{prefix}.wq"] + w[f"{prefix}.bq"]) * inv_scale)
     k = split(kv_in @ w[f"{prefix}.wk"] + w[f"{prefix}.bk"], transpose=True)
     v = split(kv_in @ w[f"{prefix}.wv"] + w[f"{prefix}.bv"])
     scores = q @ k
@@ -641,13 +937,13 @@ def _attention(q_in, kv_in, w, prefix: str, heads: int, mask=None):
     scores -= scores.max(axis=-1, keepdims=True)
     att = np.exp(scores, out=scores)
     att /= att.sum(axis=-1, keepdims=True)
-    out = np.ascontiguousarray((att @ v).swapaxes(-2, -3))
-    out = out.reshape(out.shape[:-2] + (width,))
+    out = (att @ v).swapaxes(-2, -3).reshape(q_in.shape[:-1] + (width,))
     return out @ w[f"{prefix}.wo"] + w[f"{prefix}.bo"]
 
 
 def _feed_forward(x, w, prefix: str):
-    h = np.maximum(x @ w[f"{prefix}.w1"] + w[f"{prefix}.b1"], 0.0)
+    h = x @ w[f"{prefix}.w1"] + w[f"{prefix}.b1"]
+    np.maximum(h, _F32_ZERO, out=h)
     return h @ w[f"{prefix}.w2"] + w[f"{prefix}.b2"]
 
 
@@ -743,7 +1039,7 @@ class Network:
     player tokens cross-attend to the causally visible ball-path tokens and then to each other."""
 
     def __init__(self, weights: dict[str, np.ndarray], config: dict):
-        self.w = {k: np.asarray(v, np.float32) for k, v in weights.items()}
+        self.w = {k: np.ascontiguousarray(v, np.float32) for k, v in weights.items()}
         self.heads = int(config["heads"])
         self.enc_layers = int(config["enc_layers"])
         self.dec_layers = int(config["dec_layers"])
@@ -753,6 +1049,61 @@ class Network:
         # The kinematics the weights were trained with: run through the knot goals before the last one.
         self.run_through = bool(config.get("run_through", 0))
         self.closed = uses_closed_kinematics(config)
+        self._width = self.w["embed.null"].shape[0]
+        self._dh = self._width // self.heads
+        inv_s = np.float32(1.0 / math.sqrt(self._dh))
+        self._inv_scale = inv_s
+        w = self.w
+        self._enc_packed = [
+            (
+                w[f"enc.{i}.ln1.w"],
+                w[f"enc.{i}.ln1.b"],
+                np.ascontiguousarray(
+                    np.concatenate([w[f"enc.{i}.attn.wq"] * inv_s, w[f"enc.{i}.attn.wk"], w[f"enc.{i}.attn.wv"]], axis=1)
+                ),
+                np.ascontiguousarray(
+                    np.concatenate([w[f"enc.{i}.attn.bq"] * inv_s, w[f"enc.{i}.attn.bk"], w[f"enc.{i}.attn.bv"]])
+                ),
+                w[f"enc.{i}.attn.wo"],
+                w[f"enc.{i}.attn.bo"],
+                w[f"enc.{i}.ln2.w"],
+                w[f"enc.{i}.ln2.b"],
+                w[f"enc.{i}.ff.w1"],
+                w[f"enc.{i}.ff.b1"],
+                w[f"enc.{i}.ff.w2"],
+                w[f"enc.{i}.ff.b2"],
+            )
+            for i in range(self.enc_layers)
+        ]
+        self._dec_packed = [
+            (
+                w[f"dec.{i}.ln1.w"],
+                w[f"dec.{i}.ln1.b"],
+                np.ascontiguousarray(w[f"dec.{i}.cross.wq"] * inv_s),
+                np.ascontiguousarray(w[f"dec.{i}.cross.bq"] * inv_s),
+                np.ascontiguousarray(np.concatenate([w[f"dec.{i}.cross.wk"], w[f"dec.{i}.cross.wv"]], axis=1)),
+                np.ascontiguousarray(np.concatenate([w[f"dec.{i}.cross.bk"], w[f"dec.{i}.cross.bv"]])),
+                w[f"dec.{i}.cross.wo"],
+                w[f"dec.{i}.cross.bo"],
+                w[f"dec.{i}.ln2.w"],
+                w[f"dec.{i}.ln2.b"],
+                np.ascontiguousarray(
+                    np.concatenate([w[f"dec.{i}.self.wq"] * inv_s, w[f"dec.{i}.self.wk"], w[f"dec.{i}.self.wv"]], axis=1)
+                ),
+                np.ascontiguousarray(
+                    np.concatenate([w[f"dec.{i}.self.bq"] * inv_s, w[f"dec.{i}.self.bk"], w[f"dec.{i}.self.bv"]])
+                ),
+                w[f"dec.{i}.self.wo"],
+                w[f"dec.{i}.self.bo"],
+                w[f"dec.{i}.ln3.w"],
+                w[f"dec.{i}.ln3.b"],
+                w[f"dec.{i}.ff.w1"],
+                w[f"dec.{i}.ff.b1"],
+                w[f"dec.{i}.ff.w2"],
+                w[f"dec.{i}.ff.b2"],
+            )
+            for i in range(self.dec_layers)
+        ]
 
     @property
     def kinematics(self) -> tuple[bool, bool]:
@@ -769,15 +1120,61 @@ class Network:
         players = feats.astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
         ball = ball_features(scene, context).astype(np.float32) @ w["embed.ball.w"] + w["embed.ball.b"]
         x = np.concatenate([players, ball[None]])
-        for i in range(self.enc_layers):
-            h = _layer_norm(x, w[f"enc.{i}.ln1.w"], w[f"enc.{i}.ln1.b"])
-            x = x + _attention(h, h, w, f"enc.{i}.attn", self.heads)
-            x = x + _feed_forward(_layer_norm(x, w[f"enc.{i}.ln2.w"], w[f"enc.{i}.ln2.b"]), w, f"enc.{i}.ff")
+        m, width = x.shape
+        heads, dh = self.heads, self._dh
+        for ln1w, ln1b, wqkv, bqkv, wo, bo, ln2w, ln2b, ffw1, ffb1, ffw2, ffb2 in self._enc_packed:
+            h = _layer_norm(x, ln1w, ln1b)
+            qkv = (h @ wqkv + bqkv).reshape(m, 3, heads, dh)
+            q = qkv[:, 0].swapaxes(0, 1)  # (H, m, dh)
+            k = qkv[:, 1].transpose(1, 2, 0)  # (H, dh, m)
+            v = qkv[:, 2].swapaxes(0, 1)  # (H, m, dh)
+            sc = np.matmul(q, k)
+            sc -= sc.max(axis=-1, keepdims=True)
+            np.exp(sc, out=sc)
+            sc /= sc.sum(axis=-1, keepdims=True)
+            o = np.matmul(sc, v).swapaxes(0, 1).reshape(m, width)
+            x = x + (o @ wo + bo)
+            ff = _layer_norm(x, ln2w, ln2b) @ ffw1 + ffb1
+            np.maximum(ff, _F32_ZERO, out=ff)
+            x = x + (ff @ ffw2 + ffb2)
         x = _layer_norm(x, w["enc.ln.w"], w["enc.ln.b"])
         logits = (x.mean(axis=0) @ w["mode.w"] + w["mode.b"]).astype(float)
         logits = logits - logits.max()
         prob = np.exp(logits) / np.exp(logits).sum()
         return Encoded(x[:-1], prob, scene)
+
+    def _run_null_knot(self, unique_tokens: np.ndarray, knot_embed: np.ndarray) -> np.ndarray:
+        """Run a knot that sees only the null token (no ball path) on ``(U, n, D)`` unique scene encodings."""
+        w = self.w
+        u, n, width = unique_tokens.shape
+        heads, dh = self.heads, self._dh
+        null = w["embed.null"]  # (D,)
+        x = (unique_tokens + knot_embed[None, None, :]).astype(np.float32)  # (U, n, D)
+        for (
+            _ln1w, _ln1b, _cwq, _cbq, cwkv, cbkv, cwo, cbo,
+            ln2w, ln2b, swqkv, sbqkv, swo, sbo,
+            ln3w, ln3b, ffw1, ffb1, ffw2, ffb2,
+        ) in self._dec_packed:
+            # Cross-attention to single null token: softmax weight is 1.0, so output is just V(null) @ wo + bo!
+            v_null = (null @ cwkv[:, width:] + cbkv[width:]) @ cwo + cbo
+            x = x + v_null[None, None, :]
+            # Self-attention per unique scene
+            h2d = _layer_norm(x.reshape(-1, width), ln2w, ln2b)
+            qkv = (h2d @ swqkv + sbqkv).reshape(u, n, 3, heads, dh)
+            qs = qkv[:, :, 0].swapaxes(1, 2)
+            ks = qkv[:, :, 1].transpose(0, 2, 3, 1)
+            vs = qkv[:, :, 2].swapaxes(1, 2)
+            sc = np.matmul(qs, ks)
+            sc -= sc.max(axis=-1, keepdims=True)
+            np.exp(sc, out=sc)
+            sc /= sc.sum(axis=-1, keepdims=True)
+            o = np.matmul(sc, vs).swapaxes(1, 2).reshape(-1, width)
+            x = x + (o @ swo + sbo).reshape(u, n, width)
+            ff = _layer_norm(x.reshape(-1, width), ln3w, ln3b) @ ffw1 + ffb1
+            np.maximum(ff, _F32_ZERO, out=ff)
+            x = x + (ff @ ffw2 + ffb2).reshape(u, n, width)
+        x2d = _layer_norm(x.reshape(-1, width), w["dec.ln.w"], w["dec.ln.b"])
+        return (x2d @ w["head.w"] + w["head.b"]).astype(float).reshape(u, n, N_MODES, 5)
 
     def decode(self, encs: list[Encoded], paths: list[BallPath]) -> list[Intents]:
         """Intents for each ball path ``paths[j]`` of scene ``encs[j]`` (all with the same players), in one batch.
@@ -789,27 +1186,147 @@ class Network:
         n = len(encs[0].tokens)
         n_knots = len(KNOTS)
         n_paths = len(paths)
-        # Tokens after the last knot's reveal time are never visible: leave them out.
-        vis = np.stack([knot_visibility(p.times, self.tau_obs) for p in paths])
-        used = vis.any(axis=(0, 1))
-        vis = vis[:, :, used]
-        feats = np.stack([path_features(p)[used] for p in paths]).astype(np.float32)
-        tokens = feats @ w["embed.path.w"] + w["embed.path.b"]
-        null = np.broadcast_to(w["embed.null"], (n_paths, 1, tokens.shape[-1]))
-        mem = np.concatenate([null, tokens], axis=1)
-        vis = np.concatenate([np.ones((n_paths, n_knots, 1), bool), vis], axis=2)
-        cross_mask = np.repeat(vis, n, axis=1)
-        enc_tokens = np.stack([e.tokens for e in encs])
-        x = (enc_tokens[:, None] + w["embed.knot"][None, :, None]).reshape(n_paths, n_knots * n, -1)
-        for i in range(self.dec_layers):
-            h = _layer_norm(x, w[f"dec.{i}.ln1.w"], w[f"dec.{i}.ln1.b"])
-            x = x + _attention(h, mem, w, f"dec.{i}.cross", self.heads, cross_mask)
-            h = _layer_norm(x, w[f"dec.{i}.ln2.w"], w[f"dec.{i}.ln2.b"]).reshape(n_paths, n_knots, n, -1)
-            x = x + _attention(h, h, w, f"dec.{i}.self", self.heads).reshape(x.shape)
-            x = x + _feed_forward(_layer_norm(x, w[f"dec.{i}.ln3.w"], w[f"dec.{i}.ln3.b"]), w, f"dec.{i}.ff")
-        x = _layer_norm(x, w["dec.ln.w"], w["dec.ln.b"])
-        out = (x @ w["head.w"] + w["head.b"]).astype(float).reshape(n_paths, n_knots, n, N_MODES, 5)
-        out = np.moveaxis(out, 3, 1)  # (paths, M, K, n, 5)
+        width, heads, dh = self._width, self.heads, self._dh
+
+        # Fast path: all paths share the same ascending times (the standard BallPath.from_samples case)
+        t0 = paths[0].times
+        same_times = all(len(p.times) == len(t0) and np.array_equal(p.times, t0) for p in paths[1:])
+        if same_times:
+            vis0 = knot_visibility(t0, self.tau_obs)  # (K, T)
+            used = vis0.any(axis=0)
+            vis0 = vis0[:, used]
+            # Verify each knot's visibility is a contiguous prefix [True...True, False...False]
+            vis_counts = vis0.sum(axis=1)
+            prefix_ok = all(bool(vis0[k, : vis_counts[k]].all()) for k in range(n_knots))
+        else:
+            prefix_ok = False
+
+        if prefix_ok:
+            # Vectorized path features across all paths in one shot
+            tu = int(used.sum())
+            xyz = np.stack([p.xyz[used] for p in paths])
+            vel_p = np.stack([p.vel[used] for p in paths])
+            poss = np.stack([p.possession[used] for p in paths])
+            feats = np.empty((n_paths, tu, PATH_FEATURES), dtype=np.float32)
+            feats[:, :, 0] = xyz[:, :, 0] * (2.0 / PITCH_X) - 1.0
+            feats[:, :, 1] = xyz[:, :, 1] * (2.0 / PITCH_Y) - 1.0
+            feats[:, :, 2] = xyz[:, :, 2] * (1.0 / 3.0)
+            feats[:, :, 3] = vel_p[:, :, 0] * (1.0 / 15.0)
+            feats[:, :, 4] = vel_p[:, :, 1] * (1.0 / 15.0)
+            feats[:, :, 5] = vel_p[:, :, 2] * (1.0 / 5.0)
+            feats[:, :, 6:9] = 0.0
+            if tu:
+                p_idx = np.arange(n_paths)[:, None]
+                t_idx = np.arange(tu)[None, :]
+                feats[p_idx, t_idx, 6 + poss] = 1.0
+            feats[:, :, 9] = t0[used] * (1.0 / HORIZON_END)
+
+            tokens = (feats.reshape(-1, PATH_FEATURES) @ w["embed.path.w"] + w["embed.path.b"]).reshape(
+                n_paths, tu, width
+            )
+            mem = np.empty((n_paths, 1 + tu, width), dtype=np.float32)
+            mem[:, 0] = w["embed.null"]
+            mem[:, 1:] = tokens
+            mem2d = mem.reshape(-1, width)
+
+            # Deduplicate unique Encoded inputs (usually 2: scene + mirror)
+            uniq_map: dict[int, int] = {}
+            uniq_encs: list[Encoded] = []
+            enc_idx = np.empty(n_paths, int)
+            for j, e in enumerate(encs):
+                key = id(e)
+                if key not in uniq_map:
+                    uniq_map[key] = len(uniq_encs)
+                    uniq_encs.append(e)
+                enc_idx[j] = uniq_map[key]
+            uniq_tokens = np.stack([e.tokens for e in uniq_encs]).astype(np.float32)
+
+            # Split knots that see ONLY the null token (e.g. knot 0) from knots that see ball-path tokens
+            null_knots = [k for k in range(n_knots) if vis_counts[k] == 0]
+            act_knots = [k for k in range(n_knots) if vis_counts[k] > 0]
+            out_all = np.empty((n_paths, n_knots, n, N_MODES, 5), dtype=float)
+
+            for k in null_knots:
+                out_u = self._run_null_knot(uniq_tokens, w["embed.knot"][k])
+                out_all[:, k] = out_u[enc_idx]
+
+            if act_knots:
+                ka = len(act_knots)
+                act_counts = [1 + int(vis_counts[k]) for k in act_knots]
+                knot_emb = w["embed.knot"][act_knots]  # (Ka, D)
+                x = (uniq_tokens[enc_idx, None, :, :] + knot_emb[None, :, None, :]).astype(np.float32)
+                for layer_i, (
+                    ln1w, ln1b, cwq, cbq, cwkv, cbkv, cwo, cbo,
+                    ln2w, ln2b, swqkv, sbqkv, swo, sbo,
+                    ln3w, ln3b, ffw1, ffb1, ffw2, ffb2,
+                ) in enumerate(self._dec_packed):
+                    # Layer 0: Q depends only on unique encodings (usually 2 instead of 16!)
+                    if layer_i == 0 and len(uniq_encs) < n_paths:
+                        xu = (uniq_tokens[:, None, :, :] + knot_emb[None, :, None, :]).astype(np.float32)
+                        hu = _layer_norm(xu.reshape(-1, width), ln1w, ln1b)
+                        qu = (hu @ cwq + cbq).reshape(len(uniq_encs), ka, n, heads, dh).swapaxes(2, 3)
+                        q_all = qu[enc_idx]
+                    else:
+                        h2d = _layer_norm(x.reshape(-1, width), ln1w, ln1b)
+                        q_all = (h2d @ cwq + cbq).reshape(n_paths, ka, n, heads, dh).swapaxes(2, 3)
+                    kv = (mem2d @ cwkv + cbkv).reshape(n_paths, 1 + tu, 2, heads, dh)
+                    k_all = np.ascontiguousarray(kv[:, :, 0].transpose(0, 2, 3, 1))  # (P, H, dh, 1+Tu)
+                    v_all = np.ascontiguousarray(kv[:, :, 1].swapaxes(1, 2))  # (P, H, 1+Tu, dh)
+                    out_c = np.empty((n_paths, ka, n, width), dtype=np.float32)
+                    for idx_k, cnt in enumerate(act_counts):
+                        sc = np.matmul(q_all[:, idx_k], k_all[:, :, :, :cnt])
+                        sc -= sc.max(axis=-1, keepdims=True)
+                        np.exp(sc, out=sc)
+                        sc /= sc.sum(axis=-1, keepdims=True)
+                        out_c[:, idx_k] = np.matmul(sc, v_all[:, :, :cnt, :]).swapaxes(1, 2).reshape(n_paths, n, width)
+                    x = x + (out_c.reshape(-1, width) @ cwo + cbo).reshape(n_paths, ka, n, width)
+
+                    # Self-attention per knot
+                    h2d = _layer_norm(x.reshape(-1, width), ln2w, ln2b)
+                    qkv = (h2d @ swqkv + sbqkv).reshape(n_paths * ka, n, 3, heads, dh)
+                    qs = qkv[:, :, 0].swapaxes(1, 2)
+                    ks = qkv[:, :, 1].transpose(0, 2, 3, 1)
+                    vs = qkv[:, :, 2].swapaxes(1, 2)
+                    sc = np.matmul(qs, ks)
+                    sc -= sc.max(axis=-1, keepdims=True)
+                    np.exp(sc, out=sc)
+                    sc /= sc.sum(axis=-1, keepdims=True)
+                    os_ = np.matmul(sc, vs).swapaxes(1, 2).reshape(-1, width)
+                    x = x + (os_ @ swo + sbo).reshape(n_paths, ka, n, width)
+
+                    # FFN
+                    ff = _layer_norm(x.reshape(-1, width), ln3w, ln3b) @ ffw1 + ffb1
+                    np.maximum(ff, _F32_ZERO, out=ff)
+                    x = x + (ff @ ffw2 + ffb2).reshape(n_paths, ka, n, width)
+
+                x2d = _layer_norm(x.reshape(-1, width), w["dec.ln.w"], w["dec.ln.b"])
+                out_all[:, act_knots] = (x2d @ w["head.w"] + w["head.b"]).astype(float).reshape(
+                    n_paths, ka, n, N_MODES, 5
+                )
+            out = np.moveaxis(out_all, 3, 1)  # (paths, M, K, n, 5)
+        else:
+            # General fallback for heterogeneous or non-ascending path times
+            vis = np.stack([knot_visibility(p.times, self.tau_obs) for p in paths])
+            used = vis.any(axis=(0, 1))
+            vis = vis[:, :, used]
+            feats = np.stack([path_features(p)[used] for p in paths]).astype(np.float32)
+            tokens = feats @ w["embed.path.w"] + w["embed.path.b"]
+            null = np.broadcast_to(w["embed.null"], (n_paths, 1, tokens.shape[-1]))
+            mem = np.concatenate([null, tokens], axis=1)
+            vis = np.concatenate([np.ones((n_paths, n_knots, 1), bool), vis], axis=2)
+            cross_mask = np.repeat(vis, n, axis=1)
+            enc_tokens = np.stack([e.tokens for e in encs]).astype(np.float32)
+            x = (enc_tokens[:, None] + w["embed.knot"][None, :, None]).reshape(n_paths, n_knots * n, -1)
+            for i in range(self.dec_layers):
+                h = _layer_norm(x, w[f"dec.{i}.ln1.w"], w[f"dec.{i}.ln1.b"])
+                x = x + _attention(h, mem, w, f"dec.{i}.cross", self.heads, cross_mask)
+                h = _layer_norm(x, w[f"dec.{i}.ln2.w"], w[f"dec.{i}.ln2.b"]).reshape(n_paths, n_knots, n, -1)
+                x = x + _attention(h, h, w, f"dec.{i}.self", self.heads).reshape(x.shape)
+                x = x + _feed_forward(_layer_norm(x, w[f"dec.{i}.ln3.w"], w[f"dec.{i}.ln3.b"]), w, f"dec.{i}.ff")
+            x = _layer_norm(x, w["dec.ln.w"], w["dec.ln.b"])
+            out = (x @ w["head.w"] + w["head.b"]).astype(float).reshape(n_paths, n_knots, n, N_MODES, 5)
+            out = np.moveaxis(out, 3, 1)  # (paths, M, K, n, 5)
+
         pos = np.stack([np.concatenate([e.scene.attackers.pos, e.scene.defenders.pos]) for e in encs])
         vel = np.stack([np.concatenate([e.scene.attackers.vel, e.scene.defenders.vel]) for e in encs])
         lead = (np.asarray(KNOT_ENDS) + GOAL_LEAD)[None, None, :, None, None]
@@ -913,7 +1430,8 @@ class PlannedFuture:
 
     def __init__(
         self, scene: Scene, pos: np.ndarray, vel: np.ndarray, plan: tuple, consts: EngineConstants,
-        run_through: bool = False, closed: bool = True,
+        run_through: bool = False, closed: bool = True, _closed_batch: _ClosedBatch | None = None,
+        _batch_idx: int = 0,
     ):  # fmt: skip
         self.scene = scene
         self.run_through = run_through
@@ -925,6 +1443,9 @@ class PlannedFuture:
         self.mixture: tuple | None = None  # (mode tracks (M, P, S + 1, n, 2) at the sigma points, prob (M,))
         self.covariance_scale: CovarianceScale | None = None
         self._cache: dict[float, Scene] = {}
+        self._checked_pos: dict[float, np.ndarray] = {}
+        self._closed_batch = _closed_batch
+        self._batch_idx = _batch_idx
 
     def at(self, t: float) -> Scene:
         if t <= 0.0:
@@ -973,25 +1494,38 @@ class PlannedFuture:
     def raw(self, t: float) -> tuple[np.ndarray, np.ndarray]:
         """Positions and velocities ``(n_att + n_def, 2)`` at ``t``, before the pitch and reach checks."""
         have = len(self.track_pos) - 1
-        if t > have * DT + 1e-9:
+        if have < 0 or t > have * DT + 1e-9:
+            if self.closed and self._closed_batch is not None and closed_rollout is _ORIG_CLOSED_ROLLOUT:
+                p, v = self._closed_batch.eval_grid_interp_batch(
+                    np.array([self._batch_idx]), np.array([t], float), need_vel=True
+                )
+                return p[0], v[0]
             team = _joint_team(self.scene)
             goal, effort, chase, chase_goal, chase_until = self.plan
             # the closed form reads every time from the frame state, the stepped law steps on from the last one
+            start = max(have, 0)
             pos, vel = (team.pos, team.vel) if self.closed else (self.track_pos[-1], self.track_vel[-1])
             p, v = (closed_rollout if self.closed else rollout)(
                 pos, vel, goal, effort, team.top_speed, team.max_acc, team.max_dec,
-                chase, int(np.ceil(t / DT - 1e-9)) + 1 - have, self.consts.reaction, start=have,
+                chase, int(np.ceil(t / DT - 1e-9)) + 1 - start, self.consts.reaction, start=start,
                 chase_goal=chase_goal, chase_until=chase_until, run_through=self.run_through,
             )  # fmt: skip
-            self.track_pos = np.concatenate([self.track_pos, p[1:]])
-            self.track_vel = np.concatenate([self.track_vel, v[1:]])
+            if have < 0:
+                self.track_pos = p
+                self.track_vel = v
+            else:
+                self.track_pos = np.concatenate([self.track_pos, p[1:]])
+                self.track_vel = np.concatenate([self.track_vel, v[1:]])
         return _interp_steps(self.track_pos, t), _interp_steps(self.track_vel, t)
 
     def _store(self, t: float, p: np.ndarray, v: np.ndarray) -> None:
         att, dfn = self.scene.attackers, self.scene.defenders
         n = len(att)
         self._cache[t] = Scene(
-            replace(att, pos=p[:n], vel=v[:n]), replace(dfn, pos=p[n:], vel=v[n:]), self.scene.passer
+            Team(p[:n], v[:n], att.top_speed, att.max_acc, att.max_dec, att.is_gk),
+            Team(p[n:], v[n:], dfn.top_speed, dfn.max_acc, dfn.max_dec, dfn.is_gk),
+            self.scene.passer,
+            self.scene.offside_line,
         )
 
 
@@ -1006,13 +1540,48 @@ def plan_futures(
     chase_until: np.ndarray | None = None,
     run_through: bool = False,
     closed: bool = True,
+    lazy: bool = False,
 ) -> list[PlannedFuture]:
     """Roll out ``B`` futures of one scene in one batch: ``goal (B, K, n, 2)``, ``effort (B, K, n)``, ``chase
     (B, n)``, and optionally ``chase_goal (B, n, 2)``, ``chase_until (B, n)`` and ``run_through`` (``rollout``);
     ``closed=False`` uses the stepped ``rollout``."""
     team = _joint_team(scene)
     n_steps = max(int(np.ceil(t_max / DT - 1e-9)), 1) + 1
-    p, v = (closed_rollout if closed else rollout)(
+    if closed:
+        batch = _pack_closed_batch(
+            np.broadcast_to(team.pos, chase.shape + (2,)),
+            np.broadcast_to(team.vel, chase.shape + (2,)),
+            np.moveaxis(goal, 1, 0),
+            np.moveaxis(effort, 1, 0),
+            team.top_speed,
+            team.max_acc,
+            team.max_dec,
+            chase,
+            consts.reaction,
+            chase_goal=chase_goal,
+            chase_until=chase_until,
+            run_through=run_through,
+        )
+        if lazy:
+            empty = np.empty((0, len(team), 2), float)
+            return [
+                PlannedFuture(
+                    scene, empty, empty,
+                    (goal[b], effort[b], chase[b], *(None if x is None else x[b] for x in (chase_goal, chase_until))),
+                    consts, run_through, True, batch, b,
+                )
+                for b in range(len(goal))
+            ]
+        p, v = batch.eval_grid(np.arange(n_steps + 1) * DT)
+        return [
+            PlannedFuture(
+                scene, p[:, b], v[:, b],
+                (goal[b], effort[b], chase[b], *(None if x is None else x[b] for x in (chase_goal, chase_until))),
+                consts, run_through, True, batch, b,
+            )
+            for b in range(len(goal))
+        ]
+    p, v = rollout(
         np.broadcast_to(team.pos, chase.shape + (2,)),
         np.broadcast_to(team.vel, chase.shape + (2,)),
         np.moveaxis(goal, 1, 0),
@@ -1031,7 +1600,7 @@ def plan_futures(
         PlannedFuture(
             scene, p[:, b], v[:, b],
             (goal[b], effort[b], chase[b], *(None if x is None else x[b] for x in (chase_goal, chase_until))), consts,
-            run_through, closed,
+            run_through, False,
         )
         for b in range(len(goal))
     ]  # fmt: skip
@@ -1043,9 +1612,12 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     velocity is the causal backward displacement of his checked positions from ``max(t - VEL_WINDOW_S, 0)`` to ``t``
     over that time."""
     groups: dict[tuple[int, int], list[tuple[PlannedFuture, float]]] = {}
+    seen: set[tuple[int, float]] = set()
     for f, ts in zip(futures, times, strict=True):
+        fid = id(f)
         for t in ts:
-            if t > 0.0 and t not in f._cache:
+            if t > 0.0 and t not in f._cache and (fid, t) not in seen:
+                seen.add((fid, t))
                 groups.setdefault((id(f.scene), id(f.consts)), []).append((f, t))
     for rows in groups.values():
         _prefetch_group(rows)
@@ -1056,42 +1628,137 @@ def _prefetch_group(rows: list[tuple[PlannedFuture, float]]) -> None:
     consts = rows[0][0].consts
     team = _joint_team(scene)
     n = len(team)
-    raw = [f.raw(t) for f, t in rows]
-    free = np.stack([r[0] for r in raw]).reshape(-1, 2)
-    t_of = np.repeat([t for _, t in rows], n)
-    who = np.tile(np.arange(n), len(rows))
-    t_lo = np.maximum(t_of - VEL_WINDOW_S, 0.0)
-    behind = np.concatenate([f.raw(max(t - VEL_WINDOW_S, 0.0))[0] for f, t in rows])
-    behind = np.where((t_lo > 0.0)[:, None], behind, team.pos[who])
-    checked = _checked(
-        team, np.tile(who, 2), np.concatenate([free, behind]), np.concatenate([t_of, t_lo]),
-        consts.reaction,
-    )  # fmt: skip
-    pos, behind = np.split(checked, 2)
-    vel = (pos - behind) / (t_of - t_lo)[:, None]
-    pos = pos.reshape(len(rows), n, 2)
-    vel = vel.reshape(len(rows), n, 2)
-    for j, (f, t) in enumerate(rows):
-        f._store(t, pos[j], vel[j])
+
+    # Deduplicate all (future, t_q) positions needed for both t and max(t - VEL_WINDOW_S, 0)
+    missing_keys: dict[tuple[int, float], tuple[PlannedFuture, float]] = {}
+    for f, t in rows:
+        fid = id(f)
+        if t not in f._checked_pos:
+            missing_keys[(fid, t)] = (f, t)
+        t_lo = max(t - VEL_WINDOW_S, 0.0)
+        if t_lo > 0.0 and t_lo not in f._checked_pos:
+            missing_keys[(fid, t_lo)] = (f, t_lo)
+
+    if missing_keys:
+        items = list(missing_keys.values())
+        m = len(items)
+        free = np.empty((m, n, 2), float)
+        # Group out-of-track queries by shared _ClosedBatch for one vectorized evaluation
+        batch_groups: dict[int, tuple[_ClosedBatch, list[int], list[int], list[float]]] = {}
+        for idx, (f, tq) in enumerate(items):
+            have = len(f.track_pos) - 1
+            if have >= 0 and tq <= have * DT + 1e-9:
+                free[idx] = _interp_steps(f.track_pos, tq)
+            elif f.closed and f._closed_batch is not None:
+                g = batch_groups.setdefault(id(f._closed_batch), (f._closed_batch, [], [], []))
+                g[1].append(idx)
+                g[2].append(f._batch_idx)
+                g[3].append(tq)
+            else:
+                free[idx] = f.raw(tq)[0]
+        for batch, idxs, bs, tqs in batch_groups.values():
+            p_b, _ = batch.eval_grid_interp_batch(np.array(bs, int), np.array(tqs, float), need_vel=False)
+            free[idxs] = p_b
+        t_arr = np.repeat([tq for _, tq in items], n)
+        who = np.tile(np.arange(n), m)
+        checked = _checked(team, who, free.reshape(-1, 2), t_arr, consts.reaction).reshape(m, n, 2)
+        for idx, (f, tq) in enumerate(items):
+            f._checked_pos[tq] = checked[idx]
+
+    for f, t in rows:
+        pos = f._checked_pos[t]
+        t_lo = max(t - VEL_WINDOW_S, 0.0)
+        behind = f._checked_pos[t_lo] if t_lo > 0.0 else team.pos
+        vel = (pos - behind) / (t - t_lo)
+        f._store(t, pos, vel)
 
 
 def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, reaction: float) -> np.ndarray:
     """Positions ``free`` of players ``who`` at times ``t`` held within ``PITCH_MARGIN`` of the pitch, and a position
     out of reach moved back towards the player's drift point until it is in reach."""
     pos = _clip_pitch(free)
-    late = (t > 0.0) & (reach_time_pairs(team, who, pos, reaction) > t + _REACH_SLACK)
-    if late.any():
-        idx = np.flatnonzero(late)
-        anchor = _drift_point(team, who[idx], t[idx], reaction)
-        lo = np.zeros(len(idx))
-        hi = np.ones(len(idx))
-        for _ in range(_BISECT_ROUNDS):
-            mid = (lo + hi) / 2
-            pts = anchor + mid[:, None] * (pos[idx] - anchor)
-            ok = reach_time_pairs(team, who[idx], pts, reaction) <= t[idx] + _REACH_SLACK
-            lo = np.where(ok, mid, lo)
-            hi = np.where(ok, hi, mid)
-        pos[idx] = anchor + lo[:, None] * (pos[idx] - anchor)
+    pos_t = t > 0.0
+    if not pos_t.any():
+        return pos
+    t_lim = t + _REACH_SLACK
+    # Exact sufficient upper bound on reach_time_pairs (verified <= 0 violations over 400k cases):
+    # certifies ~48% of points as strictly reachable without calling reach_time_pairs!
+    p_vel = team.vel
+    p_here = team.pos if reaction == 0.0 else team.pos + p_vel * reaction
+    p_sp2 = p_vel[:, 0] * p_vel[:, 0] + p_vel[:, 1] * p_vel[:, 1]
+    p_sp = np.sqrt(p_sp2)
+    p_dec = team.max_dec
+    p_vmax = team.top_speed
+    p_acc = team.max_acc
+    p_turn_ub = 2.0 * p_sp / p_dec
+    p_drift_ub = p_sp2 / p_dec
+    p_dacc = p_vmax * p_vmax / (2.0 * p_acc)
+    p_tacc = p_vmax / p_acc
+
+    dx0 = pos[:, 0] - p_here[who, 0]
+    dy0 = pos[:, 1] - p_here[who, 1]
+    dist = np.sqrt(dx0 * dx0 + dy0 * dy0)
+    d_ub = dist + p_drift_ub[who]
+    d_acc_w = p_dacc[who]
+    t_run = np.where(d_ub <= d_acc_w, np.sqrt(2.0 * d_ub / p_acc[who]), p_tacc[who] + (d_ub - d_acc_w) / p_vmax[who])
+    ub = reaction + p_turn_ub[who] + t_run
+    # Verified globally strict upper bound on BOTH near (simulate_steps) and far (_closed_form_reach),
+    # plus instant reach whenever already within _SIM_RADIUS after reaction!
+    certified = (ub <= t_lim) | ((dist <= _SIM_RADIUS) & (reaction <= t_lim))
+    need_check = pos_t & ~certified
+    if not need_check.any():
+        return pos
+
+    idx_c = np.flatnonzero(need_check)
+    # Deduplicate identical (player, pos, t) across futures BEFORE reach_time_pairs (saves ~40% of initial checks!)
+    w_c = who[idx_c]
+    t_c = t[idx_c]
+    p_c = pos[idx_c]
+    chk_map: dict[tuple[int, float, float, float], int] = {}
+    u_chk: list[int] = []
+    inv_c = np.empty(len(idx_c), int)
+    for k in range(len(idx_c)):
+        ckey = (int(w_c[k]), float(p_c[k, 0]), float(p_c[k, 1]), float(t_c[k]))
+        uid = chk_map.get(ckey)
+        if uid is None:
+            uid = len(u_chk)
+            chk_map[ckey] = uid
+            u_chk.append(k)
+        inv_c[k] = uid
+    u_arr_c = np.array(u_chk, int)
+    uc_w = w_c[u_arr_c]
+    uc_p = p_c[u_arr_c]
+    uc_t = t_c[u_arr_c]
+    uc_lim = uc_t + _REACH_SLACK
+    late_u = reach_time_pairs(team, uc_w, uc_p, reaction, t_cap=uc_lim) > uc_lim
+    if late_u.any():
+        late_ids = np.flatnonzero(late_u)
+        n_u = len(late_ids)
+        u_w = uc_w[late_ids]
+        u_t = uc_t[late_ids]
+        u_p = uc_p[late_ids]
+        anchor = _drift_point(team, u_w, u_t, reaction)
+        uc_out = uc_p.copy()
+        for k in range(n_u):
+            w = int(u_w[k])
+            hx, hy = float(p_here[w, 0]), float(p_here[w, 1])
+            vx, vy = float(p_vel[w, 0]), float(p_vel[w, 1])
+            vm, a, d = float(p_vmax[w]), float(p_acc[w]), float(p_dec[w])
+            ax, ay = float(anchor[k, 0]), float(anchor[k, 1])
+            dx, dy = float(u_p[k, 0]) - ax, float(u_p[k, 1]) - ay
+            lim = float(u_t[k]) + _REACH_SLACK
+            lo, hi = 0.0, 1.0
+            for _ in range(_BISECT_ROUNDS):
+                mid = 0.5 * (lo + hi)
+                if _reach_one_capped(hx, hy, vx, vy, vm, a, d, ax + mid * dx, ay + mid * dy, reaction, lim):
+                    lo = mid
+                else:
+                    hi = mid
+            li = int(late_ids[k])
+            uc_out[li, 0] = ax + lo * dx
+            uc_out[li, 1] = ay + lo * dy
+        late_mask = late_u[inv_c]
+        pos[idx_c[late_mask]] = uc_out[inv_c[late_mask]]
     return pos
 
 
@@ -1152,10 +1819,11 @@ def _plan_batch(
     t_max: float,
     run_through: bool = False,
     closed: bool = True,
+    lazy: bool = False,
 ) -> list[PlannedFuture]:
     """``plan_futures`` of the ``_contest_arrays`` plans of one scene."""
     goal, effort, chase, chase_goal, chase_until = (np.stack([x[j] for x in plans]) for j in range(5))
-    return plan_futures(scene, goal, effort, chase, consts, t_max, chase_goal, chase_until, run_through, closed)
+    return plan_futures(scene, goal, effort, chase, consts, t_max, chase_goal, chase_until, run_through, closed, lazy)
 
 
 class MovementModel:
@@ -1190,8 +1858,35 @@ class MovementModel:
     def intents(self, encoded: tuple[Encoded, Encoded], paths: list[BallPath]) -> list[Intents]:
         """Mirror-averaged intents for each ball path of one scene."""
         k = len(paths)
+        if k == 0:
+            return []
         both = self.network.decode([encoded[0]] * k + [encoded[1]] * k, paths + [p.mirrored() for p in paths])
-        return [merge_mirror(a, _mirror_intents(b)) for a, b in zip(both[:k], both[k:], strict=True)]
+        # Knot 0 sees no ball motion, so mode pairing and ordering are identical across all k paths of the scene.
+        a0 = both[0]
+        b0 = _mirror_intents(both[k])
+        cost = ((a0.goal[:, 0][:, None] - b0.goal[:, 0][None]) ** 2).sum(axis=(-1, -2))
+        perm = _PERMS[int(np.argmin(cost[np.arange(N_MODES)[None], _PERMS].sum(axis=1)))]
+        prob = (a0.prob + b0.prob[perm]) / 2
+        g0 = (a0.goal[:, 0] + b0.goal[perm, 0]) / 2
+        tie = np.abs(g0[:, :, 1] - PITCH_Y / 2).mean(axis=1) + g0[:, :, 0].mean(axis=1)
+        order = np.lexsort((tie, -np.round(prob, 12)))
+        prob_ord = prob[order]
+        perm_ord = perm[order]
+        out = []
+        for j in range(k):
+            a = both[j]
+            b = both[k + j]
+            bg = b.goal[perm_ord].copy()
+            bg[..., 1] = PITCH_Y - bg[..., 1]
+            out.append(
+                Intents(
+                    (a.goal[order] + bg) * 0.5,
+                    (a.effort[order] + b.effort[perm_ord]) * 0.5,
+                    (a.spread[order] + b.spread[perm_ord]) * 0.5,
+                    prob_ord,
+                )
+            )
+        return out
 
     def futures(
         self,
@@ -1203,6 +1898,7 @@ class MovementModel:
         t_max: float = HORIZON_END,
         encoded: tuple[Encoded, Encoded] | None = None,
         covariance: bool = False,
+        lazy: bool = False,
     ) -> list[PlannedFuture]:
         """One future per ball path, all with the same draw (common random numbers): ``draw.u`` picks the scene
         mode (the most likely without a draw), and ``draw.z`` times the spread moves every knot's intent.
@@ -1211,7 +1907,7 @@ class MovementModel:
         contests = contests or [None] * len(paths)
         intents = self.intents(encoded, paths)
         plans = [_contest_arrays(scene, *_pick(it, draw), c) for it, c in zip(intents, contests, strict=True)]
-        futures = _plan_batch(scene, plans, self.consts, t_max, *self.network.kinematics)
+        futures = _plan_batch(scene, plans, self.consts, t_max, *self.network.kinematics, lazy=lazy and not covariance)
         if covariance:
             for f, it, contest in zip(futures, intents, contests, strict=True):
                 runs = [
@@ -1433,51 +2129,187 @@ def contest_players(
     his part of that mass up to the arrival over the whole of it, so the loose-ball and miscontrol mass at the arrival
     is nobody's interception, and a lone interceptor is chased however small the pass's interception chance.
     """
-    xy = path[samples, :2]
-    z = path[samples, 2]
-    t_ball = SAMPLE_TIMES[samples]
+    return contest_players_batch(
+        scene, [(path, samples, intercept, receiver, arrival_sample)], consts, share
+    )[0]
+
+
+def contest_players_batch(
+    scene: Scene,
+    items: list[tuple[np.ndarray, np.ndarray, np.ndarray, int, int] | None],
+    consts: EngineConstants,
+    share: float = CONTEST_SHARE,
+) -> list[list[Contest] | None]:
+    """Batched ``contest_players`` across multiple pass plans of one scene in ONE ``reach_time_pairs`` call for
+    sample points and ONE for between-sample candidates."""
     dfn = scene.defenders
-    k_arr = int(np.searchsorted(samples, arrival_sample))
-    arr_xy = path[arrival_sample, :2]
-    on_pitch = (xy[:, 0] >= 0) & (xy[:, 0] <= PITCH_X) & (xy[:, 1] >= 0) & (xy[:, 1] <= PITCH_Y)
-    in_play = np.logical_and.accumulate(on_pitch)
-    in_play[0] = False  # the passer's own foot, as in evaluate_passes
-    playable = defender_can_play(dfn, xy, z, in_play, consts)
-    t_def = reach_time(dfn, xy, consts.reaction)
-    chance = np.where(playable, _logistic(t_ball[None] - t_def, consts.timing_scale), 0.0)
-    total = chance.sum(axis=0)
-    owned = np.where(total > 1e-12, chance / np.maximum(total, 1e-12), 0.0) * intercept[None]
-    owned[:, k_arr + 1 :] = 0.0
-    total_int = float(intercept[: k_arr + 1].sum())
-    inter_share = owned.sum(axis=1) / total_int if total_int > 1e-12 else np.zeros(len(dfn))
-    t_rec = float(reach_time(_single(scene.attackers, receiver), arr_xy[None], consts.reaction)[0, 0])
-    first_share = (1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)) * playable[:, k_arr]
-    n_def, n_s = len(dfn), len(samples)
-    can_at = (
-        _can_be_at(
-            dfn, np.repeat(np.arange(n_def), n_s), np.tile(xy, (n_def, 1)), np.tile(t_ball, n_def), consts.reaction
-        ).reshape(n_def, n_s)
-        if n_def
-        else np.zeros((0, n_s), bool)
-    )
-    ahead = playable & (t_def <= t_ball[None] + 1e-9) & can_at
-    ahead[:, k_arr + 1 :] = False
-    out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])), float(t_ball[k_arr]))]
-    for d in np.flatnonzero((inter_share >= share) | (first_share >= share)):
-        if first_share[d] >= inter_share[d] and ahead[d, k_arr]:
-            out.append(Contest(1, int(d), (float(arr_xy[0]), float(arr_xy[1])), float(t_ball[k_arr])))
+    att = scene.attackers
+    n_def = len(dfn)
+    n_att = len(att)
+    results: list[list[Contest] | None] = [None] * len(items)
+    live_idx = [j for j, it in enumerate(items) if it is not None]
+    if not live_idx:
+        return results
+
+    # Prepare per-plan sliced arrays up to k_arr + 1 (samples past k_arr are never used)
+    prepped = []
+    who_parts, tgt_parts = [], []
+    rec_who_list, rec_tgt_list = [], []
+    for j in live_idx:
+        path, samples, intercept, receiver, arrival_sample = items[j]
+        k_arr = int(np.searchsorted(samples, arrival_sample))
+        s_sub = samples[: k_arr + 1]
+        xy = path[s_sub, :2]
+        z = path[s_sub, 2]
+        t_ball = SAMPLE_TIMES[s_sub]
+        arr_xy = path[arrival_sample, :2]
+        on_pitch = (xy[:, 0] >= 0) & (xy[:, 0] <= PITCH_X) & (xy[:, 1] >= 0) & (xy[:, 1] <= PITCH_Y)
+        in_play = np.logical_and.accumulate(on_pitch)
+        in_play[0] = False
+        playable = defender_can_play(dfn, xy, z, in_play, consts)  # (n_def, k_arr + 1)
+        pw, pk = np.nonzero(playable)
+        who_parts.append(n_att + pw)
+        tgt_parts.append(xy[pk])
+        rec_who_list.append(receiver)
+        rec_tgt_list.append(arr_xy)
+        prepped.append((j, k_arr, xy, z, t_ball, arr_xy, in_play, playable, pw, pk, intercept[: k_arr + 1], receiver))
+
+    both = att + dfn
+    rec_who = np.array(rec_who_list, int)
+    rec_tgt = np.stack(rec_tgt_list)
+    def_who = np.concatenate(who_parts) if who_parts else np.zeros(0, int)
+    def_tgt = np.concatenate(tgt_parts) if tgt_parts else np.zeros((0, 2))
+    all_t = reach_time_pairs(both, np.concatenate([rec_who, def_who]), np.concatenate([rec_tgt, def_tgt]), consts.reaction)
+    t_recs = all_t[: len(live_idx)]
+    t_defs_flat = all_t[len(live_idx) :]
+
+    # First pass: compute inter_share, first_share, ahead, and collect any between-sample candidates across all plans
+    offset = 0
+    mid_jobs = []
+    plan_state = []
+    for m_idx, (j, k_arr, xy, z, t_ball, arr_xy, in_play, playable, pw, pk, inter_sub, receiver) in enumerate(prepped):
+        n_s = k_arr + 1
+        cnt = len(pw)
+        t_def = np.full((n_def, n_s), 1e6)
+        if cnt:
+            t_def[pw, pk] = t_defs_flat[offset : offset + cnt]
+        offset += cnt
+        chance = np.zeros((n_def, n_s))
+        if cnt:
+            chance[pw, pk] = _logistic(t_ball[pk] - t_def[pw, pk], consts.timing_scale)
+        total = chance.sum(axis=0)
+        owned = np.where(total > 1e-12, chance / np.maximum(total, 1e-12), 0.0) * inter_sub[None]
+        total_int = float(inter_sub.sum())
+        inter_share = owned.sum(axis=1) / total_int if total_int > 1e-12 else np.zeros(n_def)
+        t_rec = float(t_recs[m_idx])
+        first_share = (1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)) * playable[:, k_arr]
+        cand_defs = np.flatnonzero((inter_share >= share) | (first_share >= share))
+        out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])), float(t_ball[k_arr]))]
+        if len(cand_defs) == 0:
+            results[j] = out
             continue
-        scores = owned[d] + 1e-12 * chance[d]
-        best_sample = None
-        if ahead[d].any():
-            k = int(np.argmax(np.where(ahead[d], scores, -1.0)))
-            best_sample = (float(scores[k]), (float(xy[k, 0]), float(xy[k, 1])), float(t_ball[k]))
-        seg_ks = np.flatnonzero(in_play[: k_arr + 1] & ~ahead[d, : k_arr + 1])
-        best_mid = _best_between_sample_chase(dfn, int(d), xy, z, t_ball, seg_ks, scores, consts)
-        pick = best_sample if (best_mid is None or (best_sample is not None and best_sample[0] >= best_mid[0])) else best_mid
-        if pick is not None:
-            out.append(Contest(1, int(d), pick[1], pick[2]))
-    return out
+        # Only compute _can_be_at for candidate defenders at playable points where t_def <= t_ball + 1e-9!
+        ahead = np.zeros((n_def, n_s), bool)
+        cand_mask = np.zeros(n_def, bool)
+        cand_mask[cand_defs] = True
+        feas = cand_mask[:, None] & playable & (t_def <= t_ball[None] + 1e-9)
+        fw, fk = np.nonzero(feas)
+        if len(fw):
+            ok_at = _can_be_at(dfn, fw, xy[fk], t_ball[fk], consts.reaction)
+            ahead[fw[ok_at], fk[ok_at]] = True
+        for d in cand_defs:
+            d = int(d)
+            if first_share[d] >= inter_share[d] and ahead[d, k_arr]:
+                out.append(Contest(1, d, (float(arr_xy[0]), float(arr_xy[1])), float(t_ball[k_arr])))
+                continue
+            scores = owned[d] + 1e-12 * chance[d]
+            best_sample = None
+            if ahead[d].any():
+                k = int(np.argmax(np.where(ahead[d], scores, -1.0)))
+                best_sample = (float(scores[k]), (float(xy[k, 0]), float(xy[k, 1])), float(t_ball[k]))
+            seg_ks = np.flatnonzero(in_play & ~ahead[d])
+            if len(seg_ks):
+                mid_jobs.append((j, d, xy, z, t_ball, seg_ks, scores, best_sample, out))
+            elif best_sample is not None:
+                out.append(Contest(1, d, best_sample[1], best_sample[2]))
+        results[j] = out
+
+    # Batch all between-sample candidates into ONE reach_time_pairs + _can_be_at call
+    if mid_jobs:
+        m_who, m_pts, m_z, m_t, m_scores, m_spans = [], [], [], [], [], []
+        cur = 0
+        for job_idx, (j, d, xy, z, t_ball, seg_ks, scores, best_sample, out) in enumerate(mid_jobs):
+            a, b = xy[seg_ks - 1], xy[seg_ks]
+            dp = b - a
+            dt = t_ball[seg_ks] - t_ball[seg_ks - 1]
+            dp2 = dp[:, 0] * dp[:, 0] + dp[:, 1] * dp[:, 1]
+            moving = (dt > 1e-12) & (dp2 > 1e-12)
+            if not moving.any():
+                m_spans.append((cur, cur))
+                continue
+            ks = seg_ks[moving]
+            a, dp, dt, dp2 = a[moving], dp[moving], dt[moving], dp2[moving]
+            t0 = t_ball[ks - 1]
+            za, dz = z[ks - 1], z[ks] - z[ks - 1]
+            p_def, v_def = dfn.pos[d], dfn.vel[d]
+            r_drift = a - (p_def + v_def * t0[:, None])
+            dr = dp - v_def * dt[:, None]
+            dr2 = dr[:, 0] * dr[:, 0] + dr[:, 1] * dr[:, 1]
+            u_drift = -(r_drift[:, 0] * dr[:, 0] + r_drift[:, 1] * dr[:, 1]) / np.maximum(dr2, 1e-12)
+            r_perp = a - (p_def + v_def * np.minimum(t0, consts.reaction)[:, None])
+            u_perp = -(r_perp[:, 0] * dp[:, 0] + r_perp[:, 1] * dp[:, 1]) / dp2
+            us = np.concatenate([u_drift, u_perp])
+            idx_seg = np.tile(np.arange(len(ks)), 2)
+            inside = (us > 1e-6) & (us < 1.0 - 1e-6)
+            if not inside.any():
+                m_spans.append((cur, cur))
+                continue
+            us, idx_seg = us[inside], idx_seg[inside]
+            pts = a[idx_seg] + us[:, None] * dp[idx_seg]
+            z_pts = za[idx_seg] + us * dz[idx_seg]
+            t_pts = t0[idx_seg] + us * dt[idx_seg]
+            heights = playable_heights(np.full(len(us), bool(dfn.is_gk[d])), in_own_box(pts[:, 0], pts[:, 1]), consts)
+            z_ok = z_pts <= heights
+            if not z_ok.any():
+                m_spans.append((cur, cur))
+                continue
+            pts, t_pts, sc_pts = pts[z_ok], t_pts[z_ok], scores[ks[idx_seg[z_ok]]]
+            m_who.append(np.full(len(pts), d, int))
+            m_pts.append(pts)
+            m_t.append(t_pts)
+            m_scores.append(sc_pts)
+            m_spans.append((cur, cur + len(pts)))
+            cur += len(pts)
+
+        if cur > 0:
+            all_mw = np.concatenate(m_who)
+            all_mp = np.concatenate(m_pts)
+            all_mt = np.concatenate(m_t)
+            all_ms = np.concatenate(m_scores)
+            all_ok = (reach_time_pairs(dfn, all_mw, all_mp, consts.reaction) <= all_mt + 1e-9) & _can_be_at(
+                dfn, all_mw, all_mp, all_mt, consts.reaction
+            )
+            for (j, d, _, _, _, _, _, best_sample, out), (lo_m, hi_m) in zip(mid_jobs, m_spans, strict=True):
+                best_mid = None
+                if hi_m > lo_m and all_ok[lo_m:hi_m].any():
+                    ok_s = all_ok[lo_m:hi_m]
+                    sc_s = all_ms[lo_m:hi_m]
+                    best_i = int(np.argmax(np.where(ok_s, sc_s, -1.0)))
+                    p_best = all_mp[lo_m + best_i]
+                    best_mid = (float(sc_s[best_i]), (float(p_best[0]), float(p_best[1])), float(all_mt[lo_m + best_i]))
+                pick = (
+                    best_sample
+                    if (best_mid is None or (best_sample is not None and best_sample[0] >= best_mid[0]))
+                    else best_mid
+                )
+                if pick is not None:
+                    out.append(Contest(1, d, pick[1], pick[2]))
+        else:
+            for _, d, _, _, _, _, _, best_sample, out in mid_jobs:
+                if best_sample is not None:
+                    out.append(Contest(1, d, best_sample[1], best_sample[2]))
+
+    return results
 
 
 def _single(team: Team, i: int) -> Team:
@@ -1509,18 +2341,27 @@ class PassFutures:
             BallPath.from_samples(p.path, DT, t if p.receiver >= 0 else None, POSSESSION_OURS)
             for p, t in zip(plans, arrivals, strict=True)
         ]
-        contests = [
-            contest_players(scene, p.path, p.samples, p.intercept, p.receiver, p.arrival, self.consts)
-            if p.receiver >= 0
-            else None
-            for p in plans
-        ]
+        contests = contest_players_batch(
+            scene,
+            [(p.path, p.samples, p.intercept, p.receiver, p.arrival) if p.receiver >= 0 else None for p in plans],
+            self.consts,
+        )
         t_max = max(arrivals + [DT])
         if isinstance(self.source, MovementModel):
-            futures = self.source.futures(scene, paths, self.context, self.draw, contests, t_max)
+            enc_key = (id(scene), id(self.context))
+            cache = getattr(self, "_enc_cache", None)
+            if cache is not None and cache[0] == enc_key:
+                encoded = cache[1]
+            else:
+                encoded = self.source.encode(scene, self.context)
+                self._enc_cache = (enc_key, encoded)
+            futures = self.source.futures(
+                scene, paths, self.context, self.draw, contests, t_max, encoded=encoded, lazy=True
+            )
         else:
             futures = self.source.futures(scene, paths, self.context, contests, self.consts, t_max)
-        prefetch(futures, [_query_times(p, t) for p, t in zip(plans, arrivals, strict=True)])
+        # Prefetch only the pass arrival times (for V) in one batch; EventTrees prefetches its own 0.1 s grid times.
+        prefetch(futures, [[t] for t in arrivals])
         return futures
 
 

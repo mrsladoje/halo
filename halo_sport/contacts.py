@@ -263,38 +263,69 @@ class DeflectedPaths:
     speed: np.ndarray
 
 
+@cache
+def _deflection_table_flat(consts: EngineConstants) -> np.ndarray:
+    """Contiguous ``(n_s * n_e * n_h, S, 4)`` float64 table packing ``(x, y, z, speed)`` for fast single-gather
+    trilinear lookup."""
+    pos_table, speed_table = deflection_table(consts)
+    ns, ne, nh, s, _ = pos_table.shape
+    packed = np.empty((ns, ne, nh, s, 4), dtype=np.float64)
+    packed[..., :3] = pos_table
+    packed[..., 3] = speed_table
+    return packed.reshape(ns * ne * nh, s, 4)
+
+
+_N_ELEV = len(TABLE_ELEVATIONS)
+_N_HEIGHT = len(TABLE_HEIGHTS)
+_STRIDE_S = _N_ELEV * _N_HEIGHT
+_STRIDE_E = _N_HEIGHT
+_ELEV_STEP = float(TABLE_ELEVATIONS[1] - TABLE_ELEVATIONS[0])
+_HEIGHT_STEP = float(TABLE_HEIGHTS[1] - TABLE_HEIGHTS[0])
+
+
 def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
     """Table paths over the flight horizon: linear in speed, elevation and contact height, then rotated to the
     outgoing heading and moved to the contact point."""
     contact = np.atleast_2d(np.asarray(contact, float))
     v = np.atleast_2d(np.asarray(v_out, float))
-    pos_table, speed_table = deflection_table(consts)
-    flat = np.hypot(v[:, 0], v[:, 1])
-    speed = np.clip(np.linalg.norm(v, axis=1), TABLE_SPEEDS[0], TABLE_SPEEDS[-1])
+    m = len(v)
+    if m == 0:
+        return DeflectedPaths(np.zeros((0, N_SAMPLES, 3)), np.zeros((0, N_SAMPLES)))
+    table = _deflection_table_flat(consts)
+    vx, vy, vz = v[:, 0], v[:, 1], v[:, 2]
+    flat = np.hypot(vx, vy)
+    speed = np.clip(np.sqrt(vx * vx + vy * vy + vz * vz), TABLE_SPEEDS[0], TABLE_SPEEDS[-1])
     lo = np.minimum((speed - TABLE_SPEEDS[0]).astype(int), len(TABLE_SPEEDS) - 2)
-    fs = (speed - TABLE_SPEEDS[lo])[:, None]
-    elev = np.degrees(np.arctan2(v[:, 2], flat))
-    step = TABLE_ELEVATIONS[1] - TABLE_ELEVATIONS[0]
-    ei = np.minimum(((elev - TABLE_ELEVATIONS[0]) / step).astype(int), len(TABLE_ELEVATIONS) - 2)
-    fe = ((elev - TABLE_ELEVATIONS[ei]) / step)[:, None]
+    fs = (speed - TABLE_SPEEDS[lo])[:, None, None]
+    elev = np.degrees(np.arctan2(vz, flat))
+    ei = np.minimum(((elev - TABLE_ELEVATIONS[0]) / _ELEV_STEP).astype(int), _N_ELEV - 2)
+    fe = ((elev - TABLE_ELEVATIONS[ei]) / _ELEV_STEP)[:, None, None]
     height = np.clip(contact[:, 2], TABLE_HEIGHTS[0], TABLE_HEIGHTS[-1])
-    hi = np.clip(np.searchsorted(TABLE_HEIGHTS, height, side="right") - 1, 0, len(TABLE_HEIGHTS) - 2)
-    fh = ((height - TABLE_HEIGHTS[hi]) / (TABLE_HEIGHTS[hi + 1] - TABLE_HEIGHTS[hi]))[:, None]
-    corners = [
-        (ws * we * wh, lo + i, ei + j, hi + k)
-        for i, ws in enumerate((1 - fs, fs))
-        for j, we in enumerate((1 - fe, fe))
-        for k, wh in enumerate((1 - fh, fh))
-    ]
-    local = sum(w[..., None] * pos_table[a, b, c] for w, a, b, c in corners)
-    run = sum(w * speed_table[a, b, c] for w, a, b, c in corners)
-    heading = np.arctan2(v[:, 1], v[:, 0])[:, None]
+    hi = np.clip((height / _HEIGHT_STEP).astype(int), 0, _N_HEIGHT - 2)
+    fh = ((height - TABLE_HEIGHTS[hi]) / _HEIGHT_STEP)[:, None, None]
+
+    base = lo * _STRIDE_S + ei * _STRIDE_E + hi
+    ws0, ws1 = 1.0 - fs, fs
+    we0, we1 = 1.0 - fe, fe
+    wh0, wh1 = 1.0 - fh, fh
+    # Trilinear blend on packed (x, y, z, speed) in 3 sequential 1D lerps: 8 gathers, minimal temporaries
+    c00 = wh0 * table[base] + wh1 * table[base + 1]
+    c01 = wh0 * table[base + _STRIDE_E] + wh1 * table[base + _STRIDE_E + 1]
+    c10 = wh0 * table[base + _STRIDE_S] + wh1 * table[base + _STRIDE_S + 1]
+    c11 = wh0 * table[base + _STRIDE_S + _STRIDE_E] + wh1 * table[base + _STRIDE_S + _STRIDE_E + 1]
+    c0 = we0 * c00 + we1 * c01
+    c1 = we0 * c10 + we1 * c11
+    blend = ws0 * c0 + ws1 * c1
+
+    local_x = blend[..., 0]
+    local_y = blend[..., 1]
+    heading = np.arctan2(vy, vx)[:, None]
     c, s = np.cos(heading), np.sin(heading)
-    out = np.empty_like(local)
-    out[..., 0] = contact[:, 0:1] + c * local[..., 0] - s * local[..., 1]
-    out[..., 1] = contact[:, 1:2] + s * local[..., 0] + c * local[..., 1]
-    out[..., 2] = local[..., 2]
-    return DeflectedPaths(out, run)
+    out = np.empty((m, N_SAMPLES, 3), dtype=np.float64)
+    out[..., 0] = contact[:, 0:1] + c * local_x - s * local_y
+    out[..., 1] = contact[:, 1:2] + s * local_x + c * local_y
+    out[..., 2] = blend[..., 2]
+    return DeflectedPaths(out, blend[..., 3])
 
 
 def run_on(paths: DeflectedPaths, consts: EngineConstants, v_end: np.ndarray | None = None) -> DeflectedPaths:
@@ -303,17 +334,32 @@ def run_on(paths: DeflectedPaths, consts: EngineConstants, v_end: np.ndarray | N
     is each path's velocity at its last sample; without it the heading is read from the last step, which a path of
     one sample does not have."""
     pos, speed = [paths.pos], [paths.speed]
+    m = len(paths.pos)
+    tail_len = N_SAMPLES - 1
     for i in range(ROLL_ON):
         last = pos[-1][:, -1]
         moving = speed[-1][:, -1] > REST_SPEED
+        if not moving.any():
+            pos.append(np.broadcast_to(last[:, None, :], (m, tail_len, 3)))
+            speed.append(np.zeros((m, tail_len)))
+            continue
+        idx = np.flatnonzero(moving)
         if i == 0 and v_end is not None:
-            v = np.asarray(v_end, float)
+            v_mov = np.asarray(v_end, float)[idx]
         else:
-            step = last - pos[-1][:, max(-2, -pos[-1].shape[1])]
-            v = step / np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None] * speed[-1][:, -1:]
-        nxt = _table_paths(last, v, consts)
-        pos.append(np.where(moving[:, None, None], nxt.pos, last[:, None])[:, 1:])
-        speed.append(np.where(moving[:, None], nxt.speed, 0.0)[:, 1:])
+            step = last[idx] - pos[-1][idx, max(-2, -pos[-1].shape[1])]
+            v_mov = step / np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None] * speed[-1][idx, -1:]
+        nxt = _table_paths(last[idx], v_mov, consts)
+        if len(idx) == m:
+            pos.append(nxt.pos[:, 1:])
+            speed.append(nxt.speed[:, 1:])
+        else:
+            p_ext = np.repeat(last[:, None, :], tail_len, axis=1)
+            s_ext = np.zeros((m, tail_len))
+            p_ext[idx] = nxt.pos[:, 1:]
+            s_ext[idx] = nxt.speed[:, 1:]
+            pos.append(p_ext)
+            speed.append(s_ext)
     return DeflectedPaths(np.concatenate(pos, axis=1), np.concatenate(speed, axis=1))
 
 
@@ -322,11 +368,14 @@ def off_woodwork(paths: DeflectedPaths, cc: ContactConstants, consts: EngineCons
     goal-line crossing is tested against the cylinders (``_cylinder_hits``), so a ball running along the goal line
     inside the pitch meets the post too. From the contact time on, each such path follows the reflected ball by a
     fresh lookup. Either goal; one bounce per path."""
-    pos, speed = paths.pos.copy(), paths.speed.copy()
-    m, length = pos.shape[:2]
-    if length < 2:
+    m, length = paths.pos.shape[:2]
+    if length < 2 or m == 0:
         return paths
-    x = pos[..., 0]
+    reach = POST_RADIUS + BALL_RADIUS
+    x = paths.pos[..., 0]
+    if not ((x >= PITCH_X - reach) | (x <= reach)).any():
+        return paths
+    pos, speed = paths.pos.copy(), paths.speed.copy()
     over = (x > PITCH_X) | (x < 0)
     over[:, 0] = False
     k_over = np.where(over.any(axis=1), np.argmax(over, axis=1), length)
@@ -336,7 +385,6 @@ def off_woodwork(paths: DeflectedPaths, cc: ContactConstants, consts: EngineCons
     m0[..., 0] = np.where(far, m0[..., 0], PITCH_X - m0[..., 0])
     m1[..., 0] = np.where(far, m1[..., 0], PITCH_X - m1[..., 0])
     step = np.arange(1, length)[None]
-    reach = POST_RADIUS + BALL_RADIUS
     box = GOAL_HALF_WIDTH + POST_RADIUS + reach
     near = (
         (step <= k_over[:, None])

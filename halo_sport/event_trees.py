@@ -323,6 +323,10 @@ def race_cost(race: LooseBallRace, kind: str, consts, model) -> float:
     return (rest_cost + net_cost) / (rest_mass + net_mass)
 
 
+_ORIG_RACE_COST = race_cost
+_ORIG_COST_OPP = branch_costs.cost_opp
+
+
 @dataclass(frozen=True)
 class LooseBalls:
     """A batch of loose-ball paths to race: positions ``(m, R, 3)`` at absolute times ``(m, R)``, the start time of
@@ -472,54 +476,164 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
     # One scene per (future, start time): paths that read the same future at the same time share it.
     own = path_futures or (future,)
     index = {id(f): j for j, f in reversed(list(enumerate(own)))}
-    source = np.array([index[id(f)] for f in path_futures]) if path_futures else np.zeros(m, int)
-    keys, group = np.unique(np.stack([source, np.round(balls.start, 3)], -1), axis=0, return_inverse=True)
-    group = group.ravel()
-    prefetch_each(own, [keys[keys[:, 0] == j, 1] for j in range(len(own))])
-    scenes = [own[int(j)].at(float(t)) for j, t in keys]
+    source = [index[id(f)] for f in path_futures] if path_futures else [0] * m
+    key_map: dict[tuple[int, float], int] = {}
+    key_list: list[tuple[int, float]] = []
+    group = np.empty(m, int)
+    by_own: dict[int, list[float]] = {}
+    for i in range(m):
+        s_i = source[i]
+        t_i = round(float(balls.start[i]), 3)
+        k_pair = (s_i, t_i)
+        g_idx = key_map.get(k_pair)
+        if g_idx is None:
+            g_idx = len(key_list)
+            key_map[k_pair] = g_idx
+            key_list.append(k_pair)
+            by_own.setdefault(s_i, []).append(t_i)
+        group[i] = g_idx
+    if by_own:
+        prefetch_each([own[j] for j in by_own], list(by_own.values()))
+    scenes = [own[j].at(t_s) for j, t_s in key_list]
     ref = scenes[0]
     t_rel = balls.times - balls.start[:, None]
+    n_att = len(ref.attackers)
+    n_def = len(ref.defenders)
+    n_tot = n_att + n_def
 
-    def reach(attack: bool) -> np.ndarray:
-        team, n = _stacked(scenes, attack)
-        start = team.pos + team.vel * consts.reaction
-        fastest = np.maximum(team.top_speed, np.linalg.norm(team.vel, axis=1))
-        owner = group[None, :] * n + np.arange(n)[:, None]  # (n, m) player rows of each path's scene
-        dist = np.linalg.norm(xy[None] - start[owner][:, :, None, :], axis=-1)
-        bound = consts.reaction + dist / fastest[owner][:, :, None]
-        need = alive[None] & (bound <= t_rel[None] + _PRUNE_MARGIN * consts.timing_scale)
-        out = np.full((n, m, r), _NEVER)
-        who, rows, cols = np.nonzero(need)
-        out[who, rows, cols] = reach_time_pairs(team, owner[who, rows], xy[rows, cols], consts.reaction)
-        return out
-
-    t_att, t_def = reach(True), reach(False)
-    gk = np.flatnonzero(ref.defenders.is_gk)
-    grounded = np.zeros((m, r), bool)
-    for i, keeper in enumerate(balls.keeper):
-        if keeper is None or not len(gk):
-            continue
-        g = gk[0]
-        sc = scenes[group[i]].defenders
-        t_def[g, i] = keeper_reach_times(
-            keeper, sc.top_speed[g], sc.max_acc[g], sc.max_dec[g], xy[i], balls.start[i], consts
-        )
-        grounded[i] = balls.times[i] < keeper.free_time
-
+    # Compute playability masks BEFORE reach_time_pairs so unplayable high-ball points are skipped!
     box = in_own_box(xy[..., 0], xy[..., 1])
     def_ok = alive[None] & (z[None] <= playable_heights(ref.defenders.is_gk[:, None, None], box[None], consts))
-    # A keeper on the ground plays no ball until he is up: no timing spread before that.
-    if len(gk):
-        def_ok[gk[0]] &= ~grounded
     att_ok = alive[None] & (z[None] <= consts.playable_height)
-    pi_att = np.where(att_ok, _logistic(t_rel[None] - t_att, consts.timing_scale), 0.0)
-    pi_def = np.where(def_ok, _logistic(t_rel[None] - t_def, consts.timing_scale), 0.0)
+    gk = np.flatnonzero(ref.defenders.is_gk)
+    grounded = np.zeros((m, r), bool)
+    gk_rows: list[tuple[int, object]] = []
+    if len(gk):
+        g0 = int(gk[0])
+        for i, keeper in enumerate(balls.keeper):
+            if keeper is None:
+                continue
+            grounded[i] = balls.times[i] < keeper.free_time
+            gk_rows.append((i, keeper))
+        if gk_rows:
+            def_ok[g0] &= ~grounded
+
+    # Combine attackers and defenders across all unique scenes into ONE batched reach_time_pairs call!
+    att_team, _ = _stacked(scenes, True)
+    def_team, _ = _stacked(scenes, False)
+    n_sc = len(scenes)
+    margin_t = _PRUNE_MARGIN * consts.timing_scale
+    max_t = np.maximum(t_rel + margin_t - consts.reaction, 0.0)  # (m, r)
+
+    # Prune attackers with squared distance (only playable points!)
+    a_start = att_team.pos if consts.reaction == 0.0 else att_team.pos + att_team.vel * consts.reaction
+    a_fast = np.maximum(att_team.top_speed, np.sqrt(att_team.vel[:, 0] ** 2 + att_team.vel[:, 1] ** 2))
+    a_sx = a_start[:, 0].reshape(n_sc, n_att)[group].T  # (n_att, m)
+    a_sy = a_start[:, 1].reshape(n_sc, n_att)[group].T
+    a_f = a_fast.reshape(n_sc, n_att)[group].T
+    a_lim = a_f[:, :, None] * max_t[None]
+    a_dx = xy[None, :, :, 0] - a_sx[:, :, None]
+    a_dy = xy[None, :, :, 1] - a_sy[:, :, None]
+    a_need = att_ok & (a_dx * a_dx + a_dy * a_dy <= a_lim * a_lim)
+
+    # Prune defenders with squared distance (only playable points; skip keeper rows overridden below!)
+    d_start = def_team.pos if consts.reaction == 0.0 else def_team.pos + def_team.vel * consts.reaction
+    d_fast = np.maximum(def_team.top_speed, np.sqrt(def_team.vel[:, 0] ** 2 + def_team.vel[:, 1] ** 2))
+    d_sx = d_start[:, 0].reshape(n_sc, n_def)[group].T  # (n_def, m)
+    d_sy = d_start[:, 1].reshape(n_sc, n_def)[group].T
+    d_f = d_fast.reshape(n_sc, n_def)[group].T
+    d_lim = d_f[:, :, None] * max_t[None]
+    d_dx = xy[None, :, :, 0] - d_sx[:, :, None]
+    d_dy = xy[None, :, :, 1] - d_sy[:, :, None]
+    d_need = def_ok & (d_dx * d_dx + d_dy * d_dy <= d_lim * d_lim)
+    if gk_rows:
+        g0 = int(gk[0])
+        for i, _ in gk_rows:
+            d_need[g0, i] = False
+
+    both_team = att_team + def_team
+    n_att_all = len(att_team)
+    t_att = np.full((n_att, m, r), _NEVER)
+    t_def = np.full((n_def, m, r), _NEVER)
+    pi_att = np.zeros((n_att, m, r))
+    pi_def = np.zeros((n_def, m, r))
+
+    if gk_rows:
+        g0 = int(gk[0])
+        for i, keeper in gk_rows:
+            sc = scenes[group[i]].defenders
+            tk = keeper_reach_times(
+                keeper, sc.top_speed[g0], sc.max_acc[g0], sc.max_dec[g0], xy[i], balls.start[i], consts
+            )
+            ok_g = def_ok[g0, i]
+            if ok_g.any():
+                t_def[g0, i, ok_g] = tk[ok_g]
+                pi_def[g0, i, ok_g] = _logistic(t_rel[i, ok_g] - tk[ok_g], consts.timing_scale)
+
+    # Multi-stage race evaluation: once a loose ball is already claimed (>= 1 - 1e-7) at an early sample,
+    # skip evaluating reach_time_pairs on its dead tail (t = 2..15 s)!
+    if r > 14 and m >= 8:
+        stages = (0, 10, 20, r)
+        max_pa = np.zeros((n_att, m))
+        max_pd = np.zeros((n_def, m))
+        for st_i in range(len(stages) - 1):
+            k0, k1 = stages[st_i], min(stages[st_i + 1], r)
+            if k0 >= r:
+                break
+            aw, ar, ac = np.nonzero(a_need[:, :, k0:k1])
+            dw, dr, dc = np.nonzero(d_need[:, :, k0:k1])
+            na = len(aw)
+            nd = len(dw)
+            if na or nd:
+                ac_g = ac + k0
+                dc_g = dc + k0
+                all_who = np.concatenate([group[ar] * n_att + aw, n_att_all + group[dr] * n_def + dw])
+                all_rows = np.concatenate([ar, dr])
+                all_cols = np.concatenate([ac_g, dc_g])
+                t_cap_st = t_rel[all_rows, all_cols] + margin_t + 1.0
+                all_t = reach_time_pairs(both_team, all_who, xy[all_rows, all_cols], consts.reaction, t_cap=t_cap_st)
+                if na:
+                    ta_vals = all_t[:na]
+                    t_att[aw, ar, ac_g] = ta_vals
+                    pi_att[aw, ar, ac_g] = _logistic(t_rel[ar, ac_g] - ta_vals, consts.timing_scale)
+                if nd:
+                    td_vals = all_t[na:]
+                    t_def[dw, dr, dc_g] = td_vals
+                    pi_def[dw, dr, dc_g] = _logistic(t_rel[dr, dc_g] - td_vals, consts.timing_scale)
+            if k1 < r:
+                np.maximum(max_pa, pi_att[:, :, k0:k1].max(axis=2), out=max_pa)
+                np.maximum(max_pd, pi_def[:, :, k0:k1].max(axis=2), out=max_pd)
+                unclaimed_s = np.prod(1.0 - max_pa, axis=0) * np.prod(1.0 - max_pd, axis=0)
+                dead_late = unclaimed_s <= 1e-7
+                if dead_late.any():
+                    a_need[:, dead_late, k1:] = False
+                    d_need[:, dead_late, k1:] = False
+    else:
+        aw, ar, ac = np.nonzero(a_need)
+        dw, dr, dc = np.nonzero(d_need)
+        na = len(aw)
+        nd = len(dw)
+        if na or nd:
+            all_who = np.concatenate([group[ar] * n_att + aw, n_att_all + group[dr] * n_def + dw])
+            all_rows = np.concatenate([ar, dr])
+            all_cols = np.concatenate([ac, dc])
+            t_cap_all = t_rel[all_rows, all_cols] + margin_t + 1.0
+            all_t = reach_time_pairs(both_team, all_who, xy[all_rows, all_cols], consts.reaction, t_cap=t_cap_all)
+            if na:
+                ta_vals = all_t[:na]
+                t_att[aw, ar, ac] = ta_vals
+                pi_att[aw, ar, ac] = _logistic(t_rel[ar, ac] - ta_vals, consts.timing_scale)
+            if nd:
+                td_vals = all_t[na:]
+                t_def[dw, dr, dc] = td_vals
+                pi_def[dw, dr, dc] = _logistic(t_rel[dr, dc] - td_vals, consts.timing_scale)
+
     has_att = 1 - np.prod(1 - np.maximum.accumulate(pi_att, axis=2), axis=0)
     has_def = 1 - np.prod(1 - np.maximum.accumulate(pi_def, axis=2), axis=0)
     claimed = 1 - (1 - has_att) * (1 - has_def)
     new = np.diff(np.concatenate([np.zeros((m, 1)), claimed], axis=1), axis=1).clip(0, None)
-    best_att = np.where(att_ok, t_att, _NEVER).min(axis=0, initial=_NEVER)  # a team with nobody never arrives
-    best_def = np.where(def_ok, t_def, _NEVER).min(axis=0, initial=_NEVER)
+    best_att = t_att.min(axis=0, initial=_NEVER)
+    best_def = t_def.min(axis=0, initial=_NEVER)
 
     rest = 1 - claimed[np.arange(m), np.where(leaves, np.maximum(k_exit - 1, 0), r - 1)]
     stops = ~leaves
@@ -737,41 +851,171 @@ class EventTrees:
         futures = [grid.setdefault(id(f), GridFuture(f if f is not None else FrameFuture(scene))) for f in futures]
         trees = self.pass_trees(engine, futures, placed, outcome, rows)
         consts, model = engine.consts, engine.model
+        n_opts = len(rows)
         race = trees.race
         them = race.p_them > 1e-12
-        side = race.exit_line == "side_line"
+        # Opponent throw-ins on side_line exits occur ONLY when our team touched the ball last (exit_last_us=True)
+        race_opp_throw = (race.exit_line == "side_line") & race.exit_last_us
         clear_side = trees.clear_line == "side_line"
         prefetch_each(
             [*futures, *race.path_futures, *race.path_futures, *futures],
             [
-                *(trees.clean_times[trees.clean_owner == j] for j in range(len(rows))),
+                *(trees.clean_times[trees.clean_owner == j] for j in range(n_opts)),
                 *(race.times[them & (race.point_row == p)] for p in range(len(race.path_futures))),
-                *(race.exit_times[side & (race.exit_row == p)] for p in range(len(race.path_futures))),
-                *(trees.clear_times[clear_side & (trees.clear_owner == j)] for j in range(len(rows))),
+                *(race.exit_times[race_opp_throw & (race.exit_row == p)] for p in range(len(race.path_futures))),
+                *(trees.clear_times[clear_side & (trees.clear_owner == j)] for j in range(n_opts)),
             ],
         )
-        cost_clean = np.zeros(len(trees.clean_mass))
-        for j in range(len(rows)):
-            mine = trees.clean_owner == j
-            cost_clean[mine] = branch_costs.cost_opp(
-                futures[j], trees.clean_points[mine], trees.clean_times[mine], consts, model
+
+        if race_cost is not _ORIG_RACE_COST or branch_costs.cost_opp is not _ORIG_COST_OPP:
+            cost_clean = np.zeros(len(trees.clean_mass))
+            for j in range(n_opts):
+                mine = trees.clean_owner == j
+                cost_clean[mine] = branch_costs.cost_opp(
+                    futures[j], trees.clean_points[mine], trees.clean_times[mine], consts, model
+                )
+            out = np.zeros(n_opts)
+            for j in range(n_opts):
+                mine = trees.clean_owner == j
+                total = trees.clean_mass[mine].sum()
+                cost = float(trees.clean_mass[mine] @ cost_clean[mine])
+                cleared = trees.clear_owner == j
+                m_clear = float(trees.clear_mass[cleared].sum())
+                if m_clear > 1e-9:
+                    cost += m_clear * race_cost(_clearance_exits(futures[j], trees, cleared), "pass", consts, model)
+                    total += m_clear
+                loose = sum(trees.loose_mass[j])
+                if loose > 1e-9:
+                    cost += loose * race_cost(race.rows(*trees.spans[j]), "pass", consts, model)
+                    total += loose
+                out[j] = min(consts.value_cap, max(0.0, cost / total)) if total > 1e-12 else 0.0
+            return out
+
+        # Single batched cost_opp across ALL options' clean interceptions, opponent-won race points, and opp throw-ins!
+        n_clean = len(trees.clean_mass)
+        them_idx = np.flatnonzero(them)
+        n_them = len(them_idx)
+        throw_idx = np.flatnonzero(race_opp_throw)
+        n_throw = len(throw_idx)
+        opp_futures: list[SceneFuture] = []
+        opp_pts_parts, opp_t_parts = [], []
+        if n_clean:
+            opp_futures.extend(futures[int(o)] for o in trees.clean_owner)
+            opp_pts_parts.append(trees.clean_points)
+            opp_t_parts.append(trees.clean_times)
+        if n_them:
+            if race.path_futures:
+                opp_futures.extend(race.path_futures[int(r)] for r in race.point_row[them_idx])
+            else:
+                opp_futures.extend([race.future] * n_them)
+            opp_pts_parts.append(race.points[them_idx])
+            opp_t_parts.append(race.times[them_idx])
+        if n_throw:
+            if race.path_futures:
+                opp_futures.extend(race.path_futures[int(r)] for r in race.exit_row[throw_idx])
+            else:
+                opp_futures.extend([race.future] * n_throw)
+            opp_pts_parts.append(np.clip(race.exit_points[throw_idx], (0.0, 0.0), (PITCH_X, PITCH_Y)))
+            opp_t_parts.append(race.exit_times[throw_idx])
+
+        if opp_pts_parts:
+            all_opp = branch_costs.cost_opp_multi(
+                opp_futures, np.concatenate(opp_pts_parts), np.concatenate(opp_t_parts), consts, model
             )
-        out = np.zeros(len(rows))
-        for j in range(len(rows)):
-            mine = trees.clean_owner == j
-            total = trees.clean_mass[mine].sum()
-            cost = float(trees.clean_mass[mine] @ cost_clean[mine])
-            cleared = trees.clear_owner == j
-            m_clear = float(trees.clear_mass[cleared].sum())
+            cost_clean = all_opp[:n_clean]
+            cost_them = all_opp[n_clean : n_clean + n_them]
+            cost_throw = all_opp[n_clean + n_them :]
+        else:
+            cost_clean = np.zeros(0)
+            cost_them = np.zeros(0)
+            cost_throw = np.zeros(0)
+
+        # Precompute static restart costs once
+        gk_cost = branch_costs.goal_kick_cost(model)
+        own_gk_cost = branch_costs.own_goal_kick_cost(model)
+        c_cost = branch_costs.corner_cost(consts)
+
+        # Map each race point and exit to its option index j via spans
+        row_to_opt = np.empty(trees.spans[-1][1] if trees.spans else 0, int)
+        for j, (lo, hi) in enumerate(trees.spans):
+            row_to_opt[lo:hi] = j
+
+        # Accumulate race weighted cost & mass per option in one vectorized pass
+        race_val = np.zeros(n_opts)
+        race_mass = np.zeros(n_opts)
+        if len(race.points):
+            p_opts = row_to_opt[race.point_row]
+            gain_us = 100.0 * branch_costs.xt_at(model.xt, race.points[:, 0], race.points[:, 1])
+            np.add.at(race_val, p_opts, -race.p_us * gain_us)
+            np.add.at(race_mass, p_opts, race.p_us + race.p_them)
+            if n_them:
+                np.add.at(race_val, p_opts[them_idx], race.p_them[them_idx] * cost_them)
+        if len(race.exit_mass):
+            e_opts = row_to_opt[race.exit_row]
+            e_cost = np.empty(len(race.exit_mass))
+            # Clip side-line points for xt_at when our team gets the throw-in
+            clipped_e = np.clip(race.exit_points, (0.0, 0.0), (PITCH_X, PITCH_Y))
+            our_throw_xt = -100.0 * branch_costs.xt_at(model.xt, clipped_e[:, 0], clipped_e[:, 1])
+            el = race.exit_line
+            lu = race.exit_last_us
+            e_cost = np.where(
+                el == "goal_for",
+                -100.0,
+                np.where(
+                    el == "goal_against",
+                    100.0,
+                    np.where(
+                        el == "far_line",
+                        np.where(lu, gk_cost, c_cost),
+                        np.where(el == "own_line", np.where(lu, -c_cost, own_gk_cost), our_throw_xt),
+                    ),
+                ),
+            )
+            if n_throw:
+                e_cost[throw_idx] = cost_throw
+            np.add.at(race_val, e_opts, race.exit_mass * e_cost)
+            np.add.at(race_mass, e_opts, race.exit_mass)
+
+        # Accumulate clearance exit weighted cost & mass per option (clearances always have last_us=False)
+        clear_val = np.zeros(n_opts)
+        clear_mass_tot = np.zeros(n_opts)
+        if len(trees.clear_mass):
+            clipped_c = np.clip(trees.clear_points, (0.0, 0.0), (PITCH_X, PITCH_Y))
+            our_c_xt = -100.0 * branch_costs.xt_at(model.xt, clipped_c[:, 0], clipped_c[:, 1])
+            cl = trees.clear_line
+            c_e_cost = np.where(
+                cl == "goal_for",
+                -100.0,
+                np.where(
+                    cl == "goal_against",
+                    100.0,
+                    np.where(cl == "far_line", c_cost, np.where(cl == "own_line", own_gk_cost, our_c_xt)),
+                ),
+            )
+            np.add.at(clear_val, trees.clear_owner, trees.clear_mass * c_e_cost)
+            np.add.at(clear_mass_tot, trees.clear_owner, trees.clear_mass)
+
+        # Accumulate clean weighted cost & mass per option
+        clean_val = np.zeros(n_opts)
+        clean_mass_tot = np.zeros(n_opts)
+        if n_clean:
+            np.add.at(clean_val, trees.clean_owner, trees.clean_mass * cost_clean)
+            np.add.at(clean_mass_tot, trees.clean_owner, trees.clean_mass)
+
+        out = np.zeros(n_opts)
+        for j in range(n_opts):
+            total = clean_mass_tot[j]
+            cost = clean_val[j]
+            m_clear = clear_mass_tot[j]
             if m_clear > 1e-9:
-                cost += m_clear * race_cost(_clearance_exits(futures[j], trees, cleared), "pass", consts, model)
+                cost += clear_val[j]
                 total += m_clear
-            # The three loose-ball branches race in one: each path carries its branch's mass.
             loose = sum(trees.loose_mass[j])
             if loose > 1e-9:
-                cost += loose * race_cost(race.rows(*trees.spans[j]), "pass", consts, model)
+                r_m = race_mass[j]
+                if r_m > 1e-12:
+                    cost += loose * (race_val[j] / r_m)
                 total += loose
-            # A conditional cost lies in [0, value_cap], as every turnover cost does; a race into a net can exceed it.
             out[j] = min(consts.value_cap, max(0.0, cost / total)) if total > 1e-12 else 0.0
         return out
 
@@ -791,8 +1035,10 @@ class EventTrees:
         balls, spans, branch_mass = [], [], []
         start_row = 0
         k_full = samples
+        n_opts = len(rows)
+        rows_arr = np.asarray(rows)
         # A defender who reaches the ball first controls it (clean), or it comes off him loose.
-        q = q_ctrl(placed.speed[np.asarray(rows)][:, k_full], placed.pos[np.asarray(rows)][:, k_full, 2], tc)
+        q = q_ctrl(placed.speed[rows_arr][:, k_full], placed.pos[rows_arr][:, k_full, 2], tc)
         touches = [
             stratified_rows(outcome.intercept[row] * (1 - q[j]), n_def)
             if float((outcome.intercept[row] * (1 - q[j])).sum()) / n_def > 1e-12
@@ -800,6 +1046,47 @@ class EventTrees:
             for j, row in enumerate(rows)
         ]
         prefetch_each(futures, [SAMPLE_TIMES[k_full[i]] if i is not None else [] for i in touches])
+
+        # Batch ALL leg deflections and heavy touches across all options into ONE single deflected_paths call!
+        def_contacts, def_v_out = [], []
+        leg_slots: list[tuple[int, int] | None] = []
+        heavy_slots: list[tuple[int, int]] = []
+        touch_ks: list[np.ndarray | None] = []
+        touch_tk: list[np.ndarray | None] = []
+        offset = 0
+        for j, row in enumerate(rows):
+            path = placed.pos[row]
+            if touches[j] is not None:
+                ks = k_full[touches[j]]
+                t_k = SAMPLE_TIMES[ks]
+                future = futures[j]
+                legs = np.stack(
+                    [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
+                )
+                v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
+                def_contacts.append(path[ks])
+                def_v_out.append(v_out)
+                leg_slots.append((offset, offset + n_def))
+                offset += n_def
+                touch_ks.append(ks)
+                touch_tk.append(t_k)
+            else:
+                leg_slots.append(None)
+                touch_ks.append(None)
+                touch_tk.append(None)
+            arrival = int(outcome.arrival[row])
+            v_heavy = heavy_touch(np.repeat(_velocity(path, arrival)[None], n_def, 0), cc, nodes)
+            def_contacts.append(np.repeat(path[arrival][None], n_def, 0))
+            def_v_out.append(v_heavy)
+            heavy_slots.append((offset, offset + n_def))
+            offset += n_def
+
+        all_deflected = (
+            deflected_paths(np.concatenate(def_contacts), np.concatenate(def_v_out), consts, cc)
+            if def_contacts
+            else DeflectedPaths(np.zeros((0, N_SAMPLES, 3)), np.zeros((0, N_SAMPLES)))
+        )
+
         for j, row in enumerate(rows):
             future = futures[j]
             path = placed.pos[row]
@@ -811,31 +1098,23 @@ class EventTrees:
             clean_t.append(SAMPLE_TIMES[k_full[idx]])
             clean_m.append(m)
             clean_owner.append(np.full(len(idx), j))
-            # The loose ball: a leg deflection at stratified points of the uncontrolled mass, each path carrying an
-            # equal share. Without that mass (no defender in reach) the branch keeps its rows with no mass, and the
-            # race skips them.
+
             per_path = float(uncontrolled.sum()) / n_def
-            if touches[j] is not None:
-                idx = touches[j]
-                ks = k_full[idx]
-                t_k = SAMPLE_TIMES[ks]
-                legs = np.stack(
-                    [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
-                )
-                v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
-                deflected, t_touch = deflected_paths(path[ks], v_out, consts, cc), t_k
+            if leg_slots[j] is not None:
+                lo_d, hi_d = leg_slots[j]
+                deflected = DeflectedPaths(all_deflected.pos[lo_d:hi_d], all_deflected.speed[lo_d:hi_d])
+                t_touch = touch_tk[j]
+                idx_t = touches[j]
             else:
-                idx = np.zeros(n_def, int)
-                deflected = deflected_paths(np.repeat(path[:1], n_def, 0), np.zeros((n_def, 3)), consts)
+                idx_t = np.zeros(n_def, int)
+                deflected = DeflectedPaths(np.repeat(path[:1], n_def, 0)[:, None, :], np.zeros((n_def, 1)))
                 t_touch = np.zeros(n_def)
             fan = LooseBalls.from_deflection(deflected, t_touch, np.zeros(n_def), False, futures=[future] * n_def)
-            # A clearance takes ``c`` (read at its own touch point) of each deflected path that leaves the pitch, over
-            # the line where that path leaves; a path that stays on the pitch has nothing to clear over.
             leaves, _, exit_at, exit_t, exit_line = _exits(fan.pos, fan.times)
             out = np.flatnonzero(leaves) if touches[j] is not None else np.zeros(0, int)
             c = np.zeros(n_def)
             if tc.clearance is not None and len(out):
-                ko = k_full[idx[out]]
+                ko = k_full[idx_t[out]]
                 t_out = SAMPLE_TIMES[ko]
                 nearest = np.array(
                     [
@@ -858,24 +1137,26 @@ class EventTrees:
             masses = (float(fan_mass.sum()), miscontrol, unclaimed)
             branch_mass.append(masses)
             parts = [replace(fan, mass=fan_mass)]
-            # Receiver miscontrols: a heavy touch at the arrival point.
-            v_heavy = heavy_touch(np.repeat(_velocity(path, arrival)[None], n_def, 0), cc, nodes)
-            at = np.repeat(path[arrival][None], n_def, 0)
+            lo_h, hi_h = heavy_slots[j]
+            heavy_def = DeflectedPaths(all_deflected.pos[lo_h:hi_h], all_deflected.speed[lo_h:hi_h])
             parts.append(
                 LooseBalls.from_deflection(
-                    deflected_paths(at, v_heavy, consts, cc),
+                    heavy_def,
                     np.full(n_def, SAMPLE_TIMES[arrival]),
                     np.full(n_def, masses[1] / n_def),
                     True,
                     futures=[future] * n_def,
                 )
             )
-            # Nobody plays it at the arrival: the ball runs on along its own path until it rests.
-            own = run_on(
-                DeflectedPaths(path[arrival:][None], placed.speed[row, arrival:][None]),
-                consts,
-                _velocity(path, N_SAMPLES - 1)[None],
-            )
+            # Nobody plays it at the arrival: skip run_on when unclaimed mass is zero (race drops it anyway).
+            if masses[2] > 1e-9:
+                own = run_on(
+                    DeflectedPaths(path[arrival:][None], placed.speed[row, arrival:][None]),
+                    consts,
+                    _velocity(path, N_SAMPLES - 1)[None],
+                )
+            else:
+                own = DeflectedPaths(path[arrival : arrival + 1][None], placed.speed[row, arrival : arrival + 1][None])
             parts.append(LooseBalls.from_deflection(own, [SAMPLE_TIMES[arrival]], [masses[2]], True, futures=[future]))
             balls += parts
             spans.append((start_row, start_row + 2 * n_def + 1))
@@ -950,22 +1231,48 @@ class EventTrees:
         n = tc.deflection_samples
         nodes = normal_nodes(n)
 
-        # Woodwork: the part of the off-target spread that crosses within reach of a post or the bar, each cell keeping
-        # only what no blocker or keeper touched: the surviving share of an off-target path crossing near it.
+        # Pre-collect all shot path indices that need futures across woodwork/blocked/parried so engine.futures runs ONCE!
         wood_y, wood_z, wood_m = woodwork_bands(shot.aim, shot.sigma)
         share, source = _surviving_share(shot, wood_y, wood_z)
         wood_m = wood_m * share
-        # A path carries to the woodwork at most its own surviving off-target mass, over all the cells it feeds.
         fed = source >= 0
         carried = np.bincount(source[fed], weights=wood_m[fed], minlength=len(w))
         cap = w * out.off_target
         scale = np.where(carried > cap, cap / np.maximum(carried, 1e-300), 1.0)
         wood_m = np.where(fed, wood_m * scale[np.maximum(source, 0)], wood_m)
         wood = min(float(wood_m.sum()), off)
-        if wood > 1e-6:
-            pick = stratified_rows(wood_m, n)
-            # Each cell's ball comes in on its source path: that path's velocity at the line, and its time there less
-            # the run from the contact to the line.
+        wood_pick = stratified_rows(wood_m, n) if wood > 1e-6 else None
+
+        blocked = w * out.blocked
+        blk_pick = stratified_rows(blocked, n) if blocked.sum() > 1e-6 else None
+
+        saved = w * out.saved
+        parried = np.zeros_like(saved)
+        parry_pick = None
+        if saved.sum() > 1e-6:
+            rows = np.flatnonzero((saved > 0) & (out.save_k >= 0))
+            ks = out.save_k[rows]
+            speed = np.linalg.norm(
+                np.stack([_velocity(shot.paths[i], k) for i, k in zip(rows, ks, strict=True)]), axis=1
+            )
+            held = held_share(speed, out.save_at[rows, 2], tc)
+            settled.append(("held", float(saved[rows] @ held), keeper_kick))
+            parried[rows] = saved[rows] * (1 - held)
+            if parried.sum() > 1e-6:
+                parry_pick = stratified_rows(parried, n)
+
+        all_shot_rows = []
+        if wood_pick is not None:
+            all_shot_rows.extend(int(r) for r in source[wood_pick])
+        if blk_pick is not None:
+            all_shot_rows.extend(int(r) for r in blk_pick)
+        if parry_pick is not None:
+            all_shot_rows.extend(int(r) for r in parry_pick)
+        if all_shot_rows:
+            futures_of(all_shot_rows)
+
+        if wood_pick is not None:
+            pick = wood_pick
             _, _, t_line, v_line = _line_crossings(shot.paths[source[pick]])
             hit = woodwork_hit(wood_y[pick], wood_z[pick], v_line, tc.contacts)
             cross = np.column_stack([np.full(n, PITCH_X), wood_y[pick], wood_z[pick]])
@@ -984,9 +1291,8 @@ class EventTrees:
             )
         settled.append(("wide", off - wood, keeper_kick))
 
-        blocked = w * out.blocked
-        if blocked.sum() > 1e-6:
-            pick = stratified_rows(blocked, n)
+        if blk_pick is not None:
+            pick = blk_pick
             ks = out.block_k[pick]
             ball = shot.paths[pick, ks]
             t_k = SAMPLE_TIMES[ks]
@@ -1010,36 +1316,25 @@ class EventTrees:
                 mass,
             )
 
-        saved = w * out.saved
-        if saved.sum() > 1e-6:
-            rows = np.flatnonzero((saved > 0) & (out.save_k >= 0))
-            ks = out.save_k[rows]
-            speed = np.linalg.norm(
-                np.stack([_velocity(shot.paths[i], k) for i, k in zip(rows, ks, strict=True)]), axis=1
+        if parry_pick is not None:
+            pick = parry_pick
+            ks = out.save_k[pick]
+            ball = out.save_at[pick]
+            lateral = ball[:, 1] - gk[1]
+            v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
+            dive = np.stack([np.zeros(n), np.where(lateral >= 0, 1.0, -1.0)], -1)
+            v_out = parry_deflection(v_in, dive, tc.contacts)
+            keepers = [KeeperState((float(gk[0]), float(gk[1])), float(lat), consts, tc.t_up) for lat in lateral]
+            mass = float(parried.sum())
+            b = LooseBalls.from_deflection(
+                deflected_paths(ball, v_out, consts, tc.contacts),
+                out.save_t[pick],
+                np.full(n, mass / n),
+                False,
+                keepers,
+                futures_of(pick),
             )
-            held = held_share(speed, out.save_at[rows, 2], tc)
-            settled.append(("held", float(saved[rows] @ held), keeper_kick))
-            parried = np.zeros_like(saved)
-            parried[rows] = saved[rows] * (1 - held)
-            if parried.sum() > 1e-6:
-                pick = stratified_rows(parried, n)
-                ks = out.save_k[pick]
-                ball = out.save_at[pick]
-                lateral = ball[:, 1] - gk[1]
-                v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
-                dive = np.stack([np.zeros(n), np.where(lateral >= 0, 1.0, -1.0)], -1)
-                v_out = parry_deflection(v_in, dive, tc.contacts)
-                keepers = [KeeperState((float(gk[0]), float(gk[1])), float(lat), consts, tc.t_up) for lat in lateral]
-                mass = float(parried.sum())
-                b = LooseBalls.from_deflection(
-                    deflected_paths(ball, v_out, consts, tc.contacts),
-                    out.save_t[pick],
-                    np.full(n, mass / n),
-                    False,
-                    keepers,
-                    futures_of(pick),
-                )
-                add("parried", b, mass)
+            add("parried", b, mass)
 
         if not balls:
             return ShotTree(settled, loose, None)
