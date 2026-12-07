@@ -50,12 +50,12 @@ def _job(args) -> dict | None:
     """EV of every option on the four sample sets of one decision, and the wall time of one label."""
     event, seed = args
     q = build_query(event)
-    options = sampled_decision_options(event, q.scene)
+    consts = PerceptionConstants()
+    perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
+    options = sampled_decision_options(event, perception)  # from what he perceives, never the true scene
     if len(options) < 2:
         return None
-    consts = PerceptionConstants()
     engine = label_engine()
-    perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
     rng = np.random.default_rng(seed + 1)
     sets = {}
     start = time.perf_counter()
