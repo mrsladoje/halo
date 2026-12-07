@@ -23,6 +23,7 @@ from halo_sport.kscev import (
     pass_value,
     place_paths,
     reach_time_pairs,
+    shot_plan,
 )
 from halo_sport.movement import (
     DEFAULT_CONFIG,
@@ -263,6 +264,19 @@ def test_value_and_cost_read_the_predicted_scene():
     engine = Engine(CONSTS, model, futures=PassFutures(MODELS[-1], CONSTS))
     for label in engine.label(scene, [Option("ground", (70.0, 34.0)), Option("lofted:long", (85.0, 20.0))]):
         assert 0.0 <= label.v <= 95.0 and 0.0 <= label.c <= 95.0
+
+
+@pytest.mark.parametrize("source", [*MODELS, CalibratedPhysics()])
+def test_a_shot_plan_gets_a_future_with_the_ball_loose(source):
+    """A shot plan ends where the ball crosses the goal line, and its future builds with no receiver or contest."""
+    scene = _scene(3)
+    t = SAMPLE_TIMES[:, None]
+    path = np.column_stack([scene.ball + t * np.array([25.0, 0.0]), np.full(len(t), 0.3)])
+    plan = shot_plan(path)
+    assert plan.receiver == -1 and path[plan.arrival, 0] >= PITCH_X > path[plan.arrival - 1, 0]
+    future = PassFutures(source, CONSTS)(scene, [plan])[0]
+    later = future.at(1.0)
+    assert len(later.attackers) == len(scene.attackers) and np.isfinite(later.defenders.pos).all()
 
 
 @pytest.mark.parametrize("model", MODELS)

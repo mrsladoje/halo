@@ -27,6 +27,7 @@ from halo_sport.contacts import (
     leg_deflection,
     normal_nodes,
     parry_deflection,
+    run_on,
     stratified_rows,
     woodwork_hit,
 )
@@ -65,9 +66,9 @@ from halo_sport.kscev import (
 from halo_sport.scene_future import FrameFuture, SceneFuture
 
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
-# The race reads a loose ball every 0.15 s for 2.4 s after the contact; a ball nobody has reached by then goes to the
-# team first at its last point.
-RACE_SAMPLES = np.arange(0, 49, 3)
+# The race reads a loose ball every 0.15 s for 2.4 s after the contact, then every 0.5 s to 5 s and every 1 s to
+# 15 s; a ball nobody has reached by its last point goes to the team first there.
+RACE_SAMPLES = np.concatenate([np.arange(0, 48, 3), np.arange(48, 100, 10), np.arange(100, 301, 20)])
 _NEVER = 1e6
 # A player is raced to a point only if his lower-bound reach time is within this many timing scales of the ball
 # (an arrival chance above about 1e-3).
@@ -317,10 +318,11 @@ class LooseBalls:
     @classmethod
     def from_deflection(cls, paths: DeflectedPaths, start, mass, last_us: bool, keeper=None) -> LooseBalls:
         start = np.asarray(start, float)
-        m = len(paths.pos)
+        m, length = paths.pos.shape[:2]
+        # A path shorter than the race holds its last point (every batch has the same race columns).
         return cls(
-            paths.pos[:, RACE_SAMPLES],
-            start[:, None] + SAMPLE_TIMES[RACE_SAMPLES][None],
+            paths.pos[:, np.minimum(RACE_SAMPLES, length - 1)],
+            start[:, None] + RACE_SAMPLES[None] * DT_SAMPLE,
             start,
             np.asarray(mass, float),
             np.full(m, last_us),
@@ -734,7 +736,7 @@ class EventTrees:
                     [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
                 )
                 v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
-                deflected, t_touch = deflected_paths(path[ks], v_out, consts), t_k
+                deflected, t_touch = deflected_paths(path[ks], v_out, consts, cc), t_k
             else:
                 deflected = deflected_paths(np.repeat(path[:1], n_def, 0), np.zeros((n_def, 3)), consts)
                 t_touch = np.zeros(n_def)
@@ -744,24 +746,15 @@ class EventTrees:
             at = np.repeat(path[arrival][None], n_def, 0)
             parts.append(
                 LooseBalls.from_deflection(
-                    deflected_paths(at, v_heavy, consts),
+                    deflected_paths(at, v_heavy, consts, cc),
                     np.full(n_def, SAMPLE_TIMES[arrival]),
                     np.full(n_def, masses[1] / n_def),
                     True,
                 )
             )
-            # Nobody plays it at the arrival: the ball runs on along its own path.
-            ahead = np.minimum(arrival + RACE_SAMPLES, N_SAMPLES - 1)
-            parts.append(
-                LooseBalls(
-                    path[ahead][None],
-                    SAMPLE_TIMES[ahead][None],
-                    np.array([SAMPLE_TIMES[arrival]]),
-                    np.array([masses[2]]),
-                    np.array([True]),
-                    [None],
-                )
-            )
+            # Nobody plays it at the arrival: the ball runs on along its own path until it rests.
+            own = run_on(DeflectedPaths(path[arrival:][None], placed.speed[row, arrival:][None]), consts)
+            parts.append(LooseBalls.from_deflection(own, [SAMPLE_TIMES[arrival]], [masses[2]], True))
             balls += parts
             spans.append((start_row, start_row + 2 * n_def + 1))
             start_row += 2 * n_def + 1
@@ -812,13 +805,11 @@ class EventTrees:
         settled: list[tuple[str, float, float]] = []
         balls: list[LooseBalls] = []
         loose: list[tuple[str, int, int, float]] = []
-        races_keeper: list[KeeperState | None] = []
 
-        def add(name: str, b: LooseBalls, m: float, keeper: KeeperState | None = None) -> None:
+        def add(name: str, b: LooseBalls, m: float) -> None:
             lo = sum(len(x.mass) for x in balls)
             balls.append(b)
             loose.append((name, lo, lo + len(b.mass), m))
-            races_keeper.append(keeper)
 
         n = tc.deflection_samples
         nodes = normal_nodes(n)
@@ -857,7 +848,9 @@ class EventTrees:
             mass = float(blocked.sum())
             add(
                 "blocked",
-                LooseBalls.from_deflection(deflected_paths(ball, v_out, consts), t_k, np.full(n, mass / n), False),
+                LooseBalls.from_deflection(
+                    deflected_paths(ball, v_out, consts, tc.contacts), t_k, np.full(n, mass / n), False
+                ),
                 mass,
             )
 
@@ -883,19 +876,24 @@ class EventTrees:
                 keepers = [KeeperState((float(gk[0]), float(gk[1])), float(lat), consts, tc.t_up) for lat in lateral]
                 mass = float(parried.sum())
                 b = LooseBalls.from_deflection(
-                    deflected_paths(ball, v_out, consts), out.save_t[pick], np.full(n, mass / n), False, keepers
+                    deflected_paths(ball, v_out, consts, tc.contacts),
+                    out.save_t[pick],
+                    np.full(n, mass / n),
+                    False,
+                    keepers,
                 )
-                add("parried", b, mass, keepers[int(np.argmax(np.abs(lateral)))])
+                add("parried", b, mass)
 
         if not balls:
             return ShotTree(settled, loose, None)
-        race = loose_ball_race(future, LooseBalls.concat(balls), consts)
+        every = LooseBalls.concat(balls)
+        race = loose_ball_race(future, every, consts)
+        # Each point our team wins is a rebound shot against the scene at its recovery time and its own path's keeper.
         shot_p = np.zeros(len(race.p_us))
-        for (_, lo, hi, _), keeper in zip(loose, races_keeper, strict=True):
-            ours = np.flatnonzero((race.point_row >= lo) & (race.point_row < hi) & (race.p_us > 1e-6))
-            if len(ours):
-                t_mid = float(np.average(race.times[ours], weights=race.p_us[ours]))
-                shot_p[ours] = rebound_shot_p(future.at(t_mid), race.points[ours], race.times[ours], keeper, consts)
+        for i in np.flatnonzero(race.p_us > 1e-6):
+            t = float(race.times[i])
+            keeper = every.keeper[race.point_row[i]]
+            shot_p[i] = rebound_shot_p(future.at(t), race.points[i : i + 1], race.times[i : i + 1], keeper, consts)[0]
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
 
 

@@ -167,6 +167,12 @@ def test_pass_shares_split_the_tree_masses():
     us, them = tree.race.p_us.sum(), tree.race.p_them.sum()
     assert got["loose_recovery_own"] == pytest.approx(us / (us + them))
     assert 0.0 <= got["out_of_play_pass"] <= 1.0
+    # The per-branch diagnostics split the same in-play loose mass, and our share is its mass-weighted mean.
+    names = ("touched", "heavy", "unclaimed")
+    masses = np.array([got[f"loose_mass_{b}"] for b in names])
+    assert masses.sum() == pytest.approx(us + them)
+    shares = [got[f"loose_us_{b}"] or 0.0 for b in names]
+    assert float(np.dot(shares, masses)) == pytest.approx(us)
 
 
 def test_a_clearance_takes_its_share_of_the_reach_and_counts_as_out_of_play():

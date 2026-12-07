@@ -155,6 +155,38 @@ def test_an_attacker_on_the_parry_line_lowers_shot_cost_more_than_one_at_the_box
     assert on_line < at_edge < label.c + 1e-9
 
 
+def test_a_shot_reads_the_engine_future_and_each_rebound_its_own_time_and_keeper(monkeypatch):
+    """With ``Engine.futures``, a shot asks for the future of its nominal path (no receiver: the ball stays loose).
+    Each rebound point is scored once, against the scene at its own recovery time and its own path's keeper."""
+    plans, reads, calls = [], [], []
+    shooter = (PITCH_X - 14.0, GOAL_Y)
+    scene = _keeper_scene(shooter, attackers=[(102.5, 42.5)], keeper=(PITCH_X - 1.5, GOAL_Y))
+
+    class Recorded(FrameFuture):
+        def at(self, t):
+            reads.append(float(t))
+            return super().at(t)
+
+    def futures(sc, ps):
+        plans.extend(ps)
+        return [Recorded(sc) for _ in ps]
+
+    def rebound(sc, points, times, keeper, consts):
+        calls.append((len(points), float(times[0]), keeper))
+        return np.full(len(points), 0.2)
+
+    monkeypatch.setattr(event_trees, "rebound_shot_p", rebound)
+    trees = event_trees.EventTrees(TreeConstants(held=(-20.0, 0.0, 0.0)))
+    engine = Engine(EngineConstants(), ValueModel(), trees, futures)
+    label = engine.label_option(scene, Option("shot:placed", (GOAL_Y + 1.6, 0.4)))
+    assert label.fail_modes["saved"] > 0.3
+    assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
+    assert calls and all(n == 1 for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
+    # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
+    dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
+    assert len(dives) > 1
+
+
 def test_keeper_state_machine_and_get_up_delay():
     consts = EngineConstants()
     keeper = KeeperState((104.0, GOAL_Y), 2.0, consts, t_up=0.9)
@@ -255,12 +287,45 @@ def test_a_loose_ball_that_touches_the_crossbar_is_no_goal():
     assert zs[bar].min() - (POST_RADIUS + BALL_RADIUS) / 8 == pytest.approx(GOAL_INNER_HEIGHT)
 
 
+def test_a_loose_ball_runs_on_until_it_leaves_the_pitch():
+    """A ball deflected towards the side line crosses it after 3 s, with nobody near: it goes out, not stops."""
+    consts = EngineConstants()
+    scene = _scene([(20.0, 10.0), (15.0, 5.0)], [(10.0, 10.0), (5.0, GOAL_Y)], def_gk=1)
+    paths = deflected_paths([[50.0, 40.0, 0.0]], [[0.0, 12.0, 0.0]], consts)
+    i_out = np.argmax(paths.pos[0, :, 1] > 68.0)
+    assert SAMPLE_TIMES[min(i_out, len(SAMPLE_TIMES) - 1)] > 2.4
+    race = loose_ball_race(FrameFuture(scene), LooseBalls.from_deflection(paths, [1.0], [1.0], False), consts)
+    assert list(race.exit_line) == ["side_line"] and race.exit_mass.sum() > 0.9
+
+
+def test_a_fast_ball_runs_on_past_the_horizon_until_it_rests():
+    paths = deflected_paths([[10.0, 34.0, 0.0]], [[30.0, 0.0, 0.0]], EngineConstants())
+    assert paths.pos.shape[1] > len(SAMPLE_TIMES) and paths.speed[0, len(SAMPLE_TIMES) - 1] > 5.0
+    assert paths.speed[0, -1] < paths.speed[0, len(SAMPLE_TIMES) - 1] / 2
+    steps = np.linalg.norm(np.diff(paths.pos[0], axis=0), axis=1)
+    assert steps.max() < 30.0 * 0.05 + 1e-6  # no jump where one lookup joins the next
+
+
+@pytest.mark.parametrize("end", ["far", "own"])
+def test_a_deflected_ball_bounces_off_the_post(end):
+    """A ball deflected straight at a post, at either goal, comes back off it instead of crossing the line."""
+    consts, cc = EngineConstants(), ContactConstants()
+    x0, vx = (PITCH_X - 5.0, 20.0) if end == "far" else (5.0, -20.0)
+    straight = deflected_paths([[x0, POST_Y[0], 1.0]], [[vx, 0.0, 0.0]], consts)
+    assert ((straight.pos[0, :, 0] > PITCH_X) | (straight.pos[0, :, 0] < 0)).any()
+    bounced = deflected_paths([[x0, POST_Y[0], 1.0]], [[vx, 0.0, 0.0]], consts, cc).pos[0]
+    reach = POST_RADIUS + BALL_RADIUS
+    assert bounced[:, 0].max() <= PITCH_X - reach + 0.05 and bounced[:, 0].min() >= reach - 0.05
+    back = bounced[-1, 0] - bounced[10, 0]
+    assert back * vx < 0  # it travels back into the pitch
+
+
 def test_deflection_table_matches_direct_integration():
     consts = EngineConstants()
     v = np.array([[12.0, 3.0, 4.0], [20.0, 0.0, -2.0], [5.0, -5.0, 0.0]])
     at = np.array([[50.0, 30.0, 1.0], [60.0, 20.0, 1.5], [10.0, 10.0, 0.0]])
     table = deflected_paths(at, v, consts)
-    two_s = SAMPLE_TIMES <= 2.0 + 1e-9
+    two_s = np.flatnonzero(SAMPLE_TIMES <= 2.0 + 1e-9)
     for i in range(len(v)):
         speed = np.linalg.norm(v[i])
         elev = math.degrees(math.atan2(v[i, 2], math.hypot(*v[i, :2])))

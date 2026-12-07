@@ -16,6 +16,7 @@ from halo_sport.kscev import (
     BALL_RADIUS,
     BALL_TYPES,
     CROSSBAR,
+    DT_SAMPLE,
     GOAL_HALF_WIDTH,
     GOAL_Y,
     N_SAMPLES,
@@ -41,6 +42,10 @@ LEG_SIDE = 0.25
 TABLE_SPEEDS = np.arange(0.0, 37.0, 1.0)
 TABLE_ELEVATIONS = np.arange(-30.0, 71.0, 5.0)
 TABLE_HEIGHTS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5])
+# A loose ball runs on past the table's horizon until it is slower than REST_SPEED (m/s), for at most ROLL_ON more
+# horizons.
+REST_SPEED = 0.3
+ROLL_ON = 2
 
 
 @dataclass(frozen=True)
@@ -247,9 +252,9 @@ class DeflectedPaths:
     speed: np.ndarray
 
 
-def deflected_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
-    """Deflected paths by table lookup: linear in speed, nearest elevation and height, then rotated to the outgoing
-    heading and moved to the contact point."""
+def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
+    """Table paths over the flight horizon: linear in speed, nearest elevation and height, then rotated to the
+    outgoing heading and moved to the contact point."""
     contact = np.atleast_2d(np.asarray(contact, float))
     v = np.atleast_2d(np.asarray(v_out, float))
     pos_table, speed_table = deflection_table(consts)
@@ -269,3 +274,67 @@ def deflected_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
     out[..., 1] = contact[:, 1:2] + s * local[..., 0] + c * local[..., 1]
     out[..., 2] = local[..., 2]
     return DeflectedPaths(out, run)
+
+
+def run_on(paths: DeflectedPaths, consts: EngineConstants) -> DeflectedPaths:
+    """``paths`` continued until the ball rests: a path still faster than ``REST_SPEED`` at its end goes on by a
+    table lookup from its last position, heading and speed, ``ROLL_ON`` times; a ball at rest stays where it is."""
+    pos, speed = [paths.pos], [paths.speed]
+    for _ in range(ROLL_ON):
+        last = pos[-1][:, -1]
+        step = last - pos[-1][:, max(-2, -pos[-1].shape[1])]
+        moving = speed[-1][:, -1] > REST_SPEED
+        v = step / np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None] * speed[-1][:, -1:]
+        nxt = _table_paths(last, v, consts)
+        pos.append(np.where(moving[:, None, None], nxt.pos, last[:, None])[:, 1:])
+        speed.append(np.where(moving[:, None], nxt.speed, 0.0)[:, 1:])
+    return DeflectedPaths(np.concatenate(pos, axis=1), np.concatenate(speed, axis=1))
+
+
+def off_woodwork(paths: DeflectedPaths, cc: ContactConstants, consts: EngineConstants) -> DeflectedPaths:
+    """``paths`` with their first goal-line crossing within reach of a post or the bar turned into a bounce: from the
+    contact time on, each such path follows the reflected ball (``woodwork_hit``) by a fresh lookup. Either goal; one
+    bounce per path."""
+    pos, speed = paths.pos.copy(), paths.speed.copy()
+    length = pos.shape[1]
+    x = pos[..., 0]
+    over = (x > PITCH_X) | (x < 0)
+    over[:, 0] = False
+    rows = np.flatnonzero(over.any(axis=1))
+    if not len(rows):
+        return paths
+    k1 = np.argmax(over[rows], axis=1)
+    p0, p1 = pos[rows, k1 - 1], pos[rows, k1]
+    # Mirror the own goal end onto the far one, where woodwork_hit has its goal.
+    far = p1[:, 0] > PITCH_X
+    sign = np.where(far, 1.0, -1.0)
+    m0, m1 = p0.copy(), p1.copy()
+    m0[:, 0] = np.where(far, p0[:, 0], PITCH_X - p0[:, 0])
+    m1[:, 0] = np.where(far, p1[:, 0], PITCH_X - p1[:, 0])
+    frac = np.clip((PITCH_X - m0[:, 0]) / np.maximum(m1[:, 0] - m0[:, 0], 1e-9), 0, 1)
+    cross = m0 + frac[:, None] * (m1 - m0)
+    v = (m1 - m0) / DT_SAMPLE
+    hit = woodwork_hit(cross[:, 1], cross[:, 2], v, cc)
+    t_cross = (k1 - 1 + frac) * DT_SAMPLE
+    t_hit = t_cross - np.linalg.norm(cross - hit.contact, axis=1) / np.maximum(np.linalg.norm(v, axis=1), 1e-9)
+    for i in np.flatnonzero(hit.hit):
+        contact, v_out = hit.contact[i].copy(), hit.v_out[i].copy()
+        contact[0] = contact[0] if far[i] else PITCH_X - contact[0]
+        v_out[0] *= sign[i]
+        after = run_on(_table_paths(contact, v_out, consts), consts)
+        # The bounce starts between samples: sample k onwards reads the new path f of a sample after its start.
+        t = max(float(t_hit[i]), 0.0) / DT_SAMPLE
+        k = max(int(np.ceil(t - 1e-9)), 1)
+        f = k - t
+        j = np.arange(length - k)
+        j1 = np.minimum(j + 1, after.pos.shape[1] - 1)
+        pos[rows[i], k:] = (1 - f) * after.pos[0, j] + f * after.pos[0, j1]
+        speed[rows[i], k:] = (1 - f) * after.speed[0, j] + f * after.speed[0, j1]
+    return DeflectedPaths(pos, speed)
+
+
+def deflected_paths(contact, v_out, consts: EngineConstants, cc: ContactConstants | None = None) -> DeflectedPaths:
+    """Deflected paths by table lookup (``_table_paths``), run on until the ball rests (``run_on``); with ``cc``, a
+    path that meets a post or the bar bounces off it (``off_woodwork``)."""
+    paths = run_on(_table_paths(contact, v_out, consts), consts)
+    return off_woodwork(paths, cc, consts) if cc is not None else paths
