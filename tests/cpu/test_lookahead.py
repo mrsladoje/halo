@@ -16,7 +16,7 @@ from halo_sport.lookahead import (
     look_value,
     real_choice,
 )
-from halo_sport.options import MAX_OPTIONS, SHOT, SPACE, candidate_options, generate_options
+from halo_sport.options import MAX_OPTIONS, MIN_OPTIONS, SHOT, SPACE, candidate_options, generate_options, option_count
 
 
 def test_v_look_is_never_negative_on_1000_decisions():
@@ -71,6 +71,25 @@ def test_generated_options_keep_the_shot_and_at_most_eight():
     assert dist == sorted(dist)
     assert all(o in every for o in options)
     assert gm.decision_options(scene) == options
+
+
+def test_decisions_keep_four_to_eight_options_in_the_set_shares():
+    counts = np.array([option_count(m, f) for m in ("1874553", "J03WMX") for f in range(0, 50_000, 25)])
+    assert set(counts.tolist()) == set(range(MIN_OPTIONS, MAX_OPTIONS + 1))
+    shares = np.bincount(counts, minlength=MAX_OPTIONS + 1)[MIN_OPTIONS:] / len(counts)
+    assert np.all(np.abs(shares - 0.2) < 0.04)  # 4,000 draws: about 0.009 standard error per share
+    assert option_count("1874553", 1200) == option_count("1874553", 1200)
+
+
+def test_a_sampled_count_cuts_the_generated_options():
+    consts = EngineConstants()
+    rng = np.random.default_rng(4)
+    pos = np.column_stack([rng.uniform(60, 100, 11), rng.uniform(5, 63, 11)])
+    att = Team.build(pos, rng.normal(0, 4, (11, 2)), consts=consts)
+    scene = Scene(att, Team.build(rng.uniform(60, 104, (11, 2)), gk=0, consts=consts), 0)
+    for k in range(MIN_OPTIONS, MAX_OPTIONS + 1):
+        options, _ = generate_options(scene, k)
+        assert len(options) == k and options == generate_options(scene)[0][:k]
 
 
 def test_the_policy_fit_refuses_rows_with_no_usable_choice():

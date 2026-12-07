@@ -61,7 +61,7 @@ from halo_sport.kscev import (
 )
 from halo_sport.lookahead import FITTED as LOOKAHEAD
 from halo_sport.movement import Draw, MovementModel, PassFutures
-from halo_sport.options import generate_options
+from halo_sport.options import generate_options, option_count
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, safe_auc, wilson
 
@@ -1064,6 +1064,11 @@ def decision_options(scene: Scene, k: int = bars.SPEED_OPTIONS) -> list[Option]:
     return generate_options(scene, k)[0]
 
 
+def sampled_decision_options(event: MovementEvent, scene: Scene) -> list[Option]:
+    """``decision_options`` cut to the decision's sampled count (``options.option_count``, 4 to 8)."""
+    return decision_options(scene, option_count(event.rp.match_id, event.rp.frame))
+
+
 def _gk_index(team) -> int | None:
     return int(np.argmax(team.is_gk)) if team.is_gk.any() else None
 
@@ -1139,7 +1144,7 @@ def _crn_job(args) -> tuple[float, float, bool] | None:
     q = build_query(event)
     engine = label_engine()
     label = resolve(label_spec) or engine_label
-    options = decision_options(q.scene)
+    options = sampled_decision_options(event, q.scene)
     if len(options) < 2:
         return None
     consts = PerceptionConstants()
@@ -1223,7 +1228,7 @@ def _noise_job(args) -> dict | None:
     event, seed = args
     q = build_query(event)
     engine = label_engine()
-    options = decision_options(q.scene)
+    options = sampled_decision_options(event, q.scene)
     if len(options) < 2:
         return None
     consts = PerceptionConstants()
