@@ -45,5 +45,19 @@ def test_a_grid_future_blends_the_two_grid_scenes_around_a_time():
     assert reads[-1] == 0.7 and on_grid.defenders.pos[0] == pytest.approx((58.6, 30.7))
 
 
+def test_times_that_differ_by_float_error_read_one_scene():
+    """A contact time computed two ways (``29 * 0.05`` and its rounding ``1.45``) reads one blended scene, and
+    ``3 * 0.1`` reads the grid scene at ``0.3`` itself."""
+    reads = []
+    inner = ConstantVelocityFuture(_scene())
+    inner_at = inner.at
+    object.__setattr__(inner, "at", lambda t: reads.append(t) or inner_at(t))
+    grid = GridFuture(inner)
+    assert 29 * 0.05 != 1.45 and 3 * 0.1 != 0.3
+    assert grid.at(29 * 0.05) is grid.at(1.45)
+    grid.at(3 * 0.1)
+    assert reads[-1] == 0.3 and set(reads) == {1.4, 1.5, 0.3}
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
