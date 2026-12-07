@@ -424,10 +424,12 @@ def _state(ops, seg, tau, drift, x0, y0, vx0, vy0):
 
 def closed_form(
     pos, vel, goals, effort, vmax, acc, dec, times, reaction: float = 0.0, chase=None, chase_goal=None,
-    chase_until=None, run_through: bool = False, ops: ArrayOps = NUMPY_OPS,
+    chase_until=None, run_through: bool = False, ops: ArrayOps = NUMPY_OPS, grid: bool = False,
 ):  # fmt: skip
     """Positions and velocities ``(*times.shape ⊕ batch, 2)`` at ``times`` (s from the frame, any shape that
-    broadcasts with the batch shape ``pos.shape[:-1]``) from the frame state ``pos``, ``vel``.
+    broadcasts with the batch shape ``pos.shape[:-1]``) from the frame state ``pos``, ``vel``. ``grid``: ``times``
+    is an increasing NumPy vector and the result ``(len(times), *batch, 2)``; each segment then reads only its own
+    times (without ``chase_until``).
 
     ``goals`` ``(n_knots, ..., 2)`` and ``effort`` ``(n_knots, ...)`` per knot. Until ``reaction`` (s) every player
     drifts with his frame velocity. In a knot he steers to its goal: up to ``effort * vmax`` at ``effort * acc``,
@@ -465,16 +467,28 @@ def closed_form(
             eff = np.where(chasing, 1.0, np.take_along_axis(effort, k[None], 0)[0])
             paced = bool(run_through) & (k < n_knots - 1) & ~chasing
             segs.append((s, span, drift, goal, eff, chasing, paced))
-    out = None
+    sliced = grid and chase_until is None
+    if grid:
+        tq = np.asarray(times, float).reshape((-1,) + (1,) * (np.ndim(pos) - 1))
+    out, pieces = None, []
     vx, vy = vx0, vy0
     for j, (s, span, drift, goal, eff, chasing, paced) in enumerate(segs):
         seg = None if drift is True else _segment(
             ops, px, py, vx, vy, goal[..., 0], goal[..., 1], eff, vmax, acc, dec, span, chasing, paced
         )  # fmt: skip
-        here = _state(ops, seg, ops.maximum(tq - s, 0.0), drift, px, py, vx, vy)
-        out = here if out is None else tuple(ops.where(tq >= s, h, o) for h, o in zip(here, out, strict=True))
+        if sliced:
+            t_row = tq.reshape(-1)
+            own = tq[(t_row >= (s if j else -np.inf)) & ((t_row < s + span) | (j + 1 == len(segs)))]
+            pieces.append(_state(ops, seg, own - s, drift, px, py, vx, vy))
+        else:
+            here = _state(ops, seg, ops.maximum(tq - s, 0.0), drift, px, py, vx, vy)
+            out = here if out is None else tuple(ops.where(tq >= s, h, o) for h, o in zip(here, out, strict=True))
         if j + 1 < len(segs):
             px, py, vx, vy = _state(ops, seg, span, drift, px, py, vx, vy)
+    if sliced:
+        shape = (-1, *np.shape(pos)[:-1])
+        out = [np.concatenate([np.broadcast_to(p[c], (len(p[c]), *shape[1:])).reshape(shape) for p in pieces])
+               for c in range(4)]  # fmt: skip
     return ops.stack([out[0], out[1]]), ops.stack([out[2], out[3]])
 
 
@@ -487,14 +501,22 @@ def closed_rollout(
     shape = np.broadcast_shapes(np.shape(pos)[:-1], np.shape(chase))
     pos = np.broadcast_to(np.asarray(pos, float), shape + (2,))
     vel = np.broadcast_to(np.asarray(vel, float), shape + (2,))
-    times = ((start + np.arange(n_steps + 1)) * DT).reshape((-1,) + (1,) * len(shape))
+    times = (start + np.arange(n_steps + 1)) * DT
     chase = np.broadcast_to(np.asarray(chase, bool), shape)
-    if not chase.any():
-        chase, chase_goal, chase_until = None, None, None
-    return closed_form(
-        pos, vel, np.asarray(goals, float), np.asarray(effort, float), vmax, acc, dec, times, reaction, chase,
-        chase_goal, chase_until, run_through,
-    )  # fmt: skip
+    goals, effort = np.asarray(goals, float), np.asarray(effort, float)
+    kin = [np.broadcast_to(np.asarray(x, float), shape) for x in (vmax, acc, dec)]
+    if chase_until is None:
+        return closed_form(pos, vel, goals, effort, *kin, times, reaction, chase if chase.any() else None,
+                           run_through=run_through, grid=True)  # fmt: skip
+    p, v = closed_form(pos, vel, goals, effort, *kin, times, reaction, run_through=run_through, grid=True)
+    if chase.any():  # the few chasers on their own time lines
+        cp, cv = closed_form(
+            pos[chase], vel[chase], goals[:, chase], effort[:, chase], *(x[chase] for x in kin), times[:, None],
+            reaction, np.ones(int(chase.sum()), bool), np.broadcast_to(chase_goal, shape + (2,))[chase],
+            np.broadcast_to(chase_until, shape)[chase], run_through,
+        )  # fmt: skip
+        p[:, chase], v[:, chase] = cp, cv
+    return p, v
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1113,7 +1135,11 @@ def _contest_arrays(scene: Scene, goal, effort, contest: list[Contest] | None):
 
 
 def _plan_batch(
-    scene: Scene, plans: list[tuple], consts: EngineConstants, t_max: float, run_through: bool = False,
+    scene: Scene,
+    plans: list[tuple],
+    consts: EngineConstants,
+    t_max: float,
+    run_through: bool = False,
     closed: bool = False,
 ) -> list[PlannedFuture]:
     """``plan_futures`` of the ``_contest_arrays`` plans of one scene."""

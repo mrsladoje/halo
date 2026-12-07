@@ -691,7 +691,9 @@ def main() -> None:
         "--run-through", type=int, choices=(0, 1), default=0, help="run through the knot goals before the last one"
     )
     t.add_argument(
-        "--kinematics", choices=("euler", "closed"), default="euler",
+        "--kinematics",
+        choices=("euler", "closed"),
+        default="euler",
         help="the stepped law or its closed form (movement.closed_form, no 80-step loop)",
     )
     t.add_argument("--with-2019", action="store_true", help="train on the SkillCorner 2019/20 matches too")
