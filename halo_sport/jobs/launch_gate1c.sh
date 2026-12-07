@@ -72,7 +72,7 @@ case "$STAGE" in
         --trainer-json "$OUT/parity_trainer.json" --serve-args "$PARITY_SERVE" --out "$OUT/parity.json"
     ;;
   grpo)
-    GROUP="g1c-grpo-$CAND"
+    GROUP="g1c-grpo-$CAND-$(date +%m%d%H%M%S)"  # unique: a reused group name routes the trainer to an older server
     "$HF" jobs run "$MODE" --name "g1c-vllm-$CAND" --flavor h200 --timeout 90m \
       --network-group "$GROUP" --network-alias vllm -e VLLM_SERVER_DEV_MODE=1 --secrets HF_TOKEN \
       -v ./jinja-templates:/jinja-templates:ro \
