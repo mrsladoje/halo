@@ -339,6 +339,8 @@ def fit_held(saves: list[dict]) -> dict:
 
 # Ball velocity is read over this many frames on each side of a frame.
 TOUCH_WINDOW = 2
+# Frames either side of the closest approach searched for the largest change of the ball's velocity.
+TOUCH_SEARCH = 3
 # A frame is free flight when no player is this close to the ball and it moves at least TOUCH_MIN_SPEED.
 FREE_FLIGHT_M = 4.0
 TOUCH_MIN_SPEED = 3.0
@@ -408,7 +410,8 @@ def first_touch(
     """The first frame in ``start..end`` where a detected player of ``team`` touches the ball. Each run of frames in
     which his team reaches the ball (``td.reaching``) is tested once, at the frame its nearest player is closest: a
     touch when he is the nearest player of both teams there and the ball's velocity changes by at least
-    ``threshold``. Nearness alone is no touch."""
+    ``threshold``. Nearness alone is no touch. The touch frame is the largest velocity change within
+    ``TOUCH_SEARCH`` frames of that closest frame."""
     end = min(end, len(track.ball) - TOUCH_WINDOW - 1)
     f = start
     while f <= end:
@@ -428,7 +431,10 @@ def first_touch(
         d = np.linalg.norm(track.pos[best] - track.ball[best, :2], axis=1)
         nearest = int(np.nanargmin(np.where(np.isfinite(d), d, np.inf)))
         if track.team[nearest] == team and velocity_change(track, np.array([best]))[0] >= threshold:
-            return best
+            # The touch is where the ball turns, which can be a frame or two before he is closest to it.
+            near = np.arange(max(start, best - TOUCH_SEARCH), min(end, best + TOUCH_SEARCH) + 1)
+            dv = np.nan_to_num(velocity_change(track, near), nan=-np.inf)
+            return int(near[np.argmax(dv)])
     return None
 
 

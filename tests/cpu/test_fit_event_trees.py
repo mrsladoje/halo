@@ -47,8 +47,8 @@ def test_a_ball_that_runs_past_a_defender_is_no_touch():
 
 
 def test_a_ball_that_turns_at_the_defender_is_his_touch():
-    # The ball turns at x = 42 (frame 10) and passes closest to the defender a frame later, where it is read.
-    assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 4.0) == 11
+    # The ball turns at x = 42 (frame 10) and passes closest to the defender a frame later; the touch is the turn.
+    assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 4.0) == 10
 
 
 def test_a_turn_below_the_noise_threshold_is_no_touch():
