@@ -73,6 +73,8 @@ RELEASE_TYPES = ("ground", "driven", "lofted:long", "lofted:chip")
 # The calibration matches the movement model was not trained on: its future is out of sample only there.
 MOVEMENT_UNSEEN = tuple(m for m in td.IDSSE_MATCHES + td.SC_CALIBRATION if m not in TRAIN_MATCHES)
 RIDGE = 10.0
+# The layout of the saved feature tables: raise it whenever a feature is added, removed or computed differently.
+TABLE_VERSION = 2
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -344,7 +346,10 @@ def recovery(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndar
     got = np.array(got)
     got = got[np.isfinite(got)]
     lo_q, hi_q = (1 - oracle.CONFIDENCE) / 2, 1 - (1 - oracle.CONFIDENCE) / 2
-    return {"share": share(np.arange(len(outcome))), "ci": [float(np.quantile(got, lo_q)), float(np.quantile(got, hi_q))],
+    whole = share(np.arange(len(outcome)))
+    # Without an oracle gain the share has no denominator: it is reported as undefined, not as a number.
+    return {"share": whole if math.isfinite(whole) else None,
+            "ci": [float(np.quantile(got, lo_q)), float(np.quantile(got, hi_q))] if len(got) else None,
             "draws_with_oracle_gain": int(len(got))}  # fmt: skip
 
 
@@ -442,14 +447,22 @@ def build_tables(out_dir: Path, workers: int) -> None:
         rows = [i for i, f in enumerate(feats) if f is not None and samples[i].kind == kind]
         table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}
         np.savez_compressed(out_dir / f"scene_value_{kind}.npz", match=np.array([samples[i].match_id for i in rows]),
-                            **table)  # fmt: skip
+                            version=TABLE_VERSION, **table)  # fmt: skip
 
 
 def load_tables(out_dir: Path) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, np.ndarray]]:
+    """The saved feature tables; raises when they were built with another ``TABLE_VERSION``."""
     tables, groups = {}, {}
     for kind in ("pass", "turnover"):
-        with np.load(out_dir / f"scene_value_{kind}.npz") as z:
-            tables[kind] = {k: z[k] for k in z.files if k != "match"}
+        path = out_dir / f"scene_value_{kind}.npz"
+        with np.load(path) as z:
+            version = int(z["version"]) if "version" in z.files else 1
+            if version != TABLE_VERSION:
+                raise ValueError(
+                    f"{path} holds feature tables of version {version}, this code reads version {TABLE_VERSION}: "
+                    "run scene_value without --fit-only to rebuild them"
+                )
+            tables[kind] = {k: z[k] for k in z.files if k not in ("match", "version")}
             groups[kind] = z["match"]
     return tables, groups
 

@@ -16,7 +16,7 @@ from halo_sport.kscev import (
     scene_features,
     space_ahead,
 )
-from halo_sport.scene_value import held_out_scores
+from halo_sport.scene_value import TABLE_VERSION, held_out_scores, load_tables, recovery
 
 CONSTS = EngineConstants()
 
@@ -107,6 +107,28 @@ def test_handed_over_swaps_teams_and_turns_the_pitch():
     np.testing.assert_allclose(turned.attackers.pos, np.array([PITCH_X, PITCH_Y]) - scene.defenders.pos)
     np.testing.assert_allclose(turned.defenders.vel, -scene.attackers.vel)
     assert turned.passer == 0 and turned.attackers.is_gk[1]
+
+
+def test_recovery_is_undefined_when_the_oracle_gains_nothing():
+    rng = np.random.default_rng(3)
+    n = 1800
+    groups = np.repeat(np.arange(18), n // 18).astype(str)
+    y = rng.random(n) < 0.1
+    frame = rng.random(n)
+    # frame+true is the frame itself: no oracle gain on the whole set or on any resample.
+    got = recovery({"frame": frame, "frame+true": frame, "frame+learned": rng.random(n)}, y, groups, 50)
+    assert got["share"] is None and got["ci"] is None and got["draws_with_oracle_gain"] == 0
+
+
+def test_load_tables_refuses_a_cache_of_another_version(tmp_path):
+    for kind in ("pass", "turnover"):
+        np.savez(tmp_path / f"scene_value_{kind}.npz", match=np.array(["a"]), x=np.array([1.0]))
+    with pytest.raises(ValueError, match="version 1"):
+        load_tables(tmp_path)
+    for kind in ("pass", "turnover"):
+        np.savez(tmp_path / f"scene_value_{kind}.npz", match=np.array(["a"]), x=np.array([1.0]), version=TABLE_VERSION)
+    tables, groups = load_tables(tmp_path)
+    assert set(tables["pass"]) == {"x"} and groups["pass"].tolist() == ["a"]
 
 
 if __name__ == "__main__":
