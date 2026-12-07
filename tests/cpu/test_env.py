@@ -1,0 +1,140 @@
+"""The ``kscev_decision`` environment (PRD §6.4 Stage 2, Gate 1c): its episode grade is ``(R + 1) / 2`` of
+``reward.score`` on the same completion, a cut or empty answer grades 0, and a rows.jsonl row converts losslessly."""
+
+import json
+import random
+
+import pytest
+
+from halo_sport import env as kscev_env
+from halo_sport.env import ENV_TYPE, answer_key, grade_completion, grade_of, grpo_record
+from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, score
+
+try:  # Halo's training stack; the engine venv has none, so the environment tests skip there
+    from halo.environments.registry import _environment_registry, build_environment
+except ImportError:
+    _environment_registry = None
+try:  # the trainer's own env_config; its config module needs triton, which macOS lacks
+    from halo.configs.grpo_environmental import EnvironmentConfig
+except ImportError:
+    EnvironmentConfig = None
+
+TRUTH = [
+    OptionTruth(0.89, 4.2, 1.1, 0.89 * 4.2 - 0.11 * 1.1, False, "clear", "low", "loss"),
+    OptionTruth(0.48, 19.5, 3.4, 0.48 * 19.5 - 0.52 * 3.4, False, "O3:+0.2s", "high:3", "exposed:2"),
+    OptionTruth(0.0, 12.0, 2.0, -2.0, False, "rule_block", "open", "dead"),
+    OptionTruth(0.06, 100.0, -1.0, 6.0 + 0.94, True, "O7:-0.1s", "direct_win", "net_pos"),
+]
+LISTED = ["O3", "O7"]
+ROW = {
+    "id": "m:1:7",
+    "system": SYSTEM_PROMPT,
+    "prompt": "Sport: football\nYou are player 5 ...",
+    "layout": "compact",
+    "band": "medium",
+    "truth": [t.__dict__ for t in TRUTH],
+    "listed_ids": LISTED,
+}
+
+
+def _perturbed(rng: random.Random) -> str:
+    """A completion near the engine answer: numbers jittered, sometimes another choice, sometimes a broken line."""
+    lines = engine_answer(TRUTH).splitlines()
+    out = []
+    for line in lines:
+        parts = line.split(" ")
+        if len(parts) == 8 and parts[0].isdigit():
+            p = min(1.0, max(0.0, float(parts[4]) + rng.uniform(-0.2, 0.2)))
+            v, c = float(parts[5]) * rng.uniform(0.7, 1.3), float(parts[6]) * rng.uniform(0.7, 1.3)
+            parts[4:8] = [f"{p:.2f}", f"{v:.1f}", f"{c:.1f}", f"{p * v - (1 - p) * c:.2f}"]
+            line = " ".join(parts)
+        elif line.startswith("choice") and rng.random() < 0.4:
+            line = f"choice {rng.randint(1, len(TRUTH))}"
+        out.append(line)
+    if rng.random() < 0.15:
+        del out[rng.randrange(1, len(out) - 1)]
+    return "\n".join(out)
+
+
+def _completions() -> list[str]:
+    rng = random.Random(20261207)
+    fixed = [engine_answer(TRUTH), "", "I would pass to option 2.", "<decision>\nchoice 2\n</decision>"]
+    return fixed + [_perturbed(rng) for _ in range(16)]
+
+
+def test_grade_is_half_r_plus_one_on_20_completions():
+    completions = _completions()
+    assert len(completions) == 20
+    rewards = set()
+    for text in completions:
+        grade, breakdown = grade_completion(text, TRUTH, frozenset(LISTED))
+        expected = score(text, TRUTH, frozenset(LISTED))
+        assert breakdown == expected
+        assert grade == pytest.approx((expected.reward + 1) / 2, abs=1e-12)
+        assert 0.0 <= grade <= 1.0
+        rewards.add(round(expected.reward, 6))
+    assert -1.0 in rewards and len(rewards) >= 5  # the set spans invalid, partial and full answers
+
+
+def test_cut_answer_grades_zero():
+    grade, breakdown = grade_completion(engine_answer(TRUTH), TRUTH, frozenset(LISTED), truncated=True)
+    assert breakdown.reward == -1.0 and grade == 0.0
+    assert grade_of(1.0) == 1.0 and grade_of(-1.0) == 0.0
+
+
+def test_grpo_record_round_trips_the_answer_key():
+    record = grpo_record(ROW)
+    assert set(record) == {"prompt", "answer", "id", "layout", "band"}
+    truth, listed = answer_key(record["answer"])
+    assert truth == TRUTH and listed == frozenset(LISTED)
+    with pytest.raises(ValueError):
+        grpo_record(ROW | {"system": "another prompt"})
+
+
+# --- The Halo environment itself (needs Halo's training stack: skipped in the engine venv) ---
+
+
+@pytest.fixture
+def env():
+    if _environment_registry is None:
+        pytest.skip("Halo's training stack is not installed")
+    env_config = {} if EnvironmentConfig is None else EnvironmentConfig(environment_type=ENV_TYPE).to_env_config()
+    before = dict(_environment_registry)
+    kscev_env.register()
+    yield build_environment(ENV_TYPE, env_config)
+    for name in set(_environment_registry) - set(before):
+        del _environment_registry[name]
+
+
+def test_environment_grade_equals_reward_on_20_completions(env):
+    record = grpo_record(ROW)
+    completions = _completions()
+    non_empty = [t for t in completions if t.strip()]
+    ids, steps = env.reset([record["prompt"]] * len(non_empty), [{"answer": record["answer"]}] * len(non_empty))
+    assert steps[0].observation[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert steps[0].observation[1] == {"role": "user", "content": ROW["prompt"]}
+    done = env.step(ids, non_empty, [{"finish_reason": "stop"}] * len(non_empty))
+    for text, step in zip(non_empty, done, strict=True):
+        assert step.done
+        objective = step.trajectory.info["reward_components"]["reward/objective"]
+        assert objective == pytest.approx(grade_of(score(text, TRUTH, frozenset(LISTED)).reward), abs=1e-12)
+
+
+def test_environment_cut_and_empty_turns_end_truncated_with_grade_zero(env):
+    record = grpo_record(ROW)
+    ids, _ = env.reset([record["prompt"]] * 2, [{"answer": record["answer"]}] * 2)
+    cut, empty = env.step(
+        ids, [engine_answer(TRUTH)[:40], ""], [{"finish_reason": "length"}, {"finish_reason": "stop"}]
+    )
+    for step in (cut, empty):
+        assert step.done and step.truncated
+        assert step.trajectory.info["reward_components"]["reward/objective"] == 0.0
+
+
+def test_environment_choice_only_arm(env):
+    arm = kscev_env.KscevDecisionEnvironment(choice_only=True)
+    record = grpo_record(ROW)
+    ids, _ = arm.reset([record["prompt"]], [{"answer": record["answer"]}])
+    (step,) = arm.step(ids, [engine_answer(TRUTH)], [{"finish_reason": "stop"}])
+    assert step.trajectory.info["reward_components"]["reward/objective"] == pytest.approx(1.0)
+    assert json.loads(record["answer"])["listed_ids"] == LISTED
