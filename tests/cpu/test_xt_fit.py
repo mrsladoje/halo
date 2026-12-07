@@ -51,3 +51,12 @@ def test_xt_artifact_records_input_hashes(monkeypatch, tmp_path):
     assert data["input_sha256"] == {n: hashlib.sha256(n.encode()).hexdigest() for n in inputs}
     grid = np.array(data["xt"])
     np.testing.assert_array_equal(grid, grid[:, ::-1])
+
+
+def test_shipped_xt_grid_equals_its_reflection_and_names_its_inputs():
+    data = json.loads(xt_fit.OUT.read_text())
+    grid = np.array(data["xt"])
+    np.testing.assert_array_equal(grid, grid[:, ::-1])
+    assert data["fit"]["pooled_with_reflection"] is True
+    assert len(data["input_sha256"]) == len(xt_fit.input_files())
+    assert all(len(h) == 64 for h in data["input_sha256"].values())

@@ -2,6 +2,7 @@
 every calibration match, one shot window from the reception, and contest players picked live."""
 
 import hashlib
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -350,3 +351,16 @@ def test_value_shape_provenance_hashes_inputs_weights_and_code(monkeypatch, tmp_
     assert got["inputs"]["xt_grid.json"] == hashlib.sha256(b"xt_grid.json").hexdigest()
     assert got["weights"] == {n: hashlib.sha256(n.encode()).hexdigest() for n in ("w.npz", "p.json", "s.json")}
     assert set(got["code"]) >= {"kscev.py", "movement.py", "fit_value_shape.py"}
+
+
+def test_shipped_value_shape_is_symmetric_and_names_its_inputs_and_weights():
+    """Every source's Z_v and Z_c equal their reflection; the artifact names the exact weights it was fitted with and
+    counts the turnovers it excluded for a missing intention."""
+    data = json.loads(fvs.OUT.read_text())
+    for fit in data["sources"].values():
+        for key in ("z_v", "z_c"):
+            z = np.array(fit[key])
+            np.testing.assert_array_equal(z, z[:, ::-1])
+    assert data["sha256"]["weights"]["movement_weights.npz"] == fvs.file_sha256(WEIGHTS)
+    assert data["sha256"]["inputs"]["xt_grid.json"] == fvs.file_sha256(fvs.FITTED / "xt_grid.json")
+    assert data["excluded"]["turnover:" + fvs.NO_TARGET] > 0
