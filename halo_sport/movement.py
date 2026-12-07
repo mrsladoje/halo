@@ -757,10 +757,9 @@ def plan_futures(
 
 def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     """Compute and cache ``Ŝ(t)`` for every future and each of its ``times``, with one batched reach check per group
-    of futures that share a scene and engine constants (a reaction time changes the reach model). A player the pitch
-    or reach check moves at ``t`` or at ``t - DT`` gets the velocity of his checked positions: the backward difference
-    over ``DT`` (from the frame when ``t <= DT``); every other player the velocity over ``VEL_HALF_S`` either side of
-    ``t``."""
+    of futures that share a scene and engine constants (a reaction time changes the reach model). Each player's
+    velocity is the displacement of his checked positions from ``t - VEL_HALF_S`` (the frame at most) to
+    ``t + VEL_HALF_S`` over that time."""
     groups: dict[tuple[int, int], list[tuple[PlannedFuture, float]]] = {}
     for f, ts in zip(futures, times, strict=True):
         for t in ts:
@@ -779,21 +778,17 @@ def _prefetch_group(rows: list[tuple[PlannedFuture, float]]) -> None:
     free = np.stack([r[0] for r in raw]).reshape(-1, 2)
     t_of = np.repeat([t for _, t in rows], n)
     who = np.tile(np.arange(n), len(rows))
-    lo = [max(t - VEL_HALF_S, 0.0) for _, t in rows]
-    span = np.repeat([t + VEL_HALF_S - a for (_, t), a in zip(rows, lo, strict=True)], n)
+    t_lo = np.maximum(t_of - VEL_HALF_S, 0.0)
+    t_hi = t_of + VEL_HALF_S
+    behind = np.concatenate([f.raw(max(t - VEL_HALF_S, 0.0))[0] for f, t in rows])
+    behind = np.where((t_lo > 0.0)[:, None], behind, team.pos[who])
     ahead = np.concatenate([f.raw(t + VEL_HALF_S)[0] for f, t in rows])
-    behind = np.concatenate([f.raw(a)[0] for (f, _), a in zip(rows, lo, strict=True)])
-    vel = (ahead - behind) / span[:, None]
-    t_prev = np.maximum(t_of - DT, 0.0)
-    prev_free = np.concatenate([f.raw(max(t - DT, 0.0))[0] for f, t in rows])
-    prev_free = np.where((t_prev > 0.0)[:, None], prev_free, team.pos[who])
-    both = _checked(
-        team, np.concatenate([who, who]), np.concatenate([free, prev_free]), np.concatenate([t_of, t_prev]),
+    checked = _checked(
+        team, np.tile(who, 3), np.concatenate([free, behind, ahead]), np.concatenate([t_of, t_lo, t_hi]),
         consts.reaction,
     )  # fmt: skip
-    pos, prev = both[: len(free)], both[len(free) :]
-    moved = np.flatnonzero((pos != free).any(axis=1) | (prev != prev_free).any(axis=1))
-    vel[moved] = (pos[moved] - prev[moved]) / (t_of[moved] - t_prev[moved])[:, None]
+    pos, behind, ahead = np.split(checked, 3)
+    vel = (ahead - behind) / (t_hi - t_lo)[:, None]
     pos = pos.reshape(len(rows), n, 2)
     vel = vel.reshape(len(rows), n, 2)
     for j, (f, t) in enumerate(rows):
