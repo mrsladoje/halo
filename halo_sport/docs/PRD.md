@@ -520,7 +520,7 @@ xT values a pass by what average teams do next from its cell. The lookahead valu
   1. *Compact table* (the canonical layout shown below);
   2. *Reordered columns* (same compact table with permuted player/option columns and section order `OPPONENTS` before `TEAMMATES` on half of these rows);
   3. *Concise tactical summary* (compact inline key-value records grouped by perception zone — focus, peripheral, remembered — carrying the exact same coordinates, velocities, and uncertainty radii).
-  All three layouts stay within `max_prompt_length: 1024` (checked on the chosen model's tokenizer in Gate 1c) and pass `test_no_hidden_fact_leakage`. Standard evaluations use the canonical compact table, alongside a 200-item M1 layout-invariance check across the alternate layouts (§6.5).
+  All three layouts stay within `max_prompt_length: 1536` (checked on the chosen model's tokenizer in Gate 1c) and pass `test_no_hidden_fact_leakage`. Standard evaluations use the canonical compact table, alongside a 200-item M1 layout-invariance check across the alternate layouts (§6.5).
 - Teammates are `T1`–`T10`, opponents `O1`–`O11`. The role column marks the goalkeeper as `GK`.
 - Uncertainty is 3 number columns: `pos_err` (m), `vel_err` (m/s), `age_s` (seconds since last seen), with 0 for exact values.
 - Columns are separated by one space, with no padding. Padding costs 22% more tokens (MEASURED on the worst-case mock prompt, Qwen2.5 tokenizer as a proxy).
@@ -553,7 +553,7 @@ id target aim_x aim_y type dist_m
 Choose the best option.
 ```
 
-- **Prompt length (MEASURED, Qwen2.5 tokenizer as a proxy):** 986 tokens in the worst case (10 teammates, 11 opponents, 8 options), about 800 in a typical case. `max_prompt_length` is 1,024; Gate 1c checks the p99 on the chosen model's tokenizer.
+- **Prompt length (MEASURED, Qwen2.5 tokenizer as a proxy):** 986 tokens in the worst case (10 teammates, 11 opponents, 8 options), about 800 in a typical case. `max_prompt_length` is 1,536, because the summary layout under each candidate's chat template runs past 1,024; Gate 1c checks the p99 on the chosen model's tokenizer.
 
 **Quality checks**
 
@@ -735,7 +735,7 @@ GRPO learns only from differences between the answers in one group. A model that
 Used for `Inkling-2-Mini`, for `Ministral 3 8B`, and for any model whose environmental smoke test fails (Gate 1c).
 
 - Offline rollouts: a vLLM server (Halo's rollout image) loads the current checkpoint (base, or base with the merged adapter) and samples all prompts concurrently; batched `model.generate` only for `Inkling-2-Mini`. 16 completions, T = 0.8, top-p = 0.95, cap 360 tokens. Prompts per round (800–1,500) sized from the measured decode speed so sampling takes ≤ 3.0 h per round.
-- Update: `use_peft: true`, `loss_type: dr_grpo`, `advantage_method: minmax`, `use_chunked_grpo_logprobs: true`, `kl_beta: 0.02`, `initial_min_log_prob: -0.5`, `max_prompt_length: 1024` (raised only if the probe's p99 on the chosen tokenizer is larger), `max_completion_length: 360`, `learning_rate` per model (below), batch 1 × 16, gradient checkpointing with `use_reentrant: true`, `report_to: none`.
+- Update: `use_peft: true`, `loss_type: dr_grpo`, `advantage_method: minmax`, `use_chunked_grpo_logprobs: true`, `kl_beta: 0.02`, `initial_min_log_prob: -0.5`, `max_prompt_length: 1536`, `max_completion_length: 360`, `learning_rate` per model (below), batch 1 × 16, gradient checkpointing with `use_reentrant: true`, `report_to: none`.
 - The other settings above are the values for `Inkling-2-Mini`. Another model takes the same values on its own Halo offline GRPO example.
 - **GRPO learning rate (both Stage 2 paths).** LoRA needs a higher learning rate than full finetuning, so each model takes the value of its own Halo LoRA GRPO example, not the full-finetune `5.0e-6` of Halo's offline GRPO document: `2.0e-5` for `Inkling-2-Mini` (`examples/grpo/environmental/inkling2/vllm/inkling2-small-exam-qa-attention-lora-ep2.yaml`); `3.0e-6` for `Gemma 4 26B-A4B`, `gpt-oss-20b`, and `Qwen3.6-35B-A3B` (their `*-code-contests-lora-*.yaml` examples, LoRA `r=64`). `Ministral 3 8B` has no Halo GRPO example: `1.0e-5` (DEFAULT). The Gate 1c GRPO smoke test confirms that the KL to the start model rises above 0 within 10 steps.
 - **Adapters (both Stage 2 paths).** The SFT adapter is merged into the base before Stage 2. GRPO trains one new LoRA adapter on the merged model, with the rank, alpha, and target modules of the chosen model's Halo LoRA GRPO example, because the GRPO learning rate comes from that example. Phases 2 and 3 continue this GRPO adapter. The published adapter (§6.7) must reproduce the model on the stock base, so the SFT and GRPO adapters are joined into one exact adapter: per target module, `ΔW = s₁B₁A₁ + s₂B₂A₂ = [s₁B₁, s₂B₂] · [A₁; A₂]`, rank `r_SFT + r_GRPO`, with per-module ranks (`rank_pattern`) where the two adapters target different modules (`halo_sport/join_adapters.py`). Test on 20 prompts: the per-token log-probs of the stock base with the joined adapter match the merged SFT model with the GRPO adapter within 0.01 nats per token (DEFAULT; the merge rounds in bf16). `finetune.eval_command` and the public adapter use the joined adapter.
@@ -917,7 +917,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Work | Hardware | Cap |
 | --- | --- | --- |
 | Model probe: 4–5 candidates × 150 decisions × 16 answers | 1× H200 | 2.0 h |
-| Speed benchmark + 10-step SFT and GRPO smoke tests on 64 placeholder rows | 1× H200 | 1.0 h |
+| Speed benchmark + 10-step SFT, merge and vLLM log-prob parity, and 10-step environmental GRPO smoke tests on placeholder rows, for the 2 MoE candidates (Gemma 4 26B-A4B, Qwen3.6-35B-A3B; GRPO uses a server job and a trainer job) | 1× H200 per job | 4.5 h |
 | Frozen GPU baselines, including base few-shot and the base prompt search | 1× H200 | 5.0 h |
 | SFT (24,000 football rows, 1 epoch) + Gate 2 + SFT top-loss pass (§6.6, about 0.3 h) | 1× H200 | 3.5 h |
 | Difficulty pre-filter: 3 phases × ~2× pool × 16 answers on vLLM | 1× H200 | 1.5 h |
