@@ -27,7 +27,8 @@ MIRRORED_TYPES = {
 
 @dataclass(frozen=True)
 class PerceptionConstants:
-    """Perception radii and the answer-key sample count (all DEFAULT)."""
+    """Perception radii, the answer-key sample count and whether its hidden states come in antithetic pairs (all
+    DEFAULT)."""
 
     focus_half_angle: float = 20.0
     peripheral_half_angle: float = 100.0
@@ -43,6 +44,11 @@ class PerceptionConstants:
     hidden_speed_share: float = 0.15
     hidden_speed_sigma: float = 2.5
     key_samples: int = 12
+    antithetic: bool = False
+
+    def __post_init__(self):
+        if self.antithetic and self.key_samples % 2:
+            raise ValueError(f"antithetic hidden states come in pairs; key_samples={self.key_samples} is odd")
 
 
 @dataclass(frozen=True)
@@ -243,29 +249,64 @@ def aggregate_samples(p_i, v_i, c_i, is_shot: bool) -> KeyLabel:
     return KeyLabel(float(p_i.mean()), v, c, float(ev_i.mean()), is_shot, tuple(float(x) for x in ev_i))
 
 
+def _listed(perception: Perception) -> tuple[list[SeenPlayer], list[SeenPlayer]]:
+    """The passer and his listed teammates, and the listed opponents, in perception order."""
+    att, dfn = [perception.you], []
+    for player in perception.players:
+        (att if player.team == ATTACKERS else dfn).append(player)
+    return att, dfn
+
+
+def scene_noise(perception: Perception, rng: np.random.Generator, consts: PerceptionConstants) -> np.ndarray:
+    """The hidden-state draw of one sample: per listed player (passer first, then teammates, then opponents), the
+    position offset inside the stated radius and the velocity offset (inside the radius, or the hidden-speed prior),
+    ``(players, 4)``. Both laws are symmetric about 0, so ``-noise`` is an equally likely draw."""
+    att, dfn = _listed(perception)
+    rows = []
+    for pl in att + dfn:
+        pos = _uniform_in_disk(rng, pl.pos_err) if pl.pos_err else np.zeros(2)
+        if perception.speeds_hidden:
+            vel = rng.normal(0.0, consts.hidden_speed_sigma, 2)
+        else:
+            vel = _uniform_in_disk(rng, pl.vel_err) if pl.vel_err else np.zeros(2)
+        rows.append(np.concatenate([pos, vel]))
+    return np.array(rows).reshape(-1, 4)
+
+
+def scene_from_noise(perception: Perception, noise: np.ndarray) -> Scene:
+    """The true state of one sample: shown positions plus the position offsets, and shown velocities plus the
+    velocity offsets (with hidden speeds the shown velocity is 0, so the offset is the speed itself)."""
+    att, dfn = _listed(perception)
+
+    def build(players, rows) -> Team:
+        pos = np.array([[pl.x, pl.y] for pl in players]).reshape(-1, 2) + rows[:, :2]
+        shown = np.zeros((len(players), 2)) if perception.speeds_hidden else [[pl.vx, pl.vy] for pl in players]
+        vel = np.asarray(shown, float).reshape(-1, 2) + rows[:, 2:]
+        gk = next((k for k, pl in enumerate(players) if pl.is_gk), None)
+        return Team.build(pos, vel, gk=gk)
+
+    return Scene(build(att, noise[: len(att)]), build(dfn, noise[len(att) :]), passer=0)
+
+
 def sample_scene(perception: Perception, rng: np.random.Generator, consts: PerceptionConstants) -> Scene:
     """One plausible true state given the perception: positions and speeds drawn inside the stated radii.
 
     Unlisted players are unknown to the passer and are not in the sample. With hidden speeds, every speed (his own
     too) is drawn from a broad prior, since the prompt shows none.
     """
-    att, dfn = [perception.you], []
-    for player in perception.players:
-        (att if player.team == ATTACKERS else dfn).append(player)
+    return scene_from_noise(perception, scene_noise(perception, rng, consts))
 
-    def build(players) -> Team:
-        pos, vel, gk = [], [], None
-        for k, pl in enumerate(players):
-            pos.append(np.array([pl.x, pl.y]) + (_uniform_in_disk(rng, pl.pos_err) if pl.pos_err else 0.0))
-            if perception.speeds_hidden:
-                vel.append(rng.normal(0.0, consts.hidden_speed_sigma, 2))
-            else:
-                vel.append(np.array([pl.vx, pl.vy]) + (_uniform_in_disk(rng, pl.vel_err) if pl.vel_err else 0.0))
-            if pl.is_gk:
-                gk = k
-        return Team.build(np.array(pos).reshape(-1, 2), np.array(vel).reshape(-1, 2), gk=gk)
 
-    return Scene(build(att), build(dfn), passer=0)
+def hidden_scenes(perception: Perception, rng: np.random.Generator, consts: PerceptionConstants) -> list[Scene]:
+    """The ``key_samples`` hidden states of one answer key; with ``antithetic`` they come as pairs ``noise``,
+    ``-noise`` (samples ``2j`` and ``2j + 1``), which cancels the part of the label noise that is odd in the draw."""
+    if not consts.antithetic:
+        return [sample_scene(perception, rng, consts) for _ in range(consts.key_samples)]
+    scenes = []
+    for _ in range(consts.key_samples // 2):
+        noise = scene_noise(perception, rng, consts)
+        scenes += [scene_from_noise(perception, noise), scene_from_noise(perception, -noise)]
+    return scenes
 
 
 def movement_draw(scene: Scene, rng: np.random.Generator) -> Draw:
@@ -290,13 +331,16 @@ def answer_key(
     engine: Engine,
     rng: np.random.Generator,
     consts: PerceptionConstants | None = None,
+    offside: bool = True,
 ) -> list[KeyLabel]:
     """Labels of ``options``: true physics on ``key_samples`` hidden states drawn from the perception. Each hidden
-    state draws its own scene and movement draw; the options of one hidden state share both."""
+    state draws its own scene and movement draw; the options of one hidden state share both. Without ``offside`` (the
+    no-offside rule) no receiver is offside."""
     consts = consts or PerceptionConstants()
     per_sample: list[list[OptionLabel]] = []
-    for _ in range(consts.key_samples):
-        scene = sample_scene(perception, rng, consts)
+    for scene in hidden_scenes(perception, rng, consts):
+        if not offside:
+            scene = replace(scene, offside_line=math.inf)
         per_sample.append(with_draw(engine, movement_draw(scene, rng)).label(scene, options))
     keys = []
     for j in range(len(options)):
@@ -312,11 +356,12 @@ def answer_key(
     return keys
 
 
-def decision_gap(keys: list[KeyLabel]) -> tuple[float, float]:
+def decision_gap(keys: list[KeyLabel], antithetic: bool = False) -> tuple[float, float]:
     """``g = (EV_best - EV_second) / (max EV - min EV)`` and its label-noise floor ``g_min`` (PRD §6.4).
 
     ``g_min`` is the larger of 0.08 and 2 x the Monte Carlo standard error of ``EV_best - EV_second`` over the
-    hidden-state samples, as a share of the EV range.
+    hidden-state samples, as a share of the EV range. Antithetic samples are not independent, so their standard
+    error comes from the pair means.
     """
     evs = np.array([k.ev for k in keys])
     order = np.argsort(evs)[::-1]
@@ -324,6 +369,8 @@ def decision_gap(keys: list[KeyLabel]) -> tuple[float, float]:
     if spread <= 1e-12:
         return 0.0, 1.0
     diff = np.array(keys[order[0]].ev_samples) - np.array(keys[order[1]].ev_samples)
+    if antithetic:
+        diff = diff.reshape(-1, 2).mean(axis=1)
     se = diff.std(ddof=1) / math.sqrt(len(diff)) if len(diff) > 1 else 0.0
     return float((evs[order[0]] - evs[order[1]]) / spread), float(max(0.08, 2 * se / spread))
 
@@ -343,52 +390,123 @@ class PromptOption:
 
 
 SPORT_LINE = "Sport: football (offside applies)"
+NO_OFFSIDE_LINE = "Sport: football (no offside)"
+LAYOUTS = ("compact", "reordered", "summary")
+PLAYER_COLUMNS = ("role", "x", "y", "vx", "vy", "pos_err", "vel_err", "age_s")
+OPTION_COLUMNS = ("target", "aim_x", "aim_y", "type", "dist_m")
 
 
 def _num(x: float, signed: bool = False) -> str:
     return f"{x:+.1f}" if signed else f"{x:.1f}"
 
 
-def render_prompt(perception: Perception, options: list[PromptOption], rng: np.random.Generator) -> tuple[str, dict]:
-    """The decision prompt, and the map from prompt player IDs (``T1``, ``O1``...) to perception entries.
+def assign_ids(perception: Perception, rng: np.random.Generator) -> dict[str, SeenPlayer]:
+    """Prompt IDs ``T1``... and ``O1``... in a random order per team, so an ID says nothing about the player."""
+    ids: dict[str, SeenPlayer] = {}
+    for team, prefix in ((ATTACKERS, "T"), (DEFENDERS, "O")):
+        members = [p for p in perception.players if p.team == team]
+        for k, m in enumerate(rng.permutation(len(members)), start=1):
+            ids[f"{prefix}{k}"] = members[m]
+    return ids
 
-    Player IDs follow a random order, so an ID says nothing about the player. The prompt never holds ``P``, ``V``,
-    ``C``, ``EV`` or their definitions.
-    """
+
+def _player_fields(p: SeenPlayer, hidden: bool) -> dict[str, str]:
+    return {
+        "role": "GK" if p.is_gk else "-",
+        "x": _num(p.x),
+        "y": _num(p.y),
+        "vx": "?" if hidden else _num(p.vx, True),
+        "vy": "?" if hidden else _num(p.vy, True),
+        "pos_err": _num(p.pos_err),
+        "vel_err": "?" if hidden else _num(p.vel_err),
+        "age_s": _num(p.age_s),
+    }
+
+
+def _option_fields(opt: PromptOption, you: SeenPlayer) -> dict[str, str]:
+    if opt.aim is None:
+        return {"target": opt.target, "aim_x": "-", "aim_y": "-", "type": opt.ball_type,
+                "dist_m": f"{_shot_distance(you):.1f}"}  # fmt: skip
+    dist = math.hypot(opt.aim[0] - you.x, opt.aim[1] - you.y)
+    return {"target": opt.target, "aim_x": _num(opt.aim[0]), "aim_y": _num(opt.aim[1]), "type": opt.ball_type,
+            "dist_m": f"{dist:.1f}"}  # fmt: skip
+
+
+def _zone(p: SeenPlayer) -> str:
+    if p.age_s > 0:
+        return "REMEMBERED"
+    return "FOCUS" if p.pos_err == 0 else "PERIPHERAL"
+
+
+def render_layout(
+    perception: Perception,
+    options: list[PromptOption],
+    ids: dict[str, SeenPlayer],
+    layout: str = "compact",
+    offside: bool = True,
+    rng: np.random.Generator | None = None,
+) -> str:
+    """The decision prompt in one of the 3 layouts of PRD §6.2, all with the same perceived facts and IDs:
+    ``compact`` (the canonical table), ``reordered`` (permuted columns from ``rng``, opponents first on half the
+    rows) and ``summary`` (key-value records grouped by perception zone). The prompt never holds ``P``, ``V``, ``C``,
+    ``EV``, a causal tag or their definitions."""
+    if layout not in LAYOUTS:
+        raise ValueError(f"layout {layout!r} is not one of {LAYOUTS}")
     hidden = perception.speeds_hidden
     you = perception.you
-
-    def speeds(p: SeenPlayer) -> str:
-        return "? ?" if hidden else f"{_num(p.vx, True)} {_num(p.vy, True)}"
-
+    you_speed = "? ?" if hidden else f"{_num(you.vx, True)} {_num(you.vy, True)}"
     lines = [
-        SPORT_LINE,
+        SPORT_LINE if offside else NO_OFFSIDE_LINE,
         "Pitch 105x68 m. You attack left to right. Coordinates in m, speeds in m/s.",
         f"You have the ball and pass or shoot now. View direction {round(perception.view_deg):d} deg.",
-        f"YOU {_num(you.x)} {_num(you.y)} {speeds(you)}",
+        f"YOU {_num(you.x)} {_num(you.y)} {you_speed}",
     ]
-    ids: dict[str, SeenPlayer] = {}
-    for title, team, prefix in (("TEAMMATES", ATTACKERS, "T"), ("OPPONENTS", DEFENDERS, "O")):
-        members = [p for p in perception.players if p.team == team]
-        order = rng.permutation(len(members))
-        lines += [title, "id role x y vx vy pos_err vel_err age_s"]
-        for k, m in enumerate(order, start=1):
-            p = members[m]
-            ids[f"{prefix}{k}"] = p
-            vel_err = "?" if hidden else _num(p.vel_err)
-            lines.append(
-                f"{prefix}{k} {'GK' if p.is_gk else '-'} {_num(p.x)} {_num(p.y)} {speeds(p)} "
-                f"{_num(p.pos_err)} {vel_err} {_num(p.age_s)}"
-            )
-    lines += ["OPTIONS", "id target aim_x aim_y type dist_m"]
-    for k, opt in enumerate(options, start=1):
-        if opt.aim is None:
-            lines.append(f"{k} {opt.target} - - {opt.ball_type} {_shot_distance(you):.1f}")
-        else:
-            dist = math.hypot(opt.aim[0] - you.x, opt.aim[1] - you.y)
-            lines.append(f"{k} {opt.target} {_num(opt.aim[0])} {_num(opt.aim[1])} {opt.ball_type} {dist:.1f}")
+    sections = [("TEAMMATES", "T"), ("OPPONENTS", "O")]
+    player_cols, option_cols = list(PLAYER_COLUMNS), list(OPTION_COLUMNS)
+    if layout == "reordered":
+        if rng is None:
+            raise ValueError("the reordered layout needs an rng")
+        player_cols = [player_cols[i] for i in rng.permutation(len(player_cols))]
+        option_cols = [option_cols[i] for i in rng.permutation(len(option_cols))]
+        if rng.random() < 0.5:
+            sections.reverse()
+    if layout == "summary":
+        for zone in ("FOCUS", "PERIPHERAL", "REMEMBERED"):
+            members = [(name, p) for name, p in ids.items() if _zone(p) == zone]
+            if not members:
+                continue
+            lines.append({"FOCUS": "FOCUS (exact)", "PERIPHERAL": "PERIPHERAL", "REMEMBERED": "REMEMBERED"}[zone])
+            for name, p in members:
+                f = _player_fields(p, hidden)
+                keys = ["x", "y", "vx", "vy"] + ([] if zone == "FOCUS" else ["pos_err", "vel_err"])
+                keys += ["age_s"] if zone == "REMEMBERED" else []
+                role = " GK" if p.is_gk else ""
+                lines.append(f"{name}{role} " + " ".join(f"{k}={f[k]}" for k in keys))
+        lines.append("OPTIONS")
+        for k, opt in enumerate(options, start=1):
+            f = _option_fields(opt, you)
+            aim = "-" if opt.aim is None else f"{f['aim_x']},{f['aim_y']}"
+            lines.append(f"{k} target={f['target']} aim={aim} type={f['type']} dist_m={f['dist_m']}")
+    else:
+        for title, prefix in sections:
+            lines += [title, " ".join(["id", *player_cols])]
+            for name, p in ids.items():
+                if name.startswith(prefix):
+                    f = _player_fields(p, hidden)
+                    lines.append(" ".join([name, *(f[c] for c in player_cols)]))
+        lines += ["OPTIONS", " ".join(["id", *option_cols])]
+        for k, opt in enumerate(options, start=1):
+            f = _option_fields(opt, you)
+            lines.append(" ".join([str(k), *(f[c] for c in option_cols)]))
     lines.append("Choose the best option.")
-    return "\n".join(lines), ids
+    return "\n".join(lines)
+
+
+def render_prompt(perception: Perception, options: list[PromptOption], rng: np.random.Generator) -> tuple[str, dict]:
+    """The canonical (compact) decision prompt, and the map from prompt player IDs (``T1``, ``O1``...) to perception
+    entries."""
+    ids = assign_ids(perception, rng)
+    return render_layout(perception, options, ids), ids
 
 
 def _shot_distance(you: SeenPlayer) -> float:
