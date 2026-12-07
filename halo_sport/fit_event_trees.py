@@ -339,6 +339,8 @@ def fit_held(saves: list[dict]) -> dict:
 
 # Ball velocity is read over this many frames on each side of a frame.
 TOUCH_WINDOW = 2
+# Frames either side of the closest approach searched for the largest change of the ball's velocity.
+TOUCH_SEARCH = 3
 # A frame is free flight when no player is this close to the ball and it moves at least TOUCH_MIN_SPEED.
 FREE_FLIGHT_M = 4.0
 TOUCH_MIN_SPEED = 3.0
@@ -408,7 +410,8 @@ def first_touch(
     """The first frame in ``start..end`` where a detected player of ``team`` touches the ball. Each run of frames in
     which his team reaches the ball (``td.reaching``) is tested once, at the frame its nearest player is closest: a
     touch when he is the nearest player of both teams there and the ball's velocity changes by at least
-    ``threshold``. Nearness alone is no touch."""
+    ``threshold``. Nearness alone is no touch. The touch frame is the largest velocity change within
+    ``TOUCH_SEARCH`` frames of that closest frame."""
     end = min(end, len(track.ball) - TOUCH_WINDOW - 1)
     f = start
     while f <= end:
@@ -428,7 +431,10 @@ def first_touch(
         d = np.linalg.norm(track.pos[best] - track.ball[best, :2], axis=1)
         nearest = int(np.nanargmin(np.where(np.isfinite(d), d, np.inf)))
         if track.team[nearest] == team and velocity_change(track, np.array([best]))[0] >= threshold:
-            return best
+            # The touch is where the ball turns, which can be a frame or two before he is closest to it.
+            near = np.arange(max(start, best - TOUCH_SEARCH), min(end, best + TOUCH_SEARCH) + 1)
+            dv = np.nan_to_num(velocity_change(track, near), nan=-np.inf)
+            return int(near[np.argmax(dv)])
     return None
 
 
@@ -508,8 +514,14 @@ def _q_log_loss(samples, cols: tuple[int, ...], w: np.ndarray) -> float:
 
 
 def fit_q_ctrl(samples: list[tuple[float, float, bool, bool]], matches: np.ndarray) -> dict:
-    """``q_ctrl`` on the touches: each of ``Q_CTRL_MODELS`` scored out of fold over two folds by match; the constant
-    unless another has a lower log loss; the pick refitted on every touch as ``(a, b, c)``."""
+    """``q_ctrl`` on the touches of failed passes, the event the tree's interception models (a touched pass that is
+    still completed is no failure, so it never takes the tree): each of ``Q_CTRL_MODELS`` scored out of fold over two
+    folds by match; the constant unless another has a lower log loss; the pick refitted on every such touch as
+    ``(a, b, c)``. The touches of completed passes are only counted in the report."""
+    every = samples
+    failed = np.array([not s[3] for s in samples], bool)
+    samples = [s for s, f in zip(samples, failed, strict=True) if f]
+    matches = np.asarray(matches)[failed]
     fold = match_folds(matches)
     scores = {}
     for name, cols in Q_CTRL_MODELS.items():
@@ -524,11 +536,11 @@ def fit_q_ctrl(samples: list[tuple[float, float, bool, bool]], matches: np.ndarr
     w = _q_logit(samples, cols)
     coef = np.zeros(3)
     coef[[0, *[1 + c for c in cols]]] = w
-    y = np.array([s[2] for s in samples], bool)
-    completed = np.array([s[3] for s in samples], bool)
+    y = np.array([s[2] for s in every], bool)
+    completed = np.array([s[3] for s in every], bool)
     return {
         "n": len(samples),
-        "kept_rate": float(y.mean()),
+        "kept_rate": float(y[~completed].mean()),
         "failed_passes": {"n": int((~completed).sum()), "kept": int(y[~completed].sum())},
         "completed_passes": {"n": int(completed.sum()), "kept": int(y[completed].sum())},
         "match_fold_log_loss": scores,
@@ -550,7 +562,7 @@ def q_ctrl_fit(consts: EngineConstants) -> tuple[dict, dict]:
     report = fit_q_ctrl(samples, np.array(matches)) if samples else {"n": 0}
     report["touch_threshold"] = threshold
     fitted = {}
-    if len(samples) >= MIN_SAMPLES:
+    if report["n"] >= MIN_SAMPLES:
         fitted = {"q_ctrl": report["coef"]}
     return fitted, report
 

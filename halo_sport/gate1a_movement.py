@@ -55,6 +55,7 @@ from halo_sport.kscev import (
     OptionLabel,
     Scene,
     load_fitted_constants,
+    offside_mask,
     under_pressure,
     with_constants,
 )
@@ -533,13 +534,18 @@ def pressure_held(engine: Engine, scene: Scene) -> Engine:
 
 def same_delay_pass_ps(
     engine: Engine, query: MovementQuery, future: SceneFuture, rp, delay: float
-) -> tuple[float, float]:
+) -> tuple[float, float, bool]:
     """Pass ``P`` and movement ``P`` (PRD check 3), both with every player's reaction set to ``delay``: the first
     from the release scene, the second with each defender chasing from his predicted state at ``delay``. Only the
-    defender states differ: the passer's pressure stays at its release value."""
+    defender states differ: the passer's pressure stays at its release value. The flag says whether every
+    attacker's offside position is the same in both scenes; the engine reads offside from the scene it labels, so
+    only then is offside held at the release."""
     delayed = with_constants(engine, reaction=delay)
     chase = chase_scene(query.scene, future.at(delay), delay, delayed.consts.speed_clamp)
-    return scene_pass_p(delayed, query.scene, rp), scene_pass_p(pressure_held(delayed, query.scene), chase, rp)
+    tolerance = delayed.consts.offside_tolerance
+    same = bool(np.array_equal(offside_mask(query.scene, tolerance), offside_mask(chase, tolerance)))
+    p_pass = scene_pass_p(delayed, query.scene, rp)
+    return p_pass, scene_pass_p(pressure_held(delayed, query.scene), chase, rp), same
 
 
 def fitted_movement_delay() -> float:
@@ -547,7 +553,7 @@ def fitted_movement_delay() -> float:
     return float(json.loads((Path(__file__).parent / "fitted" / "movement_p.json").read_text())["delay"])
 
 
-def _movement_p_job(args) -> tuple[float, float]:
+def _movement_p_job(args) -> tuple[float, float, bool]:
     event, factory_spec, delay = args
     q = build_query(event)
     return same_delay_pass_ps(fitted_engine(), q, resolve(factory_spec)(q), event.rp, delay)
@@ -559,10 +565,17 @@ def run_movement_p(events, model: str | None, delay: float | None, workers: int)
         return CheckResult(3, "P with the movement model", "waits", bar, log=["waits for a movement future: --model"])
     delay = fitted_movement_delay() if delay is None else delay
     with ProcessPoolExecutor(workers) as ex:
-        pairs = np.array(list(ex.map(_movement_p_job, [(e, model, delay) for e in events], chunksize=16)))
+        rows = list(ex.map(_movement_p_job, [(e, model, delay) for e in events], chunksize=16))
+    pairs = np.array([r[:2] for r in rows])
+    same = np.array([r[2] for r in rows], bool)
     y = np.array([e.rp.completed for e in events], float)
     groups = np.array([e.match_id for e in events])
     state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y, groups)
+    _, held, held_lines = decide_movement_p(pairs[same, 0], pairs[same, 1], y[same], groups[same])
+    numbers["offside_changed_by_the_chase"] = int((~same).sum())
+    numbers["offside_held_subset"] = held
+    lines += [f"{int((~same).sum())} passes where the chase changes an offside position"]
+    lines += [f"offside held (those passes left out): {line}" for line in held_lines]
     numbers["by_match"] = {
         str(m): {
             "n": int(k.sum()),
