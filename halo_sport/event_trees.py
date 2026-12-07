@@ -805,13 +805,11 @@ class EventTrees:
         settled: list[tuple[str, float, float]] = []
         balls: list[LooseBalls] = []
         loose: list[tuple[str, int, int, float]] = []
-        races_keeper: list[KeeperState | None] = []
 
-        def add(name: str, b: LooseBalls, m: float, keeper: KeeperState | None = None) -> None:
+        def add(name: str, b: LooseBalls, m: float) -> None:
             lo = sum(len(x.mass) for x in balls)
             balls.append(b)
             loose.append((name, lo, lo + len(b.mass), m))
-            races_keeper.append(keeper)
 
         n = tc.deflection_samples
         nodes = normal_nodes(n)
@@ -884,17 +882,18 @@ class EventTrees:
                     False,
                     keepers,
                 )
-                add("parried", b, mass, keepers[int(np.argmax(np.abs(lateral)))])
+                add("parried", b, mass)
 
         if not balls:
             return ShotTree(settled, loose, None)
-        race = loose_ball_race(future, LooseBalls.concat(balls), consts)
+        every = LooseBalls.concat(balls)
+        race = loose_ball_race(future, every, consts)
+        # Each point our team wins is a rebound shot against the scene at its recovery time and its own path's keeper.
         shot_p = np.zeros(len(race.p_us))
-        for (_, lo, hi, _), keeper in zip(loose, races_keeper, strict=True):
-            ours = np.flatnonzero((race.point_row >= lo) & (race.point_row < hi) & (race.p_us > 1e-6))
-            if len(ours):
-                t_mid = float(np.average(race.times[ours], weights=race.p_us[ours]))
-                shot_p[ours] = rebound_shot_p(future.at(t_mid), race.points[ours], race.times[ours], keeper, consts)
+        for i in np.flatnonzero(race.p_us > 1e-6):
+            t = float(race.times[i])
+            keeper = every.keeper[race.point_row[i]]
+            shot_p[i] = rebound_shot_p(future.at(t), race.points[i : i + 1], race.times[i : i + 1], keeper, consts)[0]
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
 
 

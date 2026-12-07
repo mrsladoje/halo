@@ -927,9 +927,15 @@ class PassFutures:
 
     def __call__(self, scene: Scene, plans: list[PassPlan]) -> list[PlannedFuture]:
         arrivals = [float(SAMPLE_TIMES[p.arrival]) for p in plans]
-        paths = [BallPath.from_samples(p.path, DT, t, POSSESSION_OURS) for p, t in zip(plans, arrivals, strict=True)]
+        # A shot (receiver -1) has no receiver to control the ball and no contest.
+        paths = [
+            BallPath.from_samples(p.path, DT, t if p.receiver >= 0 else None, POSSESSION_OURS)
+            for p, t in zip(plans, arrivals, strict=True)
+        ]
         contests = [
             contest_players(scene, p.path, p.samples, p.fail_weights, p.receiver, p.arrival, self.consts)
+            if p.receiver >= 0
+            else None
             for p in plans
         ]
         t_max = max(arrivals + [DT])

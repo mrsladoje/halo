@@ -1339,13 +1339,21 @@ def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, mo
 @dataclass(frozen=True)
 class PassPlan:
     """What a scene future needs from one labelled pass: its nominal path ``(N_SAMPLES, 3)``, the samples and loss
-    weights ``P`` used, the receiver and the arrival sample."""
+    weights ``P`` used, the receiver and the arrival sample. A shot has receiver ``-1``: the ball stays loose."""
 
     path: np.ndarray
     samples: np.ndarray
     fail_weights: np.ndarray
     receiver: int
     arrival: int
+
+
+def shot_plan(path: np.ndarray) -> PassPlan:
+    """The plan of a shot's nominal path for ``Engine.futures``: no receiver and no loss weights; it ends where the
+    ball crosses the goal line."""
+    over = path[:, 0] >= PITCH_X
+    arrival = int(np.argmax(over)) if over.any() else len(path) - 1
+    return PassPlan(path, np.zeros(0, int), np.zeros(0), -1, arrival)
 
 
 @dataclass(frozen=True)
@@ -1562,7 +1570,8 @@ class Engine:
         found = [(aim, idx, paths) for aim, idx, paths in found if len(idx)]
         if not found:
             return OptionLabel(0.0, 0.0, 0.0, 0.0, True, feasible=False)
-        nominal = evaluate_shots(scene, np.concatenate([paths for _, _, paths in found]), consts)
+        candidates = np.concatenate([paths for _, _, paths in found])
+        nominal = evaluate_shots(scene, candidates, consts)
         grid, _ = launch_table(ball.name, consts)
         pressed = under_pressure(scene, consts)
         aim_of = [aim for aim, idx, _ in found for _ in idx]
@@ -1619,6 +1628,8 @@ class Engine:
                 (float(aim[0]), float(aim[1])),
                 sigma,
             )
+            if future is None and self.futures is not None:
+                future = self.futures(scene, [shot_plan(candidates[pick])])[0]
             c = self.trees.shot_cost(self, scene, future, shot)
         return OptionLabel(
             p,

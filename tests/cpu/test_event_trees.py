@@ -155,6 +155,38 @@ def test_an_attacker_on_the_parry_line_lowers_shot_cost_more_than_one_at_the_box
     assert on_line < at_edge < label.c + 1e-9
 
 
+def test_a_shot_reads_the_engine_future_and_each_rebound_its_own_time_and_keeper(monkeypatch):
+    """With ``Engine.futures``, a shot asks for the future of its nominal path (no receiver: the ball stays loose).
+    Each rebound point is scored once, against the scene at its own recovery time and its own path's keeper."""
+    plans, reads, calls = [], [], []
+    shooter = (PITCH_X - 14.0, GOAL_Y)
+    scene = _keeper_scene(shooter, attackers=[(102.5, 42.5)], keeper=(PITCH_X - 1.5, GOAL_Y))
+
+    class Recorded(FrameFuture):
+        def at(self, t):
+            reads.append(float(t))
+            return super().at(t)
+
+    def futures(sc, ps):
+        plans.extend(ps)
+        return [Recorded(sc) for _ in ps]
+
+    def rebound(sc, points, times, keeper, consts):
+        calls.append((len(points), float(times[0]), keeper))
+        return np.full(len(points), 0.2)
+
+    monkeypatch.setattr(event_trees, "rebound_shot_p", rebound)
+    trees = event_trees.EventTrees(TreeConstants(held=(-20.0, 0.0, 0.0)))
+    engine = Engine(EngineConstants(), ValueModel(), trees, futures)
+    label = engine.label_option(scene, Option("shot:placed", (GOAL_Y + 1.6, 0.4)))
+    assert label.fail_modes["saved"] > 0.3
+    assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
+    assert calls and all(n == 1 for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
+    # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
+    dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
+    assert len(dives) > 1
+
+
 def test_keeper_state_machine_and_get_up_delay():
     consts = EngineConstants()
     keeper = KeeperState((104.0, GOAL_Y), 2.0, consts, t_up=0.9)
