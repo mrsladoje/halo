@@ -245,15 +245,15 @@ def test_contest_set_holds_the_receiver_and_the_defender_in_the_lane():
 
 
 
+
 @pytest.mark.parametrize("model", MODELS)
-def test_the_batched_encoder_matches_one_scene_at_a_time(model):
+def test_mode_probabilities_replay_bit_for_bit_however_the_scenes_are_encoded(model):
+    """A draw picks its mode against the cumulative probabilities: they must not move by a rounding difference."""
     scene = _scene(3)
     context = SceneContext.from_scene(scene)
-    both = model.network.encode([scene, mirror_scene(scene)], [context, context.mirrored()])
-    for enc, (s, c) in zip(both, ((scene, context), (mirror_scene(scene), context.mirrored())), strict=True):
-        alone = model.network.encode([s], [c])[0]
-        np.testing.assert_allclose(enc.tokens, alone.tokens, atol=1e-5)
-        np.testing.assert_allclose(enc.prob, alone.prob, atol=1e-6)
+    own, mirrored = model.encode(scene, context)
+    np.testing.assert_array_equal(own.prob, model.network.encode(scene, context).prob)
+    np.testing.assert_array_equal(mirrored.prob, model.network.encode(mirror_scene(scene), context.mirrored()).prob)
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
@@ -361,7 +361,7 @@ def test_pytorch_twin_matches_the_numpy_network(history):
         rng.normal(0, 8, (11, 2)), rng.normal(0, 8, (11, 2)), 3.0, past_disp=rng.normal(0, 3, (22, 2))
     )
     path = _path(scene, (85.0, 15.0), 1.2)
-    it = net_n.decode(net_n.encode([scene], [context]), [path])[0]
+    it = net_n.decode([net_n.encode(scene, context)], [path])[0]
 
     vis = knot_visibility(path.times, config["tau_obs"])
     feats = player_features(scene, context)
