@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
@@ -137,3 +139,108 @@ def test_hidden_fact_sweep_moves_remembered_players_without_changing_the_texts()
     rows = [r for r in rows if r and "differs" in r]
     assert sum(hfs._moved(r) for r in rows) >= len(rows) - 1 >= 4
     assert all(r["differs"] == [] for r in rows)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Sharded generation: shards label disjoint jobs, the merge balances them into the corpus of one unsharded run
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _fake_job(args) -> dict:
+    """A stand-in for ``_job``: labels drawn from the job seed, a kept row and sometimes a counterfactual pair."""
+    m, seed, _ = args
+    rng = np.random.default_rng(seed)
+    kept = bool(rng.random() < 0.7)
+    out = {"moment": m.key, "seconds": 0.0, "kept": kept, "dropped": None if kept else "g_below_g_min",
+           "kind": ("trap", "safe")[int(rng.integers(2))], "band": ("easy", "medium", "hard")[int(rng.integers(3))],
+           "g": 0.5, "g_min": 0.08, "hidden": bool(rng.random() < 0.15), "offside": bool(rng.random() >= 0.15)}  # fmt: skip
+    if kept:
+        row = {"id": f"{m.key}:{seed}", "band": out["band"], "kind": out["kind"], "speeds_hidden": out["hidden"],
+               "offside": out["offside"]}  # fmt: skip
+        out["rows"] = [row]
+        if rng.random() < 0.2:
+            out["pair"] = {"intervention": "blocker_shift", "flips": False}
+            twin = dict(row, id=f"{row['id']}:cf", kind=("trap", "safe")[int(rng.integers(2))])
+            for r, role in ((row, "base"), (twin, "twin")):
+                r |= {"pair_id": f"{row['id']}:pair", "pair_role": role, "choice_flips": False}
+            out["rows"].append(twin)
+    return out
+
+
+@pytest.fixture
+def fake_generator(monkeypatch):
+    found = [gd.Moment(m, 100 + 7 * k, k % 11, 1, kind=("kick", "carry")[k % 2])
+             for k, m in enumerate(["J03WMX", "1874553"] * 60)]  # fmt: skip
+    monkeypatch.setattr(gd, "moments", lambda matches, carries=True: found)
+    monkeypatch.setattr(gd, "_job", _fake_job)
+
+
+def _strip(path) -> list[dict]:
+    return [{k: v for k, v in json.loads(line).items() if k != "seconds"} for line in path.open()]
+
+
+def _same_corpus(a, b) -> None:
+    assert (a / "rows.jsonl").read_text() == (b / "rows.jsonl").read_text()
+    assert _strip(a / "decisions.jsonl") == _strip(b / "decisions.jsonl")
+    ma, mb = (json.loads((d / "manifest.json").read_text()) for d in (a, b))
+    for m in (ma, mb):
+        m.pop("cpu_seconds_per_moment")
+        m.pop("shards")
+    assert ma == mb
+
+
+def test_two_shards_merged_equal_one_unsharded_run(fake_generator, tmp_path):
+    consts = PerceptionConstants(key_samples=4, antithetic=True)
+    one = gd.run(gd.CALIBRATION, 40, 1, tmp_path, consts, 3, True, commit="abc")
+    shards = []
+    for i in range(2):
+        d = tmp_path / f"s{i}"
+        d.mkdir()
+        gd.run_shard(gd.CALIBRATION, 40, 1, d, consts, 3, True, i, 2, commit="abc")
+        shards.append(d)
+    merged = gd.merge(shards[::-1], tmp_path / "merged")  # the order of the directories does not matter
+    _same_corpus(tmp_path, tmp_path / "merged")
+    assert one["rows_written"] == merged["rows_written"] > 0
+    assert one["pairs"]["written"] > 0 and one["drops"]["balance_cap"]["count"] > 0
+    assert (merged["engine_commit"], merged["key_samples"], merged["antithetic"], merged["se_mult"]) == ("abc", 4, True,
+                                                                                                         3.0)  # fmt: skip
+    assert [s["shard"] for s in merged["shards"]] == [0, 1] and sum(s["jobs"] for s in merged["shards"]) == 80
+    jobs = [[json.loads(line)["job"] for line in (d / gd.LABELLED_FILE).open()] for d in shards]
+    assert not set(jobs[0]) & set(jobs[1])
+    for part in jobs:  # a base moment (even job) and its mirror (the next job) share a shard
+        assert all((k ^ 1) in part for k in part)
+
+
+def test_merge_refuses_a_missing_shard_another_run_and_duplicate_ids(fake_generator, tmp_path):
+    consts = PerceptionConstants(key_samples=4, antithetic=True)
+    dirs = [tmp_path / f"s{i}" for i in range(3)]
+    for i, d in enumerate(dirs):
+        d.mkdir()
+        gd.run_shard(gd.CALIBRATION, 30, 1, d, consts, 3, True, i, 3, commit="abc")
+    with pytest.raises(ValueError, match="not exactly"):
+        gd.merge(dirs[:2], tmp_path / "m")
+    with pytest.raises(ValueError, match="not exactly"):
+        gd.merge([dirs[0], dirs[0], dirs[1]], tmp_path / "m")
+    info = json.loads((dirs[2] / gd.SHARD_FILE).read_text())
+    (dirs[2] / gd.SHARD_FILE).write_text(json.dumps(info | {"engine_commit": "other"}))
+    with pytest.raises(ValueError, match="engine_commit"):
+        gd.merge(dirs, tmp_path / "m")
+    (dirs[2] / gd.SHARD_FILE).write_text(json.dumps(info))
+    lines = [json.loads(x) for x in (dirs[1] / gd.LABELLED_FILE).open()]
+    with_rows = [r for r in lines if r.get("rows")]
+    with_rows[1]["rows"][0]["id"] = with_rows[0]["rows"][0]["id"]
+    (dirs[1] / gd.LABELLED_FILE).write_text("".join(json.dumps(r) + "\n" for r in lines))
+    with pytest.raises(ValueError, match="duplicate row ids"):
+        gd.merge(dirs, tmp_path / "m")
+
+
+@needs_data
+def test_two_shards_equal_one_run_on_real_moments(tmp_path):
+    consts = PerceptionConstants(key_samples=2, antithetic=True)
+    gd.run(gd.CALIBRATION, 6, 1, tmp_path, consts, 5, True, commit="abc")
+    dirs = [tmp_path / f"s{i}" for i in range(2)]
+    for i, d in enumerate(dirs):
+        d.mkdir()
+        gd.run_shard(gd.CALIBRATION, 6, 1, d, consts, 5, True, i, 2, commit="abc")
+    gd.merge(dirs, tmp_path / "merged")
+    _same_corpus(tmp_path, tmp_path / "merged")

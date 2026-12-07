@@ -2,7 +2,9 @@
 the frozen label engine over hidden states, tagged (``causal_tags``), audited, filtered by ``g_min`` and balanced into
 traps and safe cases, and rendered as prompt and target rows.
 
-``python -m halo_sport.generate_dataset --out DIR [--count-only]`` writes ``rows.jsonl`` and ``manifest.json``.
+``python -m halo_sport.generate_dataset --out DIR`` writes ``rows.jsonl``, ``decisions.jsonl`` and ``manifest.json``.
+``--shard i --shards n`` labels one shard (rows before balancing); ``--merge DIR... --out OUT`` balances and writes
+the corpus from all shards, the same corpus one unsharded run writes.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from halo_sport.options import SHOT, SPACE, decision_options
 from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
 
 CORPUS_KEY_SAMPLES = 48  # Task 1A: antithetic 48 meets the label-noise target (flip rate <= 1.7%, 95% CI)
+SE_MULT = 3.0  # g_min = max(0.08, SE_MULT x the Monte Carlo standard error of the gap) (Task 1A)
 LEAD_S = 0.2  # s before the kick (DEFAULT)
 CARRY_RADIUS = 1.5  # m: the ball this close to a player is under his control (DEFAULT)
 CARRY_MIN_S = 0.4  # s of control before a carry gives decision frames (DEFAULT)
@@ -260,7 +263,7 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
     engine = label_engine()
     keys = answer_key(perception, options, engine, rng, consts, offside)
     tags = option_tags(perception, ids, options, keys, engine, offside)
-    g, g_min = decision_gap(keys, consts.antithetic)
+    g, g_min = decision_gap(keys, consts.antithetic, SE_MULT)
     return Decision(m, perception, ids, prompt_options(perception, ids, options, who), options, keys, tags, offside,
                     g, g_min, balance_class(keys), band_of(g))  # fmt: skip
 
@@ -655,49 +658,169 @@ def engine_commit() -> str:
     return head.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "")
 
 
-def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, seed: int, mirror: bool) -> dict:
-    """Label ``n`` moments drawn in a fixed random order (each with its mirror when ``mirror``) and write the kept
-    rows and the yield."""
+def corpus_jobs(matches, n: int, consts: PerceptionConstants, seed: int, mirror: bool
+                ) -> tuple[list[Moment], list[tuple[Moment, int, PerceptionConstants]]]:  # fmt: skip
+    """Every found moment, and the labelling jobs: ``n`` moments drawn in a fixed random order (each followed by its
+    mirror when ``mirror``), job ``k`` seeded ``seed * 1_000_003 + k``."""
     found = moments(matches)
     order = np.random.default_rng(seed).permutation(len(found))[:n]
     picked = [found[int(i)] for i in order]
     if mirror:
         picked = [x for m in picked for x in (m, replace(m, mirrored=True))]
-    jobs = [(m, seed * 1_000_003 + k, consts) for k, m in enumerate(picked)]
-    results, rows = [], []
-    with ProcessPoolExecutor(workers) as ex:
-        for r in ex.map(_job, jobs, chunksize=4):
-            rows += r.pop("rows", [])
-            results.append(r)
+    return found, [(m, seed * 1_000_003 + k, consts) for k, m in enumerate(picked)]
+
+
+def shard_of(job: int, mirror: bool, shards: int) -> int:
+    """The shard of job ``job``: base moments go round-robin, a mirror goes with its base, and a counterfactual twin
+    is built inside its base's job, so a base, its mirror and their twins always share a shard."""
+    return (job // 2 if mirror else job) % shards
+
+
+def _label_all(jobs: list[tuple[int, tuple]], workers: int, out: Path) -> list[dict]:
+    """``_job`` of each ``(index, job)``, in input order, each result tagged with its job index ``job``."""
+    results = []
+    calls = [j for _, j in jobs]
+    if workers <= 1:
+        labelled = map(_job, calls)
+        ex = None
+    else:
+        ex = ProcessPoolExecutor(workers)
+        labelled = ex.map(_job, calls, chunksize=4)
+    try:
+        for (k, _), r in zip(jobs, labelled, strict=True):
+            results.append({"job": k} | r)
             if len(results) % 50 == 0:
                 (out / "progress.txt").write_text(f"{len(results)} of {len(jobs)}\n")
+    finally:
+        if ex is not None:
+            ex.shutdown()
+    return results
+
+
+SHARD_FILE = "shard.json"
+LABELLED_FILE = "labelled.jsonl"
+
+
+def run_shard(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, seed: int, mirror: bool,
+              shard: int = 0, shards: int = 1, commit: str | None = None) -> dict:  # fmt: skip
+    """Label this shard's share of the ``n`` moments (``shard_of``) and write, before any balancing,
+    ``labelled.jsonl`` (one line per job: its filter result and its rendered rows) and ``shard.json``."""
+    if not 0 <= shard < shards:
+        raise ValueError(f"shard {shard} is not in 0..{shards - 1}")
+    start = time.perf_counter()
+    found, jobs = corpus_jobs(matches, n, consts, seed, mirror)
+    mine = [(k, j) for k, j in enumerate(jobs) if shard_of(k, mirror, shards) == shard]
+    results = _label_all(mine, workers, out)
+    with (out / LABELLED_FILE).open("w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in results)
+    info = {
+        "shard": shard,
+        "shards": shards,
+        "engine_commit": commit or engine_commit(),
+        "key_samples": consts.key_samples,
+        "antithetic": consts.antithetic,
+        "se_mult": SE_MULT,
+        "seed": seed,
+        "mirror": mirror,
+        "matches": list(matches),
+        "moments_requested": n,
+        "jobs_total": len(jobs),
+        "jobs": len(mine),
+        "moments_by_source": moment_counts([j[0] for _, j in mine]),
+        "moments_found_by_source": moment_counts(found),
+        "labelled": sum("kind" in r for r in results),
+        "rows_before_balance": sum(len(r.get("rows", [])) for r in results),
+        "drops": drop_counts([r["dropped"] for r in results]),
+        "workers": workers,
+        "wall_seconds": time.perf_counter() - start,
+    }
+    (out / SHARD_FILE).write_text(json.dumps(info, indent=1) + "\n")
+    return info
+
+
+SHARED_KEYS = ("engine_commit", "key_samples", "antithetic", "se_mult", "seed", "mirror", "matches",
+               "moments_requested", "jobs_total", "shards", "moments_found_by_source")  # fmt: skip
+
+
+def _sum_counts(parts: list[dict]) -> dict:
+    out: dict = {}
+    for part in parts:
+        for src, by_kind in part.items():
+            for kind, c in by_kind.items():
+                out.setdefault(src, {}).setdefault(kind, 0)
+                out[src][kind] += c
+    return out
+
+
+def merge(dirs: list[Path], out: Path) -> dict:
+    """Merge the shard outputs in ``dirs`` into one corpus at ``out``: check that the shards come from one run
+    (``SHARED_KEYS``), cover every shard and every job exactly once and repeat no row id; apply the 50/50 balance
+    per band (``balance``) to the rows in job order, as one unsharded run does; write ``rows.jsonl``,
+    ``decisions.jsonl`` and ``manifest.json``."""
+    infos = [json.loads((Path(d) / SHARD_FILE).read_text()) for d in dirs]
+    if not infos:
+        raise ValueError("no shard directories")
+    for key in SHARED_KEYS:
+        values = {json.dumps(i[key], sort_keys=True) for i in infos}
+        if len(values) > 1:
+            raise ValueError(f"the shards differ in {key}: {sorted(values)}")
+    first = infos[0]
+    got = sorted(i["shard"] for i in infos)
+    if got != list(range(first["shards"])):
+        raise ValueError(f"shards {got} are not exactly 0..{first['shards'] - 1}")
+    results = []
+    for d in dirs:
+        with (Path(d) / LABELLED_FILE).open() as f:
+            results += [json.loads(line) for line in f]
+    results.sort(key=lambda r: r["job"])
+    if [r["job"] for r in results] != list(range(first["jobs_total"])):
+        raise ValueError("the shards do not hold every job exactly once")
+    rows = [row for r in results for row in r.pop("rows", [])]
+    ids = [row["id"] for row in rows]
+    if len(set(ids)) != len(ids):
+        dup = sorted({i for i in ids if ids.count(i) > 1})
+        raise ValueError(f"duplicate row ids: {dup[:5]}")
+    out.mkdir(parents=True, exist_ok=True)
     balanced, capped = balance(rows)
     with (out / "rows.jsonl").open("w") as f:
         f.writelines(json.dumps(row) + "\n" for row in balanced)
     (out / "decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results))
     labelled = [r for r in results if "kind" in r]
     manifest = {
-        "engine_commit": engine_commit(),
-        "key_samples": consts.key_samples,
-        "antithetic": consts.antithetic,
-        "seed": seed,
-        "matches": list(matches),
-        "moments": len(picked),
-        "moments_by_source": moment_counts(picked),
-        "moments_found_by_source": moment_counts(found),
+        "engine_commit": first["engine_commit"],
+        "key_samples": first["key_samples"],
+        "antithetic": first["antithetic"],
+        "se_mult": first["se_mult"],
+        "seed": first["seed"],
+        "mirror": first["mirror"],
+        "matches": first["matches"],
+        "moments": len(results),
+        "moments_by_source": _sum_counts([i["moments_by_source"] for i in infos]),
+        "moments_found_by_source": first["moments_found_by_source"],
         "labelled": len(labelled),
         "kept": sum(r["kept"] for r in results),
         "kinds": {k: sum(r.get("kind") == k for r in results) for k in ("trap", "safe", "neither")},
         "passed_g_min": sum(r["g"] >= r["g_min"] for r in labelled),
         "bands_kept": {b: sum(r["kept"] and r.get("band") == b for r in results) for b, _ in BANDS},
         "drops": drop_counts([r["dropped"] for r in results], capped),
+        "rows_before_balance": len(rows),
         "rows_written": len(balanced),
         "pairs": pair_report(results, balanced),
         "balance": balance_report(balanced),
-        "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])),
-    }
+        "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])) if results else 0.0,
+        "shards": [{k: i[k] for k in ("shard", "jobs", "labelled", "rows_before_balance", "workers", "wall_seconds")}
+                   | {"dir": str(d)} for d, i in sorted(zip(dirs, infos, strict=True), key=lambda x: x[1]["shard"])],
+    }  # fmt: skip
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     return manifest
+
+
+def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, seed: int, mirror: bool,
+        commit: str | None = None) -> dict:  # fmt: skip
+    """Label ``n`` moments drawn in a fixed random order (each with its mirror when ``mirror``) and write the kept
+    rows and the yield: one shard of one, merged in place."""
+    run_shard(matches, n, workers, out, consts, seed, mirror, 0, 1, commit)
+    return merge([out], out)
 
 
 def main() -> None:
@@ -710,10 +833,25 @@ def main() -> None:
     ap.add_argument("--key-samples", type=int, default=CORPUS_KEY_SAMPLES)
     ap.add_argument("--antithetic", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--no-mirror", action="store_true")
+    ap.add_argument("--shard", type=int, default=None, help="label only shard i of --shards (rows before balancing)")
+    ap.add_argument("--shards", type=int, default=1)
+    ap.add_argument("--merge", type=Path, nargs="+", default=None, metavar="DIR",
+                    help="merge these shard outputs into --out (balance, checks, manifest); labels nothing")  # fmt: skip
+    ap.add_argument("--engine-commit", default=None,
+                    help="the engine commit to record where the checkout has no git (a Hugging Face job)")  # fmt: skip
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    consts = PerceptionConstants(key_samples=args.key_samples, antithetic=args.antithetic)
-    report = run(CALIBRATION, args.moments, args.workers, args.out, consts, args.seed, not args.no_mirror)
+    if args.merge:
+        report = merge(args.merge, args.out)
+    else:
+        consts = PerceptionConstants(key_samples=args.key_samples, antithetic=args.antithetic)
+        mirror = not args.no_mirror
+        if args.shard is None:
+            report = run(CALIBRATION, args.moments, args.workers, args.out, consts, args.seed, mirror,
+                         args.engine_commit)  # fmt: skip
+        else:
+            report = run_shard(CALIBRATION, args.moments, args.workers, args.out, consts, args.seed, mirror,
+                               args.shard, args.shards, args.engine_commit)  # fmt: skip
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
 
 
