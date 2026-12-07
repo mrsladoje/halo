@@ -14,6 +14,7 @@ from halo_sport import options as opts
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
 from halo_sport.causal_tags import perceived_scene
+from halo_sport.event_shares import PASS_SHARES, SHOT_SHARES
 from halo_sport.event_trees import TreeConstants
 from halo_sport.fit_value_shape import load_value_shape
 from halo_sport.kscev import PITCH_X, PITCH_Y, Engine, EngineConstants, Scene, Team, under_pressure, with_constants
@@ -216,10 +217,13 @@ def test_check_files_from_other_sessions_are_read(tmp_path):
     rng, y = _outcomes(seed=5)
     frame = rng.random(len(y))
     true = y + rng.normal(0, 0.6, len(y))
+    rows = {"frame": frame.tolist(), "true": true.tolist(), "model": true.tolist()}
+    groups = [f"m{i % 3}" for i in range(len(y))]
     gain = {
         "oracle": {"v_go": True, "c_go": True},
         "development": {
-            "v": {"frame": frame.tolist(), "true": true.tolist(), "model": true.tolist(), "own_shot_10s": y.tolist()}
+            "v": {**rows, "own_shot_10s": y.tolist(), "groups": groups},
+            "c": {**rows, "opp_shot_10s": y.tolist(), "groups": groups},
         },
     }
     (tmp_path / "value_gain.json").write_text(json.dumps(gain))
@@ -238,15 +242,169 @@ def test_check_files_from_other_sessions_are_read(tmp_path):
 # --------------------------------------------------------------------------------------------------------------------
 
 
+def _share(simulated, k, n, ci):
+    return {"simulated": simulated, "measured_k": k, "measured_n": n, "ci": ci,
+            "by_match": {"m1": [k // 2, n // 2], "m2": [k - k // 2, n - n // 2]}}  # fmt: skip
+
+
 def test_event_shares_must_lie_inside_the_measured_ci(tmp_path):
-    good = {"clean_interception": {"simulated": 0.62, "measured_k": 60, "measured_n": 100, "ci": [0.5, 0.7]}}
-    bad = {**good, "corner_after_shot": {"simulated": 0.30, "measured_k": 10, "measured_n": 100, "ci": [0.04, 0.2]}}
+    good = {name: _share(0.62, 60, 100, [0.5, 0.7]) for name in g.REQUIRED_EVENT_SHARES}
+    bad = {**good, "corner_after_shot": _share(0.30, 10, 100, [0.04, 0.2])}
     assert g.decide_event_shares(good)[0] == "pass"
     assert g.decide_event_shares(bad)[0] == "fail"
-    assert g.decide_event_shares({})[0] == "fail"
+    assert g.decide_event_shares({})[0] == g.INVALID
     (tmp_path / "event_shares.json").write_text(json.dumps({"shares": bad}))
     result = g.run_event_shares(tmp_path / "event_shares.json")
     assert result.state == "fail" and result.fallback == bars.FALLBACKS[5]
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Invalid inputs never pass (checks 2, 3, 4, 5, 7), smoke runs and gate records
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def test_bootstrap_of_an_undefined_estimate_never_passes():
+    y = np.tile([0.0, 1.0], 3)
+    x = np.array([0.1, 0.9, 0.2, 0.8, 0.3, np.nan])
+    ci = paired_bootstrap(lambda i: float(x[i].mean()), len(x), np.repeat(["A", "B", "C"], 2))
+    assert math.isnan(ci.low) and not ci.above_zero and not ci.high_below(1e9)
+    assert math.isnan(auc(x, y)) and math.isnan(auc(np.arange(6.0), np.ones(6)))
+
+
+def test_check_2_scores_every_future_on_the_same_observed_players(event):
+    class _Blind:
+        """Constant velocity without a prediction for track column 4 at any time."""
+
+        def __init__(self, q):
+            self.cv, self.col = g.ConstantVelocityFuture(q.scene), int(np.flatnonzero(q.def_cols == 4)[0])
+
+        def at(self, t):
+            s = self.cv.at(t)
+            pos = s.defenders.pos.copy()
+            pos[self.col] = np.nan
+            return replace(s, defenders=replace(s.defenders, pos=pos))
+
+    cv = g.player_errors(0, event, g.constant_velocity_factory)
+    blind = g.player_errors(0, event, _Blind)
+    assert len(blind) == len(cv) == 22  # the player without a prediction stays in the population
+    assert sum(not math.isfinite(r.fde) for r in blind) == 1
+    problems = g.population_problems({"constant_velocity": cv, "model": blind}, ("model",))
+    assert problems and "without a finite prediction" in problems[0]
+    assert g.population_problems({"constant_velocity": cv, "model": cv[1:]})[0].startswith("futures scored on")
+    assert g.decide_movement_accuracy(1.0, 2.0, 1.5, 0.86, problems)[0] == g.INVALID
+    assert g.decide_movement_accuracy(math.nan, 2.0, 1.5, 0.86)[0] == g.INVALID
+
+
+def test_check_3_and_lookahead_refuse_invalid_predictions_and_missing_matches():
+    y = np.tile([0, 1], 3)
+    a, b = np.tile([0.7, 0.3], 3), np.tile([0.1, 0.9], 3)
+    groups = np.repeat(["A", "B", "C"], 2)
+    assert g.decide_movement_p(a, b, y, groups)[0] == "pass"
+    nan = b.copy()
+    nan[-1] = np.nan
+    assert g.decide_movement_p(a, nan, y, groups)[0] == g.INVALID  # the review's false pass
+    assert g.decide_movement_p(a, b, y, None)[0] == g.INVALID
+    assert g.decide_movement_p(a, b, np.ones(6), groups)[0] == g.INVALID  # one outcome class
+    assert g.decide_movement_p(a, b * 2, y, groups)[0] == g.INVALID  # not a probability
+    assert g.decide_movement_p(a, b, y, groups, ["A", "B", "C", "D"])[0] == g.INVALID  # match D supplies no rows
+    assert g.decide_lookahead(a, nan, y, groups)[0] == g.INVALID
+
+
+def test_check_4_refuses_nonfinite_scores_missing_identities_and_missing_cost_rows(tmp_path):
+    assert g.decide_value_gain([0.8, 0.2], [0.1, 0.9], [np.nan, np.nan], [False, True])[0] == g.INVALID
+    path = tmp_path / "value_gain.json"
+    v = {"frame": [0.8, 0.2], "true": [0.1, 0.9], "model": [0.1, 0.9], "own_shot_10s": [False, True]}
+    path.write_text(json.dumps({"oracle": {"v_go": True, "c_go": False}, "development": {"v": v}}))
+    assert g.run_value_gain(path).state == g.INVALID  # no match identities
+    v["groups"] = ["m1", "m2"]
+    path.write_text(json.dumps({"oracle": {"v_go": True, "c_go": False}, "development": {"v": v}}))
+    assert g.run_value_gain(path).state == "pass"
+    assert g.run_value_gain(path, ["m1", "m2", "m3"]).state == g.INVALID  # match m3 is missing
+    path.write_text(json.dumps({"oracle": {"v_go": True, "c_go": True}, "development": {"v": v}}))
+    result = g.run_value_gain(path)
+    assert result.state == g.INVALID and "turnover" in result.log[-1]
+
+
+def test_check_5_needs_every_required_share_well_formed():
+    assert g.REQUIRED_EVENT_SHARES == PASS_SHARES + SHOT_SHARES
+    good = {name: _share(0.62, 60, 100, [0.5, 0.7]) for name in g.REQUIRED_EVENT_SHARES}
+    one = {"out_of_play_pass": _share(0.5, 1, 2, [0.1, 0.9])}
+    assert g.decide_event_shares(one)[0] == g.INVALID  # the review's false pass: one of nine shares
+    for name, broken in (
+        ("rebound_goal", {**good["rebound_goal"], "simulated": math.nan}),
+        ("rebound_goal", {**good["rebound_goal"], "measured_n": 0, "measured_k": 0}),
+        ("rebound_goal", {**good["rebound_goal"], "ci": [None, None]}),
+        ("rebound_goal", {**good["rebound_goal"], "by_match": {"m1": [1, 5]}}),
+    ):
+        assert g.decide_event_shares({**good, name: broken})[0] == g.INVALID
+    assert g.decide_event_shares(good, ["m1", "m2"])[0] == "pass"
+    assert g.decide_event_shares(good, ["m1"])[0] == g.INVALID  # counts from a match outside the scope
+
+
+def test_check_7_refuses_missing_responses_matches_and_ratings(tmp_path, monkeypatch):
+    groups = np.array(["a", "b", "c"])
+    assert g.decide_anticipation([0.0, 0.0], ["a", "b"])[0] == "pass"
+    assert g.decide_anticipation([0.0, 0.0, np.nan], groups)[0] == g.INVALID  # the review's false pass
+    assert g.decide_anticipation([0.0, 0.0], ["a", "b"], expected_groups=["a", "b", "c"])[0] == g.INVALID
+    key = [{"id": f"s{i}", "played": i < 10} for i in range(20)]
+    full = {f"s{i}": 4.0 for i in range(20)}
+    assert g.decide_plausibility(full, key)[0] == "pass"
+    assert g.decide_plausibility({"s0": 22, "s10": 22}, key)[0] == g.INVALID  # two of twenty, off the scale
+    assert g.decide_plausibility(dict.fromkeys(full, 99), key)[0] == g.INVALID
+    assert g.decide_plausibility({**full, "s3": math.nan}, key)[0] == g.INVALID
+    assert g.decide_plausibility({**full, "extra": 3.0}, key)[0] == g.INVALID
+    assert g.combine_check_7("pass", None) == "waits"
+    assert g.combine_check_7("pass", "pass") == "pass"
+    assert g.combine_check_7("pass", g.INVALID) == g.INVALID
+    assert g.combine_check_7("fail", None) == "fail"
+
+    class _Pool:
+        def __init__(self, *a):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(g, "ProcessPoolExecutor", _Pool)
+    monkeypatch.setattr(g, "anticipation_rows", lambda ev, spec, ex: (np.zeros(3), np.zeros(3), groups))
+    result = g.run_anticipation([], "learned", 1, tmp_path, ["a", "b", "c"])
+    assert result.state == "waits" and result.numbers["numerical_state"] == "pass"
+    (tmp_path / "plausibility_review_key.json").write_text(json.dumps(key))
+    (tmp_path / g.PLAUSIBILITY_SCORES).write_text(json.dumps({"s0": 3.0, "s10": 3.0}))
+    assert g.run_anticipation([], "learned", 1, tmp_path, ["a", "b", "c"]).state == g.INVALID
+    (tmp_path / g.PLAUSIBILITY_SCORES).write_text(json.dumps(full))
+    assert g.run_anticipation([], "learned", 1, tmp_path, ["a", "b", "c"]).state == "pass"
+    assert g.run_anticipation([], "learned", 1, tmp_path, ["a", "b", "c", "d"]).state == g.INVALID
+
+
+def test_a_smoke_run_writes_its_own_file_and_records_its_provenance(tmp_path):
+    result = g.CheckResult(8, "crn", "pass", "bar", provenance={"model": "label_engine", "scope": ["x"]})
+    path = result.write(tmp_path, smoke=True)
+    assert path.name == "check_8_smoke.json" and not (tmp_path / "check_8.json").exists()
+    prov = json.loads(path.read_text())["provenance"]
+    assert prov["smoke"] is True and prov["revision"] and prov["model"] == "label_engine"
+
+
+def test_scoreboard_reads_only_gate_records_of_this_model_revision_and_scope(tmp_path):
+    def record(n, **prov):
+        base = {"model": "learned", "scope": list(g.GATE_SCOPES[n]), "revision": "abc", "smoke": False}
+        d = {"check": n, "name": f"check {n}", "state": "pass", "log": [], "provenance": {**base, **prov}}
+        (tmp_path / f"check_{n}.json").write_text(json.dumps(d))
+
+    record(3)
+    assert g.gate_files(tmp_path, "learned", "abc")["3"]["state"] == "pass"
+    for bad in ({"model": "other"}, {"revision": "def"}, {"smoke": True}, {"scope": ["J03WR9"]}):
+        record(3, **bad)
+        got = g.gate_files(tmp_path, "learned", "abc")["3"]
+        assert got["state"] == "stale" and got["recorded"] == "pass"
+    (tmp_path / "check_3.json").write_text(json.dumps({"name": "old", "state": "pass", "log": []}))
+    assert g.gate_files(tmp_path, "learned", "abc")["3"]["state"] == "stale"  # no provenance at all
+    record(8, model="label_engine")
+    assert g.gate_files(tmp_path, "learned", "abc")["8"]["state"] == "pass"  # check 8's model is its label engine
+    assert g.gate_files(tmp_path, "learned", "abc-dirty")["8"]["state"] == "stale"
 
 
 # --------------------------------------------------------------------------------------------------------------------

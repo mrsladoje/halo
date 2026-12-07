@@ -31,9 +31,12 @@ def brier(p: np.ndarray, y: np.ndarray) -> float:
 
 
 def auc(p: np.ndarray, y: np.ndarray) -> float:
-    """Area under the ROC curve by the rank-sum formula, with average ranks for ties."""
+    """Area under the ROC curve by the rank-sum formula, with average ranks for ties; NaN when a score is not finite
+    or ``y`` holds one class only (a NaN has no rank)."""
     p = np.asarray(p, float)
     y = np.asarray(y, bool)
+    if not np.isfinite(p).all() or y.all() or not y.any():
+        return math.nan
     order = np.argsort(p, kind="mergesort")
     ranks = np.empty(len(p))
     sorted_p = p[order]

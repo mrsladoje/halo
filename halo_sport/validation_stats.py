@@ -25,8 +25,16 @@ class Interval:
     high: float
 
     @property
+    def finite(self) -> bool:
+        return all(math.isfinite(x) for x in (self.estimate, self.low, self.high))
+
+    @property
     def above_zero(self) -> bool:
-        return self.low > 0.0
+        return self.finite and self.low > 0.0
+
+    def high_below(self, bar: float) -> bool:
+        """The upper end lies below ``bar`` and every end is finite."""
+        return self.finite and self.high < bar
 
     @property
     def contains_zero(self) -> bool:
@@ -47,7 +55,8 @@ def paired_bootstrap(
     """Percentile interval of ``stat(idx)`` over resampled rows; ``stat`` reads every series at the same ``idx``.
 
     With ``groups``, whole groups are resampled (a cluster bootstrap). A draw where ``stat`` is not finite (an AUC
-    with one class only) is dropped.
+    with one class only) is dropped. When the full-sample estimate is not finite, both ends are NaN: such an
+    interval never passes a bar. Callers validate their inputs first (``input_problems``).
     """
     rng = np.random.default_rng(seed)
     members = None
@@ -64,8 +73,11 @@ def paired_bootstrap(
         if math.isfinite(value):
             values.append(value)
     tail = (1 - confidence) / 2 * 100
-    low, high = np.percentile(values, [tail, 100 - tail]) if values else (math.nan, math.nan)
-    return Interval(float(stat(np.arange(n))), float(low), float(high))
+    estimate = float(stat(np.arange(n)))
+    if not math.isfinite(estimate) or not values:
+        return Interval(estimate, math.nan, math.nan)  # no interval around an undefined estimate
+    low, high = np.percentile(values, [tail, 100 - tail])
+    return Interval(estimate, float(low), float(high))
 
 
 def safe_auc(p: np.ndarray, y: np.ndarray) -> float:
@@ -104,3 +116,55 @@ def wilson(k: int, n: int, confidence: float = CONFIDENCE) -> tuple[float, float
     centre = (p + z * z / (2 * n)) / (1 + z * z / n)
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
     return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def input_problems(
+    n: int,
+    *,
+    finite: dict[str, object] | None = None,
+    probabilities: dict[str, object] | None = None,
+    binary: dict[str, object] | None = None,
+    groups=None,
+    expected_groups=None,
+    need_groups: bool = True,
+) -> list[str]:
+    """Why a check's inputs cannot decide it; empty when they can. Every series must hold ``n`` rows: ``finite``
+    series all finite, ``probabilities`` finite and in [0, 1], ``binary`` outcomes 0 or 1 with both classes present.
+    ``groups`` (match identities) must be non-empty for every row and cover every ``expected_groups`` member; with
+    ``need_groups`` off, absent ``groups`` are not a problem."""
+    out = []
+    if n <= 0:
+        return ["no rows"]
+    for kind, series in (("finite", finite), ("probability", probabilities), ("binary", binary)):
+        for name, values in (series or {}).items():
+            if values is None:
+                out.append(f"{name}: missing")
+                continue
+            x = np.asarray(values, float)
+            if x.shape != (n,):
+                out.append(f"{name}: {x.shape} rows, {n} expected")
+                continue
+            bad = int((~np.isfinite(x)).sum())
+            if bad:
+                out.append(f"{name}: {bad} of {n} values not finite")
+            elif kind == "probability" and ((x < 0) | (x > 1)).any():
+                out.append(f"{name}: values outside [0, 1]")
+            elif kind == "binary":
+                if not np.isin(x, (0.0, 1.0)).all():
+                    out.append(f"{name}: values other than 0 and 1")
+                elif x.min() == x.max():
+                    out.append(f"{name}: one outcome class only")
+    if groups is None:
+        if need_groups:
+            out.append("groups: missing (no match identities)")
+    else:
+        gr = np.asarray(groups, object)
+        if gr.shape != (n,):
+            out.append(f"groups: {gr.shape} rows, {n} expected")
+        elif any(x is None or str(x) in ("", "None", "nan") for x in gr):
+            out.append("groups: rows without a match identity")
+        elif expected_groups is not None:
+            missing = sorted(set(map(str, expected_groups)) - set(map(str, gr)))
+            if missing:
+                out.append(f"groups: no rows from {missing}")
+    return out

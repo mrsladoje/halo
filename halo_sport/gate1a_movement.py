@@ -16,6 +16,7 @@ The scoreboard puts every movement metric of the baselines and one model side by
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -66,7 +67,15 @@ from halo_sport.movement import Draw, MovementModel, PassFutures
 from halo_sport.options import decision_options as perceived_decision_options
 from halo_sport.options import generate_options
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
-from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, safe_auc, wilson
+from halo_sport.validation_stats import (
+    Interval,
+    auc_gain,
+    brier_cut,
+    input_problems,
+    paired_bootstrap,
+    safe_auc,
+    wilson,
+)
 
 OUT = td.CACHE / "gate1a_movement"
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
@@ -100,16 +109,46 @@ class CheckResult:
     numbers: dict = field(default_factory=dict)
     log: list[str] = field(default_factory=list)
     fallback: str | None = None
+    # What the result is evidence for: ``revision`` (source), ``model``, ``scope`` (matches), ``smoke`` and inputs.
+    provenance: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.state == "fail":
             self.fallback = bars.FALLBACKS[self.check] or "The PRD names no fallback: report to the project lead."
 
-    def write(self, out: Path) -> Path:
+    def write(self, out: Path, smoke: bool = False) -> Path:
+        """``check_<n>.json``; a smoke run (``--limit``) writes ``check_<n>_smoke.json``, which no verdict reads."""
         out.mkdir(parents=True, exist_ok=True)
-        path = out / f"check_{self.check}.json"
+        self.provenance = {"revision": source_revision(), **self.provenance, "smoke": smoke}
+        path = out / f"check_{self.check}{'_smoke' if smoke else ''}.json"
         path.write_text(json.dumps(asdict(self), indent=1, default=_json_default) + "\n")
         return path
+
+
+INVALID = "invalid"  # the inputs cannot decide the check: never a pass
+SOURCE_FILES = ("halo_sport",)
+
+
+def source_revision() -> str:
+    """The checkout's commit, with ``-dirty`` when files under ``SOURCE_FILES`` differ from it."""
+    root = Path(__file__).resolve().parent.parent
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no", "--", *SOURCE_FILES],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return head.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "")
+
+
+def _invalid(numbers: dict, problems: Sequence[str]) -> tuple[str, dict, list[str]]:
+    numbers = {**numbers, "invalid_input": list(problems)}
+    return INVALID, numbers, [f"invalid input: {p}" for p in problems]
 
 
 def _json_default(x):
@@ -387,7 +426,8 @@ def metres_per_unit(track: td.Tracking) -> np.ndarray:
 @dataclass(frozen=True)
 class PlayerError:
     """One detected player at the end of one event: final and average displacement error, Mahalanobis² (NaN without
-    a covariance)."""
+    a covariance). A future with no finite prediction for an observed player gets NaN errors, never a dropped row,
+    so every future is scored on the same players (``population_problems``). ``player`` is the track column."""
 
     event: int
     horizon: float
@@ -395,6 +435,7 @@ class PlayerError:
     fde: float
     ade: float
     mahalanobis_sq: float
+    player: int = -1
 
 
 def player_errors(event_id: int, event: MovementEvent, factory: Factory, coverage: bool = True) -> list[PlayerError]:
@@ -413,33 +454,68 @@ def player_errors(event_id: int, event: MovementEvent, factory: Factory, coverag
     last = event.end_frame
     frames = np.arange(q.frame + 1, last + 1)
     errors = np.full((len(frames), len(cols)), np.nan)
+    observed = np.zeros((len(frames), len(cols)), bool)
     for k, f in enumerate(frames):
         real = _turn(tr.pos[f, cols], q.attack_sign)
         pred = _scene_positions(future.at((f - q.frame) / tr.fps))
-        err = np.linalg.norm((pred - real) * scale, axis=1)
-        errors[k] = np.where(tr.detected[f, cols], err, np.nan)
+        observed[k] = tr.detected[f, cols] & np.isfinite(real).all(axis=1)
+        errors[k] = np.linalg.norm((pred - real) * scale, axis=1)  # NaN where the prediction is not finite
     horizon = (last - q.frame) / tr.fps
     cov = future.covariance(horizon) if coverage and hasattr(future, "covariance") else None
     real_end = _turn(tr.pos[last, cols], q.attack_sign)
     pred_end = _scene_positions(future.at(horizon))
     out = []
     for j, c in enumerate(cols):
-        if not tr.detected[last, c] or not np.isfinite(errors[-1, j]):
-            continue
+        if not observed[-1, j]:
+            continue  # the observation is missing: no future is scored on this player
         m2 = math.nan
         if cov is not None:
             d = real_end[j] - pred_end[j]
-            m2 = float(d @ np.linalg.solve(cov[j], d))
+            m2 = (
+                float(d @ np.linalg.solve(cov[j], d))
+                if np.isfinite(d).all() and np.isfinite(cov[j]).all()
+                else math.nan
+            )
+        seen = errors[observed[:, j], j]
         out.append(
             PlayerError(
                 event_id,
                 horizon,
                 ROLES.get(str(tr.group[c]), "unknown"),
                 float(errors[-1, j]),
-                float(np.nanmean(errors[:, j])),
+                float(seen.mean()),  # NaN when any observed frame has no finite prediction
                 m2,
+                int(c),
             )
         )
+    return out
+
+
+def population(rows: Sequence[PlayerError]) -> str:
+    """A digest of the scored (event, player) pairs: equal digests mean the same eligible population."""
+    keys = sorted((r.event, r.player) for r in rows)
+    return hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:16]
+
+
+def population_problems(
+    rows_by_future: dict[str, Sequence[PlayerError]], with_coverage: Sequence[str] = ()
+) -> list[str]:
+    """Why Check 2 cannot compare these futures: unequal (event, player) populations, non-finite errors, or some
+    players without a Mahalanobis² for a future in ``with_coverage``."""
+    out = []
+    digests = {name: population(rows) for name, rows in rows_by_future.items()}
+    if len(set(digests.values())) > 1:
+        out.append(f"futures scored on different players: {digests}")
+    for name, rows in rows_by_future.items():
+        if not rows:
+            out.append(f"{name}: no scored players")
+        bad = sum(not (math.isfinite(r.fde) and math.isfinite(r.ade)) for r in rows)
+        if bad:
+            out.append(f"{name}: {bad} of {len(rows)} observed players without a finite prediction")
+        if name in with_coverage:
+            missing = sum(not math.isfinite(r.mahalanobis_sq) for r in rows)
+            if 0 < missing < len(rows):  # none at all: the future has no covariance and the check waits
+                out.append(f"{name}: {missing} of {len(rows)} players without a finite Mahalanobis²")
     return out
 
 
@@ -475,10 +551,25 @@ def _cell(mask: np.ndarray, fde: np.ndarray, ade: np.ndarray) -> dict:
 
 
 def decide_movement_accuracy(
-    fde_model: float | None, fde_cv: float, fde_calibrated: float | None, coverage: float | None
+    fde_model: float | None,
+    fde_cv: float,
+    fde_calibrated: float | None,
+    coverage: float | None,
+    problems: Sequence[str] = (),
 ) -> tuple[str, list[str]]:
     """Pass when the model's FDE at 1-3 s is at least 40% below constant velocity's and 20% below calibrated
-    physics', and its 2-sigma coverage lies within 86% ± 4 points."""
+    physics', and its 2-sigma coverage lies within 86% ± 4 points. ``problems`` (``population_problems``) or a
+    non-finite number make the inputs invalid."""
+    nonfinite = [
+        n
+        for n, v in (("model", fde_model), ("constant velocity", fde_cv), ("calibrated physics", fde_calibrated))
+        if v is not None and not math.isfinite(v)
+    ]
+    if coverage is not None and not math.isfinite(coverage):
+        nonfinite.append("coverage")
+    problems = [*problems, *(f"{n}: FDE or coverage not finite" for n in nonfinite)]
+    if problems:
+        return INVALID, [f"invalid input: {p}" for p in problems]
     if fde_model is None or fde_calibrated is None or coverage is None:
         missing = [n for n, v in (("model", fde_model), ("calibrated physics", fde_calibrated)) if v is None]
         if fde_model is not None and coverage is None:
@@ -505,20 +596,23 @@ def _errors_job(args) -> list[PlayerError]:
 
 
 def run_movement_accuracy(events, specs: dict[str, str | None], workers: int) -> CheckResult:
-    summaries = {}
+    summaries, rows_by_future = {}, {}
     with ProcessPoolExecutor(workers) as ex:
         for name, spec in specs.items():
             if spec is None:
                 continue
             jobs = [(i, e, spec, name == "model") for i, e in enumerate(events)]
             rows = [r for part in ex.map(_errors_job, jobs, chunksize=16) for r in part]
+            rows_by_future[name] = rows
             summaries[name] = summarize_errors(rows)
+            summaries[name]["population"] = population(rows)
     fde = {n: s["fde_bar_band"] for n, s in summaries.items()}
     state, lines = decide_movement_accuracy(
         fde.get("model"),
         fde["constant_velocity"],
         fde.get("calibrated_physics"),
         summaries["model"]["coverage"] if "model" in summaries else None,
+        population_problems(rows_by_future, ("model",)),
     )
     return CheckResult(
         2,
@@ -535,9 +629,20 @@ def run_movement_accuracy(events, specs: dict[str, str | None], workers: int) ->
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def decide_movement_p(p_pass, p_move, y, groups) -> tuple[str, dict, list[str]]:
+def decide_movement_p(p_pass, p_move, y, groups, expected_groups=None) -> tuple[str, dict, list[str]]:
     """The movement-based ``P`` replaces the pass ``P`` only if its AUC gain and its Brier cut each have a paired
-    match-cluster bootstrap 95% CI above 0."""
+    match-cluster bootstrap 95% CI above 0. Both ``P`` must be finite probabilities on every row, ``y`` must hold
+    both outcomes, and every row needs a match identity (covering ``expected_groups``)."""
+    n = len(y)
+    problems = input_problems(
+        n,
+        probabilities={"pass P": p_pass, "movement P": p_move},
+        binary={"completed": y},
+        groups=groups,
+        expected_groups=expected_groups,
+    )
+    if problems:
+        return _invalid({"n": n}, problems)
     gain = auc_gain(p_move, p_pass, y, groups)
     cut = brier_cut(p_move, p_pass, y, groups)
     numbers = {"auc_gain": gain, "brier_cut": cut, "n": len(y)}
@@ -548,6 +653,10 @@ def decide_movement_p(p_pass, p_move, y, groups) -> tuple[str, dict, list[str]]:
 def decide_lookahead(v, v_look, own_shot, groups) -> tuple[str, dict, list[str]]:
     """Go when ``V_look`` beats ``V`` on AUC for an own shot within 10 s with a paired match-cluster bootstrap 95% CI
     above 0."""
+    n = len(own_shot)
+    problems = input_problems(n, finite={"V": v, "V_look": v_look}, binary={"own shot": own_shot}, groups=groups)
+    if problems:
+        return _invalid({"n": n}, problems)
     gain = auc_gain(v_look, v, own_shot, groups)
     return _state(gain.above_zero), {"auc_gain": gain, "n": len(own_shot)}, [f"AUC gain {gain.as_list()}"]
 
@@ -598,7 +707,10 @@ def _movement_p_job(args) -> tuple[float, float, bool]:
     return movement_pass_ps(fitted_engine(), q, resolve(factory_spec)(q), event.rp, delay)
 
 
-def run_movement_p(events, model: str | None, delay: float | None, workers: int) -> CheckResult:
+def run_movement_p(
+    events, model: str | None, delay: float | None, workers: int, matches: Sequence[str] | None = None
+) -> CheckResult:
+    """Check 3 on ``events``; ``matches`` (when given) must each supply passes."""
     bar = "movement P beats pass P on AUC and on Brier, each with a paired bootstrap 95% CI above 0"
     if model is None:
         return CheckResult(3, "P with the movement model", "waits", bar, log=["waits for a movement future: --model"])
@@ -609,7 +721,13 @@ def run_movement_p(events, model: str | None, delay: float | None, workers: int)
     moved = np.array([r[2] for r in rows], bool)
     y = np.array([e.rp.completed for e in events], float)
     groups = np.array([e.match_id for e in events])
-    state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y, groups)
+    ids = [(e.match_id, e.rp.frame, e.rp.passer) for e in events]
+    if len(set(ids)) < len(ids):
+        state, numbers, lines = _invalid({"n": len(ids)}, [f"{len(ids) - len(set(ids))} duplicate pass identities"])
+        return CheckResult(3, "P with the movement model", state, bar, numbers, lines)
+    state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y, groups, matches)
+    if state == INVALID:
+        return CheckResult(3, "P with the movement model", state, bar, numbers, lines)
     numbers["offside_would_move_without_the_freeze"] = int(moved.sum())
     lines += [f"diagnostic: on {int(moved.sum())} passes the chase would change an offside position (line frozen)"]
     numbers["by_match"] = {
@@ -644,11 +762,26 @@ def run_lookahead(path: Path) -> CheckResult:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def decide_value_gain(frame, true, model, y, oracle_go: bool = True) -> tuple[str, dict, list[str]]:
+def decide_value_gain(
+    frame, true, model, y, oracle_go: bool = True, groups=None, expected_groups=None
+) -> tuple[str, dict, list[str]]:
     """Pass when ``AUC(model) - AUC(frame)`` is at least half of ``AUC(true) - AUC(frame)``.
 
     With the oracle a no-go (or no oracle gain), ``V`` uses the frame at the pass and the check does not apply.
+    Every score must be finite and ``y`` must hold both outcomes; ``groups``, when given, must name a match on
+    every row and cover ``expected_groups``.
     """
+    n = len(y)
+    problems = input_problems(
+        n,
+        finite={"frame": frame, "true": true, "model": model},
+        binary={"outcome": y},
+        groups=groups,
+        expected_groups=expected_groups,
+        need_groups=expected_groups is not None,
+    )
+    if problems:
+        return _invalid({"n": n}, problems)
     y = np.asarray(y, bool)
     a_frame, a_true, a_model = (auc(np.asarray(x, float), y) for x in (frame, true, model))
     gain = a_true - a_frame
@@ -660,23 +793,37 @@ def decide_value_gain(frame, true, model, y, oracle_go: bool = True) -> tuple[st
     return _state(share >= bars.VALUE_GAIN_SHARE), numbers, [f"recovered {share:.3f} of the oracle gain"]
 
 
-def run_value_gain(path: Path) -> CheckResult:
+def file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run_value_gain(path: Path, matches: Sequence[str] | None = None) -> CheckResult:
     bar = "the new V recovers >= 50% of the oracle's AUC gain (own shot within 10 s, development passes)"
     if not path.exists():
         return CheckResult(4, "value gain", "waits", bar, log=[f"waits for session C: {path.name}"])
     d = json.loads(path.read_text())
-    v = d["development"]["v"]
+    dev = d["development"]
+    v = dev["v"]
+    groups = v.get("groups", dev.get("groups"))  # match identity of every development pass
     state, numbers, lines = decide_value_gain(
-        v["frame"], v["true"], v["model"], v["own_shot_10s"], d["oracle"]["v_go"]
+        v["frame"], v["true"], v["model"], v["own_shot_10s"], d["oracle"]["v_go"], groups, matches
     )
-    if "c" in d["development"]:
-        c = d["development"]["c"]
-        _, c_numbers, c_lines = decide_value_gain(
-            c["frame"], c["true"], c["model"], c["opp_shot_10s"], d["oracle"]["c_go"]
+    if groups is None:
+        state, numbers, lines = _invalid(numbers, ["groups: missing (no match identities)"])
+    if d["oracle"].get("c_go") and "c" not in dev:
+        state, numbers, lines = _invalid(numbers, ["c: the cost oracle is a go but no turnover rows are given"])
+    if "c" in dev:
+        c = dev["c"]
+        c_state, c_numbers, c_lines = decide_value_gain(
+            c["frame"], c["true"], c["model"], c["opp_shot_10s"], d["oracle"]["c_go"], c.get("groups", groups)
         )
         numbers["c_reported_only"] = c_numbers
         lines += [f"C (reported, no bar): {line}" for line in c_lines]
-    return CheckResult(4, "value gain", state, bar, numbers, lines)
+        if c_state == INVALID:
+            state = INVALID
+    return CheckResult(
+        4, "value gain", state, bar, numbers, lines, provenance={"inputs": {path.name: file_hash(path)}}
+    )
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -684,9 +831,58 @@ def run_value_gain(path: Path) -> CheckResult:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def decide_event_shares(shares: dict[str, dict]) -> tuple[str, dict, list[str]]:
+# The PRD's event shares (``event_shares.PASS_SHARES + SHOT_SHARES``; a test keeps the two lists equal).
+REQUIRED_EVENT_SHARES = (
+    "clean_interception",
+    "loose_recovery_own",
+    "out_of_play_pass",
+    "attacker_recovery_block_near",
+    "attacker_recovery_block_far",
+    "attacker_recovery_save_near",
+    "attacker_recovery_save_far",
+    "corner_after_shot",
+    "rebound_goal",
+)
+
+
+def event_share_problems(shares: dict[str, dict], matches: Sequence[str] | None = None) -> list[str]:
+    """Why ``shares`` cannot decide Check 5: a required share missing, a simulated share that is not a finite
+    probability, an empty or inconsistent denominator, a malformed CI, or per-match counts (the stratification) that
+    do not add up to the totals or name other matches than ``matches``."""
+    out = []
+    for name in REQUIRED_EVENT_SHARES:
+        s = shares.get(name)
+        if s is None:
+            out.append(f"{name}: missing")
+            continue
+        sim, k, n, ci = s.get("simulated"), s.get("measured_k"), s.get("measured_n"), s.get("ci")
+        if not isinstance(sim, (int, float)) or not math.isfinite(sim) or not 0 <= sim <= 1:
+            out.append(f"{name}: simulated share {sim!r} is not a probability")
+        if not isinstance(n, int) or not isinstance(k, int) or n <= 0 or not 0 <= k <= n:
+            out.append(f"{name}: measured {k!r} of {n!r} is not a share of a positive count")
+        ends = list(ci) if isinstance(ci, (list, tuple)) else []
+        if len(ends) != 2 or not all(isinstance(x, (int, float)) and math.isfinite(x) for x in ends):
+            out.append(f"{name}: CI {ci!r} is not two finite numbers")
+        elif not 0 <= ends[0] <= ends[1] <= 1:
+            out.append(f"{name}: CI {ci!r} is not an interval in [0, 1]")
+        by_match = s.get("by_match")
+        if not by_match:
+            out.append(f"{name}: no per-match counts")
+        else:
+            if [sum(c[0] for c in by_match.values()), sum(c[1] for c in by_match.values())] != [k, n]:
+                out.append(f"{name}: per-match counts do not add up to {k} of {n}")
+            if matches is not None and not set(by_match) <= set(matches):
+                out.append(f"{name}: counts from {sorted(set(by_match) - set(matches))}, outside the scope")
+    return out
+
+
+def decide_event_shares(shares: dict[str, dict], matches: Sequence[str] | None = None) -> tuple[str, dict, list[str]]:
     """Pass when every simulated share lies inside the match-cluster bootstrap 95% CI of its measured share (the
-    ``ci`` that ``event_shares`` writes)."""
+    ``ci`` that ``event_shares`` writes). Every share of ``REQUIRED_EVENT_SHARES`` must be present and well formed
+    (``event_share_problems``)."""
+    problems = event_share_problems(shares, matches)
+    if problems:
+        return _invalid({"shares": sorted(shares)}, problems)
     numbers, lines, ok = {}, [], True
     for name, s in sorted(shares.items()):
         lo, hi = s["ci"]
@@ -706,12 +902,14 @@ def decide_event_shares(shares: dict[str, dict]) -> tuple[str, dict, list[str]]:
     return _state(ok and bool(shares)), numbers, lines
 
 
-def run_event_shares(path: Path) -> CheckResult:
+def run_event_shares(path: Path, matches: Sequence[str] | None = None) -> CheckResult:
     bar = "every simulated event share inside the measured 95% CI (calibration matches)"
     if not path.exists():
         return CheckResult(5, "event shares", "waits", bar, log=[f"waits for session B: {path.name}"])
-    state, numbers, lines = decide_event_shares(json.loads(path.read_text())["shares"])
-    return CheckResult(5, "event shares", state, bar, numbers, lines)
+    state, numbers, lines = decide_event_shares(json.loads(path.read_text())["shares"], matches)
+    return CheckResult(
+        5, "event shares", state, bar, numbers, lines, provenance={"inputs": {path.name: file_hash(path)}}
+    )
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -959,9 +1157,15 @@ def by_match_means(values, groups) -> dict[str, float]:
     return {str(m): float(values[groups == m].mean()) for m in np.unique(groups)}
 
 
-def decide_anticipation(responses, groups, old_gaps=None) -> tuple[str, dict, list[str]]:
+def decide_anticipation(responses, groups, old_gaps=None, expected_groups=None) -> tuple[str, dict, list[str]]:
     """Pass when the upper end of the match-cluster bootstrap 95% CI of the mean ball-path response is below
-    ``ANTICIPATION_MAX_M``. The old gap is reported, never decides."""
+    ``ANTICIPATION_MAX_M``. The old gap is reported, never decides. Every response (and old gap) must be finite,
+    every row needs a match, and every match of ``expected_groups`` must supply rows."""
+    n = len(responses)
+    finite = {"response": responses} | ({} if old_gaps is None else {"old gap": old_gaps})
+    problems = input_problems(n, finite=finite, groups=groups, expected_groups=expected_groups)
+    if problems:
+        return _invalid({"n": n}, problems)
     responses = np.asarray(responses, float)
     ci = paired_bootstrap(lambda i: float(responses[i].mean()), len(responses), groups)
     numbers = {"mean_response_m": ci, "by_match": by_match_means(responses, groups), "n": len(responses)}
@@ -972,7 +1176,7 @@ def decide_anticipation(responses, groups, old_gaps=None) -> tuple[str, dict, li
         numbers["exploratory_old_gap_m"] = exp
         numbers["exploratory_old_gap_by_match"] = by_match_means(old_gaps, groups)
         lines.append(f"exploratory old gap {exp.as_list()} m (no bar)")
-    return _state(ci.high < bars.ANTICIPATION_MAX_M), numbers, lines
+    return _state(ci.high_below(bars.ANTICIPATION_MAX_M)), numbers, lines
 
 
 def _anticipation_job(args) -> tuple[float, float] | None:
@@ -991,17 +1195,46 @@ def anticipation_rows(events, spec: str, ex: ProcessPoolExecutor) -> tuple[np.nd
     )
 
 
-def run_anticipation(events, spec: str, workers: int) -> CheckResult:
+PLAUSIBILITY_SCORES = "plausibility_scores.json"  # the blind raters' {scene id: score}, beside the review key
+
+
+def combine_check_7(numerical: str, blind: str | None) -> str:
+    """Check 7's verdict: a pass needs both the numerical probe and the complete blind review; invalid input in
+    either is invalid; a failure in either fails; a numerical result without the blind review waits for it."""
+    states = [numerical] + ([] if blind is None else [blind])
+    if INVALID in states:
+        return INVALID
+    if "fail" in states:
+        return "fail"
+    return "pass" if blind == "pass" and numerical == "pass" else "waits"
+
+
+def run_anticipation(
+    events, spec: str, workers: int, out: Path | None = None, matches: Sequence[str] | None = None
+) -> CheckResult:
+    """Check 7: the numerical probe on ``events`` (every match of ``matches`` must supply rows) and the blind review
+    (``PLAUSIBILITY_SCORES`` and the review key under ``out``); a pass needs both (``combine_check_7``)."""
     with ProcessPoolExecutor(workers) as ex:
         responses, old_gaps, groups = anticipation_rows(events, spec, ex)
-    state, numbers, lines = decide_anticipation(responses, groups, old_gaps)
+    state, numbers, lines = decide_anticipation(responses, groups, old_gaps, matches)
     numbers["future"] = spec
+    numbers["numerical_state"] = state
+    blind = None
+    scores_path = None if out is None else out / PLAUSIBILITY_SCORES
+    if scores_path is not None and scores_path.exists():
+        key = json.loads((out / "plausibility_review_key.json").read_text())
+        blind, numbers["blind_review"], blind_lines = decide_plausibility(json.loads(scores_path.read_text()), key)
+        lines += [f"blind review: {line}" for line in blind_lines]
+    else:
+        lines.append("blind review: no ratings yet")
+    numbers["blind_state"] = blind
     return CheckResult(
         7,
-        "anticipation probe",
-        state,
+        "anticipation probe and blind review",
+        combine_check_7(state, blind),
         "defenders' displacement in 0.6 s toward a destination when the ball goes there minus when it goes to the "
-        "mirrored one: upper end of the 95% CI below 0.05 m (development passes)",
+        "mirrored one: upper end of the 95% CI below 0.05 m (development passes); blind review of all "
+        f"{bars.PLAUSIBILITY_SCENES} scenes within {bars.PLAUSIBILITY_MAX_GAP} points",
         numbers,
         lines,
     )
@@ -1036,8 +1269,34 @@ def export_plausibility(events, factory: Factory, out: Path, seed: int = 0) -> t
     return _write_pair(out / "plausibility_review.json", scenes, out / "plausibility_review_key.json", key)
 
 
+PLAUSIBILITY_RANGE = (1.0, 5.0)  # the raters' score scale
+
+
+def plausibility_problems(scores: dict[str, float], key: list[dict]) -> list[str]:
+    """Why the blind ratings cannot decide: a scene of the key without a score, a score for no scene of the key, a
+    score that is not a finite number on ``PLAUSIBILITY_RANGE``, or a key without both played and unplayed scenes."""
+    ids = {k["id"] for k in key}
+    out = []
+    missing, extra = sorted(ids - set(scores)), sorted(set(scores) - ids)
+    if missing:
+        out.append(f"{len(missing)} of {len(ids)} scenes not rated: {missing}")
+    if extra:
+        out.append(f"ratings for scenes outside the key: {extra}")
+    lo, hi = PLAUSIBILITY_RANGE
+    bad = sorted(i for i, v in scores.items() if not isinstance(v, (int, float)) or not lo <= float(v) <= hi)
+    if bad:
+        out.append(f"scores outside {lo:g} to {hi:g} or not numbers: {bad}")
+    if {k["played"] for k in key} != {True, False}:
+        out.append("the key needs both played and unplayed scenes")
+    return out
+
+
 def decide_plausibility(scores: dict[str, float], key: list[dict]) -> tuple[str, dict, list[str]]:
-    """Pass when the mean score of the unplayed responses lies within 0.5 points of the played mean."""
+    """Pass when the mean score of the unplayed responses lies within 0.5 points of the played mean. Every scene of
+    the key needs one valid score (``plausibility_problems``)."""
+    problems = plausibility_problems(scores, key)
+    if problems:
+        return _invalid({"rated": len(scores), "scenes": len(key)}, problems)
     played = {k["id"]: k["played"] for k in key}
     a = np.array([s for i, s in scores.items() if played[i]], float)
     b = np.array([s for i, s in scores.items() if not played[i]], float)
@@ -1373,8 +1632,18 @@ def future_row(events, spec: str, ex: ProcessPoolExecutor, workers: int, realism
     lo, hi = bars.FDE_BAR_BAND
     band = [r for r in rows if lo < r.horizon <= hi]
     responses, old_gaps, groups = anticipation_rows(events, spec, ex)
-    _, anticipation, _ = decide_anticipation(responses, groups, old_gaps)
+    a_state, anticipation, _ = decide_anticipation(responses, groups, old_gaps)
+    if a_state == INVALID:
+        anticipation = {
+            "mean_response_m": Interval(math.nan, math.nan, math.nan),
+            "by_match": {},
+            "exploratory_old_gap_m": Interval(math.nan, math.nan, math.nan),
+        }
     row = {
+        "population": population(rows),
+        "problems": population_problems({spec: rows}, () if spec in SCOREBOARD_BASELINES else (spec,))
+        + anticipation.get("invalid_input", [])
+        + ([] if a_state != INVALID else ["anticipation: invalid input"]),
         "fde_1_3s": summary["fde_bar_band"],
         "ade_1_3s": float(np.mean([r.ade for r in band])) if band else math.nan,
         "fde_by_band": {k: v["all"].get("fde") for k, v in summary["bands"].items()},
@@ -1404,14 +1673,22 @@ def scoreboard_verdicts(table: dict, model: str) -> dict:
     physics = table.get("calibrated_physics")
     if m is None:
         return {}
+    compared = {n: r for n, r in table.items() if n in (model, "constant_velocity", "calibrated_physics")}
+    problems = [f"{n}: {p}" for n, r in compared.items() for p in r.get("problems", [])]
+    digests = {n: r.get("population") for n, r in compared.items()}
+    if len(set(digests.values())) > 1:
+        problems.append(f"futures scored on different players: {digests}")
     acc, acc_lines = decide_movement_accuracy(
-        m["fde_1_3s"], cv["fde_1_3s"], physics["fde_1_3s"] if physics else None, m["coverage_2_sigma"]
+        m["fde_1_3s"], cv["fde_1_3s"], physics["fde_1_3s"] if physics else None, m["coverage_2_sigma"], problems
     )
     out = {"2_movement_accuracy": {"state": acc, "log": acc_lines}}
-    low, high = m["anticipation_response_m"][1:]
+    ci = Interval(*m["anticipation_response_m"])
     out["7_anticipation"] = {
-        "state": _state(high < bars.ANTICIPATION_MAX_M),
-        "log": [f"response CI [{low:.3f}, {high:.3f}] m (upper end < {bars.ANTICIPATION_MAX_M})"],
+        "state": INVALID if not ci.finite else _state(ci.high_below(bars.ANTICIPATION_MAX_M)),
+        "log": [
+            f"response CI [{ci.low:.3f}, {ci.high:.3f}] m (upper end < {bars.ANTICIPATION_MAX_M}); numerical "
+            "probe only, the blind review is Check 7's other half"
+        ],  # fmt: skip
     }
     if m.get("realism_auc") is not None:
         a, c = m["realism_auc"], cv.get("realism_auc")
@@ -1422,14 +1699,58 @@ def scoreboard_verdicts(table: dict, model: str) -> dict:
     return out
 
 
-def gate_files(out: Path) -> dict:
-    """State and log of the latest ``check_<n>.json`` of the checks the scoreboard does not recompute."""
+# The matches each recorded check must cover, and whether its model must be the scoreboard's movement model.
+GATE_SCOPES = {
+    3: td.SC_DEVELOPMENT,
+    4: td.SC_DEVELOPMENT,
+    5: td.IDSSE_MATCHES + td.SC_CALIBRATION,
+    8: td.SC_CALIBRATION,
+    9: td.SC_DEVELOPMENT,
+    10: td.SC_DEVELOPMENT,
+}
+MOVEMENT_MODEL_CHECKS = (3,)
+
+
+def record_problems(n: int, d: dict, model: str, revision: str) -> list[str]:
+    """Why a ``check_<n>.json`` record is not evidence for this scoreboard: no provenance, another source
+    revision, a smoke run, another scope than ``GATE_SCOPES[n]``, or (checks using the movement model) another
+    model."""
+    prov = d.get("provenance") or {}
+    if not prov:
+        return ["no provenance (model, source revision, scope)"]
+    out = []
+    if prov.get("revision") != revision or str(revision).endswith("-dirty") or revision == "unknown":
+        out.append(f"source revision {prov.get('revision')!r}, this checkout is {revision!r}")
+    if prov.get("smoke"):
+        out.append("a smoke run")
+    if sorted(prov.get("scope") or []) != sorted(GATE_SCOPES[n]):
+        out.append(f"scope {prov.get('scope')!r}, expected {list(GATE_SCOPES[n])}")
+    if not prov.get("model"):
+        out.append("no model")
+    elif n in MOVEMENT_MODEL_CHECKS and prov["model"] != model:
+        out.append(f"model {prov['model']!r}, the scoreboard's is {model!r}")
+    return out
+
+
+def gate_files(out: Path, model: str | None = None, revision: str | None = None) -> dict:
+    """State and log of the latest ``check_<n>.json`` of the checks the scoreboard does not recompute. A record that
+    fails ``record_problems`` shows as ``stale`` with its reasons, never with its own state."""
+    revision = source_revision() if revision is None else revision
     got = {}
     for n in GATE_FILES:
         path = out / f"check_{n}.json"
         if path.exists():
             d = json.loads(path.read_text())
-            got[str(n)] = {"name": d["name"], "state": d["state"], "log": d["log"]}
+            problems = record_problems(n, d, model or "", revision)
+            if problems:
+                got[str(n)] = {
+                    "name": d.get("name", "?"),
+                    "state": "stale",
+                    "log": problems,
+                    "recorded": d.get("state"),
+                }
+            else:
+                got[str(n)] = {"name": d["name"], "state": d["state"], "log": d["log"], "provenance": d["provenance"]}
     return got
 
 
@@ -1520,11 +1841,13 @@ def run_scoreboard(scope: str, model: str, workers: int, out: Path, limit: int |
         "model": model,
         "futures": table,
         "verdicts": scoreboard_verdicts(table, model) if model not in SCOREBOARD_BASELINES else {},
-        "gate_files": gate_files(out),
+        "gate_files": gate_files(out, model),
         "missing": [f for f in (*SCOREBOARD_BASELINES, model) if f not in table],
+        "revision": source_revision(),
+        "smoke": limit is not None,
     }
     out.mkdir(parents=True, exist_ok=True)
-    stem = out / f"scoreboard_{scope}_{model.replace(':', '_')}"
+    stem = out / f"scoreboard_{scope}_{model.replace(':', '_')}{'_smoke' if limit else ''}"
     stem.with_suffix(".json").write_text(json.dumps(board, indent=1, default=_json_default) + "\n")
     stem.with_suffix(".md").write_text(scoreboard_markdown(board))
     return board
@@ -1533,6 +1856,31 @@ def run_scoreboard(scope: str, model: str, workers: int, out: Path, limit: int |
 # --------------------------------------------------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------------------------------------------------
+
+
+# What each check's record names as its model (``CheckResult.provenance``) and the matches it covers.
+CHECK_MODEL = {
+    2: lambda a: a.model,
+    3: lambda a: a.model,
+    4: lambda a: "value_gain.json",
+    5: lambda a: "event_shares.json",
+    6: lambda a: a.future,
+    7: lambda a: a.future,
+    8: lambda a: a.label or "label_engine",
+    9: lambda a: str(a.lookahead),
+    10: lambda a: a.label or "label_engine",
+}
+CHECK_SCOPE = {
+    2: td.SC_DEVELOPMENT,
+    3: td.SC_DEVELOPMENT,
+    4: td.SC_DEVELOPMENT,
+    5: td.IDSSE_MATCHES + td.SC_CALIBRATION,
+    6: REALISM_MATCHES,
+    7: td.SC_DEVELOPMENT,
+    8: td.SC_CALIBRATION,
+    9: td.SC_DEVELOPMENT,
+    10: td.SC_DEVELOPMENT,
+}
 
 
 def _say(text: str) -> None:
@@ -1560,6 +1908,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--out", type=Path, default=OUT)
     args = ap.parse_args(argv)
     start = time.time()
+    smoke = args.limit is not None
 
     def events(matches):
         got = load_events(matches)
@@ -1584,15 +1933,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         }
         result = run_movement_accuracy(events(td.SC_DEVELOPMENT), specs, args.workers)
     elif c == "3":
-        result = run_movement_p(load_passes(td.SC_DEVELOPMENT), args.model, args.delay, args.workers)
+        passes = load_passes(td.SC_DEVELOPMENT)
+        passes = passes[: args.limit] if args.limit else passes
+        result = run_movement_p(passes, args.model, args.delay, args.workers, None if smoke else td.SC_DEVELOPMENT)
     elif c == "4":
-        result = run_value_gain(args.out / "value_gain.json")
+        result = run_value_gain(args.out / "value_gain.json", td.SC_DEVELOPMENT)
     elif c == "5":
-        result = run_event_shares(args.out / "event_shares.json")
+        result = run_event_shares(args.out / "event_shares.json", td.IDSSE_MATCHES + td.SC_CALIBRATION)
     elif c == "6":
         result = run_realism(args.out, args.future)
     elif c == "7":
-        result = run_anticipation(events(td.SC_DEVELOPMENT), args.future, args.workers)
+        if args.future in BUILT_IN:
+            ap.error(f"check 7 needs a movement --future: {args.future} ignores the ball path and passes trivially")
+        dev = None if smoke else td.SC_DEVELOPMENT
+        result = run_anticipation(events(td.SC_DEVELOPMENT), args.future, args.workers, args.out, dev)
     elif c == "8":
         result = run_crn(events(td.SC_CALIBRATION), args.label, args.workers)
     elif c == "9":
@@ -1610,7 +1964,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         for p in (*export_ghost_test(calib, factory, args.out), *export_plausibility(calib, factory, args.out)):
             _say(f"wrote {p}")
         return
-    path = result.write(args.out)
+    result.provenance = {
+        "model": CHECK_MODEL.get(int(c), lambda a: None)(args),
+        "scope": list(CHECK_SCOPE[int(c)]),
+        **result.provenance,
+    }
+    path = result.write(args.out, smoke)
     _say(f"check {result.check} {result.name}: {result.state} ({time.time() - start:.0f}s) -> {path}")
     for line in result.log:
         _say(f"  {line}")
