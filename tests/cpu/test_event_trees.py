@@ -629,6 +629,21 @@ def test_a_deflected_ball_bounces_off_the_post(end):
     assert back * vx < 0  # it travels back into the pitch
 
 
+@pytest.mark.parametrize("end", ["far", "own"])
+def test_a_ball_running_along_the_goal_line_meets_the_post(end):
+    """A ball rolling parallel to the goal line inside the pitch, 0.10 m from the post axis (reach 0.17 m), never
+    crosses the line but still meets the post and comes back off it."""
+    consts, cc = EngineConstants(), ContactConstants()
+    x0 = PITCH_X - 0.10 if end == "far" else 0.10
+    at, v = [[x0, POST_Y[0] - 5.0, 0.0]], [[0.0, 15.0, 0.0]]
+    straight = deflected_paths(at, v, consts).pos[0]
+    assert straight[:, 1].max() > POST_Y[0] + 1.0 and np.ptp(straight[:, 0]) < 1e-6
+    bounced = deflected_paths(at, v, consts, cc).pos[0]
+    gap = np.sqrt((POST_RADIUS + BALL_RADIUS) ** 2 - 0.10**2)
+    assert bounced[:, 1].max() <= POST_Y[0] - gap + 0.05
+    assert bounced[-1, 1] < bounced[:, 1].max() - 0.5  # it travels back
+
+
 def test_deflection_table_matches_direct_integration():
     """Every outgoing direction, a ball sent almost straight up or down off the bar included: the table keeps its
     flight, never a flat run at the full speed."""
