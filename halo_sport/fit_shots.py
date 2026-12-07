@@ -72,15 +72,16 @@ IDSSE_OUTCOME = {
 # The likelihood floor of one outcome.
 PROB_FLOOR = 1e-4
 FIT_GRID = {
-    "shot_spread_base": (0.1, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.25, 1.6, 2.0, 2.5, 3.2),
-    "shot_spread_per_metre": (0.01, 0.02, 0.035, 0.05, 0.07, 0.09, 0.12, 0.16, 0.2),
-    "keeper_reaction": (0.1, 0.15, 0.2, 0.25, 0.3),
-    "keeper_timing_scale": (0.08, 0.15, 0.25, 0.35, 0.5, 0.7, 0.9, 1.2, 1.6),
-    "keeper_dive_reach": (1.6, 2.0, 2.4, 2.75, 3.1, 3.5, 4.0),
-    "keeper_dive_time": (0.5, 0.55, 0.7, 0.85, 1.0),
-    "block_reach": (0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.2),
-    "block_reaction": (0.1, 0.15, 0.25, 0.35, 0.5),
-    "block_timing_scale": (0.05, 0.1, 0.2, 0.3, 0.45, 0.6),
+    "keeper_timing_scale": (0.25, 0.35, 0.5, 0.65, 0.75),
+    "keeper_beyond_speed": (2.5, 3.5, 4.5, 5.5),
+    "keeper_dive_reach": (2.0, 2.4, 2.75, 3.1),
+    "keeper_dive_time": (0.5, 0.55, 0.7, 0.85),
+    "keeper_reaction": (0.15, 0.2, 0.25),
+    "shot_spread_base": (0.1, 0.2, 0.3, 0.45, 0.6),
+    "shot_spread_per_metre": (0.04, 0.07, 0.10, 0.13, 0.16, 0.20),
+    "block_reach": (0.1, 0.2, 0.3, 0.5, 0.7, 0.9),
+    "block_reaction": (0.1, 0.15, 0.25),
+    "block_timing_scale": (0.1, 0.2, 0.3, 0.45),
 }
 
 

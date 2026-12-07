@@ -1279,18 +1279,28 @@ def integrate_flight(
     return Trajectories(out_pos, out_speed, out_bounce, landing, out_count)
 
 
-@cache
-def launch_table(ball_name: str, consts: EngineConstants) -> tuple[np.ndarray, Trajectories]:
-    """Every launch of one ball type on its 1 m/s speed grid and its angle grid: ``(speed, angle)`` rows and paths.
+def _flight_key(consts: EngineConstants) -> tuple[float, float, float, float, float]:
+    """The subset of ``EngineConstants`` that ball-flight integration reads."""
+    return (consts.cd_slow, consts.cd_fast, consts.cd_switch_speed, consts.cd_switch_width, consts.mu_roll)
 
-    Cached per ball type and constants, so a decision only rotates and scales paths that are already integrated.
-    """
+
+@cache
+def _launch_table_cached(ball_name: str, fkey: tuple[float, float, float, float, float]) -> tuple[np.ndarray, Trajectories]:
     ball = BALL_TYPES[ball_name]
+    consts = EngineConstants(cd_slow=fkey[0], cd_fast=fkey[1], cd_switch_speed=fkey[2], cd_switch_width=fkey[3], mu_roll=fkey[4])
     speeds = np.arange(ball.speeds[0], ball.speeds[1] + 1e-9, 1.0)
     angles = np.arange(ball.angles[0], ball.angles[1] + 1e-9, ball.angle_step)
     grid = np.array([(s, a) for s in speeds for a in angles], float)
     spin = _spin_vectors(ball.spin_kind, ball.spin_rps, len(grid))
     return grid, integrate_flight(grid[:, 0], grid[:, 1], spin, ball, consts)
+
+
+def launch_table(ball_name: str, consts: EngineConstants) -> tuple[np.ndarray, Trajectories]:
+    """Every launch of one ball type on its 1 m/s speed grid and its angle grid: ``(speed, angle)`` rows and paths.
+
+    Cached per ball type and flight constants, so a decision only rotates and scales paths that are already integrated.
+    """
+    return _launch_table_cached(ball_name, _flight_key(consts))
 
 
 def same_side_of_bar(z: np.ndarray, aim_z) -> np.ndarray:
@@ -1300,12 +1310,17 @@ def same_side_of_bar(z: np.ndarray, aim_z) -> np.ndarray:
 
 
 @cache
+def _shot_angle_table_cached(ball_name: str, speed: float, fkey: tuple[float, float, float, float, float]) -> Trajectories:
+    ball = BALL_TYPES[ball_name]
+    consts = EngineConstants(cd_slow=fkey[0], cd_fast=fkey[1], cd_switch_speed=fkey[2], cd_switch_width=fkey[3], mu_roll=fkey[4])
+    spin = _spin_vectors(ball.spin_kind, ball.spin_rps, len(SHOT_NODE_ANGLES))
+    return integrate_flight(np.full(len(SHOT_NODE_ANGLES), speed), SHOT_NODE_ANGLES, spin, ball, consts)
+
+
 def shot_angle_table(ball_name: str, speed: float, consts: EngineConstants) -> Trajectories:
     """Launches of a shot type at one speed on a fine angle grid (``SHOT_NODE_ANGLES``): an execution error can send
     the ball steeper than the type's own angles."""
-    ball = BALL_TYPES[ball_name]
-    spin = _spin_vectors(ball.spin_kind, ball.spin_rps, len(SHOT_NODE_ANGLES))
-    return integrate_flight(np.full(len(SHOT_NODE_ANGLES), speed), SHOT_NODE_ANGLES, spin, ball, consts)
+    return _shot_angle_table_cached(ball_name, speed, _flight_key(consts))
 
 
 def _distance_along(path: np.ndarray) -> np.ndarray:
@@ -1313,9 +1328,9 @@ def _distance_along(path: np.ndarray) -> np.ndarray:
 
 
 @cache
-def _shot_launch_meta(ball_name: str, consts: EngineConstants):
+def _shot_launch_meta_cached(ball_name: str, fkey: tuple[float, float, float, float, float]):
     """Cached monotone-distance lookup + speed groups for ``Engine._shot_paths``."""
-    grid, traj = launch_table(ball_name, consts)
+    grid, traj = _launch_table_cached(ball_name, fkey)
     pos = traj.pos
     n_grid, n_samples = pos.shape[:2]
     d = np.maximum.accumulate(_distance_along(pos), axis=1)
@@ -1332,15 +1347,25 @@ def _shot_launch_meta(ball_name: str, consts: EngineConstants):
     return flat_d, flat_z, stride, n_grid, n_samples, speed_groups
 
 
+def _shot_launch_meta(ball_name: str, consts: EngineConstants):
+    return _shot_launch_meta_cached(ball_name, _flight_key(consts))
+
+
 @cache
+def _shot_angle_lookup_cached(
+    ball_name: str, speed: float, fkey: tuple[float, float, float, float, float]
+) -> tuple[np.ndarray, np.ndarray, float]:
+    pos = _shot_angle_table_cached(ball_name, speed, fkey).pos
+    d = _distance_along(pos)
+    stride = float(d.max()) + 1.0
+    return (d + stride * np.arange(len(d))[:, None]).ravel(), np.ascontiguousarray(pos[..., 2]).ravel(), stride
+
+
 def _shot_angle_lookup(ball_name: str, speed: float, consts: EngineConstants) -> tuple[np.ndarray, np.ndarray, float]:
     """``shot_angle_table`` flattened for a search of all angles at once: horizontal distance along each launch,
     offset per launch by ``stride`` so the flat array stays sorted (every distance is non-decreasing along a
     launch), the heights, and the stride."""
-    pos = shot_angle_table(ball_name, speed, consts).pos
-    d = _distance_along(pos)
-    stride = float(d.max()) + 1.0
-    return (d + stride * np.arange(len(d))[:, None]).ravel(), np.ascontiguousarray(pos[..., 2]).ravel(), stride
+    return _shot_angle_lookup_cached(ball_name, speed, _flight_key(consts))
 
 
 def shot_node_paths(
@@ -2047,9 +2072,9 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     k1 = np.maximum(cross, 1)
     k0 = k1 - 1
     x0, x1 = xy[rows, k0, 0], xy[rows, k1, 0]
-    frac = np.clip((PITCH_X - x0) / np.maximum(x1 - x0, 1e-9), 0, 1)
-    y_goal = xy[rows, k0, 1] + frac * (xy[rows, k1, 1] - xy[rows, k0, 1])
-    z_goal = z[rows, k0] + frac * (z[rows, k1] - z[rows, k0])
+    frac_goal = np.clip((PITCH_X - x0) / np.maximum(x1 - x0, 1e-9), 0, 1)
+    y_goal = xy[rows, k0, 1] + frac_goal * (xy[rows, k1, 1] - xy[rows, k0, 1])
+    z_goal = z[rows, k0] + frac_goal * (z[rows, k1] - z[rows, k0])
     on_target = crosses & (np.abs(y_goal - GOAL_Y) <= GOAL_INNER_HALF_WIDTH) & (z_goal <= GOAL_INNER_HEIGHT)
 
     # A block needs a sample before the goal line: read only up to the latest crossing.
@@ -2101,22 +2126,61 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     save_t = np.zeros(n)
     if dfn.is_gk.any():
         gk = dfn.pos[np.argmax(dfn.is_gk)]
-        d_gk = gk[0] - xy[..., 0]
+        # The keeper dives perpendicular to the shooter-keeper axis (reduces to x = gk[0] for central shots).
+        ax0 = float(gk[0] - xy[0, 0, 0])
+        ay0 = float(gk[1] - xy[0, 0, 1])
+        if n == 1 or (xy[:, 0, 0] == xy[0, 0, 0]).all() and (xy[:, 0, 1] == xy[0, 0, 1]).all():
+            alen0 = math.hypot(ax0, ay0)
+            if alen0 > 1e-6 and ax0 > 0.0:
+                ux0, uy0 = ax0 / alen0, ay0 / alen0
+            else:
+                ux0, uy0 = 1.0, 0.0
+            if uy0 == 0.0:
+                d_gk = gk[0] - xy[..., 0]
+            else:
+                d_gk = (gk[0] - xy[..., 0]) * ux0 + (gk[1] - xy[..., 1]) * uy0
+        else:
+            axis = gk[None] - xy[:, 0]
+            alen = np.hypot(axis[:, 0], axis[:, 1])
+            valid_axis = (alen > 1e-6) & (axis[:, 0] > 0.0)
+            ux = np.where(valid_axis, axis[:, 0] / np.where(valid_axis, alen, 1.0), 1.0)
+            uy = np.where(valid_axis, axis[:, 1] / np.where(valid_axis, alen, 1.0), 0.0)
+            d_gk = (gk[0] - xy[..., 0]) * ux[:, None] + (gk[1] - xy[..., 1]) * uy[:, None]
         g = np.argmax(d_gk <= 0, axis=1)
-        reaches = (d_gk <= 0).any(axis=1) & (gk[0] > xy[:, 0, 0])
-        # The crossing of the keeper's line, between the last sample before it and the first past it.
+        reaches = (d_gk <= 0).any(axis=1) & (d_gk[:, 0] > 0)
+        # The crossing of the keeper's plane, between the last sample before it and the first past it.
         g0 = np.maximum(g - 1, 0)
         before, after = d_gk[rows, g0], d_gk[rows, g]
         frac = np.clip(before / np.maximum(before - after, 1e-9), 0, 1)[:, None]
         save_at = paths[rows, g0] + frac * (paths[rows, g] - paths[rows, g0])
         save_t = SAMPLE_TIMES[g0] + frac[:, 0] * (SAMPLE_TIMES[g] - SAMPLE_TIMES[g0])
-        need = keeper_need_time(save_at[:, 1] - gk[1], consts) + keeper_delay
+        reaches = reaches & (save_at[:, 0] <= PITCH_X + 1e-6)
+        lat = np.hypot(save_at[:, 0] - gk[0], save_at[:, 1] - gk[1])
+        need = keeper_need_time(lat, consts) + keeper_delay
         save = np.where(
             reaches & (save_at[:, 2] <= consts.keeper_reach_height),
             _logistic(save_t - need, consts.keeper_timing_scale),
             0.0,
         )
         save_k = np.where(reaches, g, -1)
+        # An off-line keeper can retreat to the goal line to catch a dipping shot that flies over his head.
+        if gk[0] < PITCH_X:
+            ret_ok = crosses & (z_goal <= consts.keeper_reach_height)
+            if ret_ok.any():
+                t_goal = SAMPLE_TIMES[k0] + frac_goal * (SAMPLE_TIMES[k1] - SAMPLE_TIMES[k0])
+                need_ret = (
+                    keeper_need_time(y_goal - gk[1], consts)
+                    + (PITCH_X - gk[0]) / consts.keeper_beyond_speed
+                    + keeper_delay
+                )
+                save_ret = np.where(ret_ok, _logistic(t_goal - need_ret, consts.keeper_timing_scale), 0.0)
+                use_ret = save_ret > save
+                if use_ret.any():
+                    save = np.where(use_ret, save_ret, save)
+                    save_t = np.where(use_ret, t_goal, save_t)
+                    save_k = np.where(use_ret, cross, save_k)
+                    goal_at = np.column_stack([np.full(n, PITCH_X), y_goal, z_goal])
+                    save_at = np.where(use_ret[:, None], goal_at, save_at)
     # A shot going wide meets the same blockers and the same keeper: a touch deflects it, on target or not.
     p = on_target * (1 - block) * (1 - save)
     return ShotOutcome(
@@ -2966,37 +3030,49 @@ class Engine:
         aim, launch, sigma, on_target = aim_of[pick], grid[int(rows[pick])], spread[pick], share[pick]
 
         # The spread over the goal plane: nodes inside the goal mouth, and nodes on the share off target.
-        ys, _ = truncated_nodes(aim[0], sigma, GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH)
+        lo, hi = GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH
+        ys, inside = truncated_nodes(aim[0], sigma, lo, hi)
         zs, _ = truncated_nodes(aim[1], sigma, -math.inf, GOAL_INNER_HEIGHT)
-        # The off-target share on its own nodes, so blockers and the keeper can touch a shot going wide.
-        nodes = [
-            ((float(ys[i]), float(zs[j])), w) for (i, j), w in zip(QUAD_INDEX, QUAD_WEIGHTS * on_target, strict=True)
-        ]
-        nodes += off_target_nodes(aim, sigma)
-        # Each node is the chosen launch speed solved for its own crossing; a node no angle reaches is a miss.
-        node_aims = np.array([(y, max(0.05, z)) for (y, z), _ in nodes])
-        node_w = np.array([w for _, w in nodes], float)
+        ys_l, mass_l = truncated_nodes(aim[0], sigma, -math.inf, lo)
+        ys_r, mass_r = truncated_nodes(aim[0], sigma, hi, math.inf)
+        zs_o, over = truncated_nodes(aim[1], sigma, GOAL_INNER_HEIGHT, math.inf)
+        # 9 on-target nodes + 6 beside-post nodes + 3 over-bar nodes = 18 nodes (exact match to off_target_nodes).
+        node_aims = np.empty((18, 2), float)
+        node_w = np.empty(18, float)
+        node_aims[:9, 0] = np.repeat(ys, 3)
+        node_aims[:9, 1] = np.tile(np.maximum(0.05, zs), 3)
+        node_w[:9] = QUAD_WEIGHTS * on_target
+        aim_z_clamped = max(0.05, float(aim[1]))
+        node_aims[9:12, 0] = ys_l
+        node_aims[9:12, 1] = aim_z_clamped
+        node_w[9:12] = GH_WEIGHTS * mass_l
+        node_aims[12:15, 0] = ys_r
+        node_aims[12:15, 1] = aim_z_clamped
+        node_w[12:15] = GH_WEIGHTS * mass_r
+        node_aims[15:18, 0] = ys
+        node_aims[15:18, 1] = max(0.05, float(zs_o[1]))
+        node_w[15:18] = GH_WEIGHTS * (float(inside) * float(over))
         paths, found = shot_node_paths(ball.name, launch[0], origin, node_aims, consts)
         missed = float(node_w[~found].sum())
-        q_paths, weights = list(paths[found]), list(node_w[found])
+        kept_paths = paths[found]
+        kept_w = node_w[found]
         modes = {"off_target": missed, "blocked": 0.0, "saved": 0.0}
         p = 0.0
         out = None
-        if q_paths:
-            out = evaluate_shots(scene, np.stack(q_paths), consts, keeper_delay=keeper_delay)
-            w = np.array(weights)
-            p = float(w @ out.p)
-            modes["off_target"] += float(w @ out.off_target)
-            modes["blocked"] = float(w @ out.blocked)
-            modes["saved"] = float(w @ out.saved)
+        if len(kept_paths):
+            out = evaluate_shots(scene, kept_paths, consts, keeper_delay=keeper_delay)
+            p = float(kept_w @ out.p)
+            modes["off_target"] += float(kept_w @ out.off_target)
+            modes["blocked"] = float(kept_w @ out.blocked)
+            modes["saved"] = float(kept_w @ out.saved)
         # The calibration map moves P; the failure modes keep their shares of what is left.
         raw = p
         p = calibrated_p(raw, consts.shot_p_map)
         if raw < 1.0:
             modes = {k: v * (1.0 - p) / (1.0 - raw) for k, v in modes.items()}
         shot = ShotContext(
-            np.stack(q_paths) if q_paths else np.zeros((0, N_SAMPLES, 3)),
-            np.array(weights),
+            kept_paths if len(kept_paths) else np.zeros((0, N_SAMPLES, 3)),
+            kept_w,
             out,
             missed,
             (float(aim[0]), float(aim[1])),

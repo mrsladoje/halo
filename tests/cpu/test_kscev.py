@@ -385,6 +385,41 @@ def test_the_keeper_meets_the_ball_where_and_when_it_crosses_his_line(engine):
     assert out.saved[0] == pytest.approx(expected * (1 - out.blocked[0]))
 
 
+def test_keeper_dives_perpendicular_to_angled_shot_axis(engine):
+    """On an angled shot, the keeper meets the ball on the plane perpendicular to the shooter-keeper axis rather than
+    inflating dive distance onto x = gk_x."""
+    t = SAMPLE_TIMES[:N_SAMPLES]
+    origin = np.array([100.0, 44.0])
+    target = np.array([PITCH_X, GOAL_Y - 2.0])
+    d = target - origin
+    u_shot = d / np.hypot(*d)
+    xy = origin[None] + (20.0 * t)[:, None] * u_shot[None]
+    path = np.column_stack([xy, np.full(N_SAMPLES, 0.5)])[None]
+    # Keeper stands cutting down the angle near the shot line.
+    gk = np.array([103.5, 36.5])
+    scene = Scene(Team.build([origin]), Team.build([(20.0, 60.0), gk], gk=1), 0)
+    out = evaluate_shots(scene, path, engine.consts)
+    axis = gk - origin
+    # Crossing lies on the perpendicular plane through gk: (save_at[:2] - gk) . axis == 0.
+    assert float((out.save_at[0, :2] - gk) @ axis) == pytest.approx(0.0, abs=1e-6)
+    assert out.saved[0] > 0.5
+
+
+def test_off_line_keeper_retreats_to_goal_line_for_dipping_lob():
+    """A slow dipping shot that passes over an off-line keeper's reach height before dropping under the bar can still
+    be saved by retreating to the goal line."""
+    t = SAMPLE_TIMES[:N_SAMPLES]
+    # 25 m shot travelling at 16 m/s: crosses x = 101 at z = 3.0 (> 2.6 m) and drops to z = 1.6 at x = 105 (t ~ 1.56 s).
+    x = 80.0 + 16.0 * t
+    z = np.maximum(0.0, 3.0 - 0.35 * (x - 101.0))
+    path = np.stack([x, np.full(N_SAMPLES, GOAL_Y + 1.0), z], axis=-1)[None]
+    scene = Scene(Team.build([(80.0, GOAL_Y)]), Team.build([(20.0, 60.0), (101.0, GOAL_Y)], gk=1), 0)
+    out = evaluate_shots(scene, path, load_fitted_constants())
+    assert out.saved[0] > 0.5
+    assert out.save_at[0, 0] == pytest.approx(PITCH_X)
+    assert out.save_k[0] >= 0
+
+
 @pytest.mark.parametrize("aim_z", [0.5, 1.8, 3.5, 6.0])
 def test_a_spread_node_crosses_at_the_height_it_asks_for(aim_z):
     """A node above the bar never borrows a low path: its path crosses the line at its own height."""
