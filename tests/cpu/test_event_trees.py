@@ -6,6 +6,7 @@ import time
 import numpy as np
 import pytest
 
+from halo_sport import event_trees
 from halo_sport.contacts import (
     BALL_RADIUS,
     POST_RADIUS,
@@ -322,3 +323,17 @@ TREE_COST_RATIO = 1.75
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_pass_cost_stays_within_the_value_cap(monkeypatch):
+    """A loose ball raced into our own net costs 100; the conditional pass cost is still at most ``value_cap``."""
+    scene = _scene(
+        [(20.0, 34.0), (45.0, 34.0), (31.0, 37.0), (31.0, 31.0), (1.0, GOAL_Y)],
+        [(30.0, 34.5), (100.0, 60.0), (104.0, GOAL_Y)],
+        att_gk=4,
+        def_gk=2,
+    )
+    monkeypatch.setattr(event_trees, "race_cost", lambda *a, **k: 100.0)
+    monkeypatch.setattr(event_trees.branch_costs, "cost_opp", lambda f, pts, *a, **k: np.full(len(pts), 100.0))
+    label = tree_engine().label_option(scene, Option("ground", (45.0, 34.0)))
+    assert label.c == pytest.approx(EngineConstants().value_cap)

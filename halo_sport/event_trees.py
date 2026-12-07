@@ -670,7 +670,8 @@ class EventTrees:
             if loose > 1e-9:
                 cost += loose * race_cost(trees.race.rows(*trees.spans[j]), "pass", consts, model)
                 total += loose
-            out[j] = max(0.0, cost / total) if total > 1e-12 else 0.0
+            # A conditional cost lies in [0, value_cap], as every turnover cost does; a race into a net can exceed it.
+            out[j] = min(consts.value_cap, max(0.0, cost / total)) if total > 1e-12 else 0.0
         return out
 
     def pass_trees(
