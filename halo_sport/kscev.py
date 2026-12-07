@@ -31,8 +31,9 @@ GOAL_VALUE = 100.0
 BALL_MASS = 0.43
 BALL_RADIUS = 0.11
 BALL_AREA = math.pi * BALL_RADIUS**2
-# A ball crosses between the posts when its centre is this close to the goal centre.
+# The whole ball crosses between the posts and under the bar when its centre is inside these bounds.
 GOAL_INNER_HALF_WIDTH = GOAL_HALF_WIDTH - BALL_RADIUS
+GOAL_INNER_HEIGHT = CROSSBAR - BALL_RADIUS
 AIR_DENSITY = 1.2
 GRAVITY = 9.81
 
@@ -1030,7 +1031,7 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     frac = np.clip((PITCH_X - x0) / np.maximum(x1 - x0, 1e-9), 0, 1)
     y_goal = xy[rows, k0, 1] + frac * (xy[rows, k1, 1] - xy[rows, k0, 1])
     z_goal = z[rows, k0] + frac * (z[rows, k1] - z[rows, k0])
-    on_target = crosses & (np.abs(y_goal - GOAL_Y) <= GOAL_INNER_HALF_WIDTH) & (z_goal <= CROSSBAR)
+    on_target = crosses & (np.abs(y_goal - GOAL_Y) <= GOAL_INNER_HALF_WIDTH) & (z_goal <= GOAL_INNER_HEIGHT)
 
     t = SAMPLE_TIMES[None, : paths.shape[1]]
     before_goal = (np.arange(paths.shape[1])[None] < cross[:, None]) | ~crosses[:, None]
@@ -1077,7 +1078,7 @@ def on_target_share(aim: tuple[float, float], sigma: float) -> float:
     lateral = normal_cdf((GOAL_Y + GOAL_INNER_HALF_WIDTH - aim[0]) / sigma) - normal_cdf(
         (GOAL_Y - GOAL_INNER_HALF_WIDTH - aim[0]) / sigma
     )
-    return float(lateral * normal_cdf((CROSSBAR - aim[1]) / sigma))
+    return float(lateral * normal_cdf((GOAL_INNER_HEIGHT - aim[1]) / sigma))
 
 
 def off_target_nodes(aim: tuple[float, float], sigma: float) -> list[tuple[tuple[float, float], float]]:
@@ -1090,7 +1091,7 @@ def off_target_nodes(aim: tuple[float, float], sigma: float) -> list[tuple[tuple
         ys, mass = truncated_nodes(aim[0], sigma, a, b)
         out += [((float(y), aim[1]), float(w * mass)) for y, w in zip(ys, GH_WEIGHTS, strict=True)]
     ys, inside = truncated_nodes(aim[0], sigma, lo, hi)
-    zs, over = truncated_nodes(aim[1], sigma, CROSSBAR, math.inf)
+    zs, over = truncated_nodes(aim[1], sigma, GOAL_INNER_HEIGHT, math.inf)
     out += [((float(y), float(zs[1])), float(w * inside * over)) for y, w in zip(ys, GH_WEIGHTS, strict=True)]
     return out
 
@@ -1565,7 +1566,7 @@ class Engine:
 
         # The spread over the goal plane: nodes inside the goal mouth, and nodes on the share off target.
         ys, _ = truncated_nodes(aim[0], sigma, GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH)
-        zs, _ = truncated_nodes(aim[1], sigma, -math.inf, CROSSBAR)
+        zs, _ = truncated_nodes(aim[1], sigma, -math.inf, GOAL_INNER_HEIGHT)
         # The off-target share on its own nodes, so blockers and the keeper can touch a shot going wide.
         nodes = [
             ((float(ys[i]), float(zs[j])), w) for (i, j), w in zip(QUAD_INDEX, QUAD_WEIGHTS * on_target, strict=True)

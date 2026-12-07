@@ -11,6 +11,7 @@ from halo_sport.kscev import (
     BALL_TYPES,
     CROSSBAR,
     GOAL_HALF_WIDTH,
+    GOAL_INNER_HEIGHT,
     GOAL_Y,
     N_SAMPLES,
     PITCH_X,
@@ -238,6 +239,22 @@ def test_a_blocker_on_the_line_touches_a_shot_going_wide(engine):
     out = evaluate_shots(Scene(scene.attackers, blocker, scene.passer), path, engine.consts)
     assert out.p[0] == 0.0 and out.blocked[0] > 0.5
     assert out.off_target[0] + out.blocked[0] + out.saved[0] == pytest.approx(1.0)
+
+
+def test_a_ball_that_touches_the_crossbar_is_not_on_target(engine):
+    """The whole ball must pass under the bar: a centre 4 cm under the bar's edge still touches it."""
+    t = np.linspace(0.0, 1.0, N_SAMPLES)[:, None]
+    far = Team.build([(20.0, 60.0), (20.0, 10.0)])
+
+    def at_height(z):
+        xy = np.array([PITCH_X - 10.0, GOAL_Y]) + t * np.array([15.0, 0.0])
+        path = np.concatenate([xy, np.full((N_SAMPLES, 1), z)], axis=1)[None]
+        return evaluate_shots(Scene(Team.build([(PITCH_X - 10.0, GOAL_Y)]), far, 0), path, engine.consts)
+
+    assert at_height(CROSSBAR - 0.04).p[0] == 0.0
+    assert at_height(GOAL_INNER_HEIGHT - 0.01).p[0] == pytest.approx(1.0)
+    wide_open = on_target_share((GOAL_Y, GOAL_INNER_HEIGHT), 0.1)
+    assert wide_open == pytest.approx(0.5, abs=1e-6)
 
 
 def test_shot_probability_bounds(engine):

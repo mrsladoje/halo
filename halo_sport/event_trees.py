@@ -32,11 +32,11 @@ from halo_sport.contacts import (
 )
 from halo_sport.kscev import (
     BALL_RADIUS,
-    CROSSBAR,
     DT_SAMPLE,
     GH_WEIGHTS,
     GOAL_HALF_WIDTH,
     GOAL_INNER_HALF_WIDTH,
+    GOAL_INNER_HEIGHT,
     GOAL_VALUE,
     GOAL_Y,
     N_SAMPLES,
@@ -371,7 +371,7 @@ def _exits(pos: np.ndarray, times: np.ndarray):
     f = np.clip(np.nan_to_num(fr[rows, side], posinf=1.0), 0, 1)
     at = p0 + f[:, None] * d
     t = times[rows, k0] + f * (times[rows, k1] - times[rows, k0])
-    in_mouth = (np.abs(at[:, 1] - GOAL_Y) <= GOAL_HALF_WIDTH - BALL_RADIUS) & (at[:, 2] <= CROSSBAR)
+    in_mouth = (np.abs(at[:, 1] - GOAL_Y) <= GOAL_INNER_HALF_WIDTH) & (at[:, 2] <= GOAL_INNER_HEIGHT)
     line = np.where(
         side == 0,
         np.where(in_mouth, "goal_for", "far_line"),
@@ -918,14 +918,14 @@ def woodwork_bands(aim: tuple[float, float], sigma: float, cells: int = 8):
         return 0.5 * (_erf((np.asarray(hi) - mu) / scale) - _erf((np.asarray(lo) - mu) / scale))
 
     ys, zs, ms = [], [], []
-    under_bar = float(mass(0.0, BAR_Z, aim[1]))
+    under_bar = float(mass(0.0, GOAL_INNER_HEIGHT, aim[1]))
     for post in POST_Y:
         ys.append(post + mid)
-        zs.append(np.full(cells, min(max(aim[1], 0.2), CROSSBAR - 0.1)))
+        zs.append(np.full(cells, min(max(aim[1], 0.2), GOAL_INNER_HEIGHT - 0.1)))
         ms.append(mass(post + edges[:-1], post + edges[1:], aim[0]) * under_bar)
-    # The bar: only above the crossbar's lower edge, so the band does not overlap the on-target mouth.
-    lo_z = np.maximum(BAR_Z + edges[:-1], CROSSBAR)
-    hi_z = np.maximum(BAR_Z + edges[1:], CROSSBAR)
+    # The bar: its reach starts where the on-target mouth ends, so the bands do not overlap.
+    lo_z = BAR_Z + edges[:-1]
+    hi_z = BAR_Z + edges[1:]
     across = float(mass(POST_Y[0], POST_Y[1], aim[0]))
     ys.append(np.full(cells, min(max(aim[0], POST_Y[0] + 0.5), POST_Y[1] - 0.5)))
     zs.append(0.5 * (lo_z + hi_z))

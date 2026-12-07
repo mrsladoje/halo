@@ -24,9 +24,12 @@ from halo_sport.event_trees import (
     loose_ball_race,
     race_cost,
     tree_engine,
+    woodwork_bands,
 )
 from halo_sport.kscev import (
     BALL_TYPES,
+    CROSSBAR,
+    GOAL_INNER_HEIGHT,
     GOAL_Y,
     PITCH_X,
     SAMPLE_TIMES,
@@ -233,6 +236,23 @@ def test_a_post_reflection_into_the_goal_is_a_goal():
     race = loose_ball_race(FrameFuture(scene), balls, consts)
     assert list(race.exit_line) == ["goal_for"]
     assert race_cost(race, "shot", consts, model) == pytest.approx(-100.0, abs=1.0)
+
+
+def test_a_loose_ball_that_touches_the_crossbar_is_no_goal():
+    """A goal needs the whole ball under the bar; the woodwork band of the bar starts where the mouth ends."""
+    scene = _scene([(60.0, 34.0)], [(20.0, 60.0), (90.0, 60.0)], def_gk=1)
+
+    def exit_line(z):
+        x = np.linspace(PITCH_X - 2.0, PITCH_X + 2.0, 9)
+        pos = np.stack([x, np.full(9, GOAL_Y), np.full(9, z)], -1)[None]
+        return list(_race(pos, 1.0, True, scene).exit_line)
+
+    assert exit_line(GOAL_INNER_HEIGHT - 0.01) == ["goal_for"]
+    assert exit_line(CROSSBAR - 0.04) == ["far_line"]
+    _, zs, ms = woodwork_bands((GOAL_Y, 2.0), 0.5)
+    bar = zs > GOAL_INNER_HEIGHT - 1e-9
+    assert bar.sum() == 8 and ms[bar].sum() > 0
+    assert zs[bar].min() - (POST_RADIUS + BALL_RADIUS) / 8 == pytest.approx(GOAL_INNER_HEIGHT)
 
 
 def test_deflection_table_matches_direct_integration():
