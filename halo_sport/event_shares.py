@@ -460,14 +460,24 @@ def simulate_pass(fp: FailedPass, rp: td.RealPass, tcs: list[TreeConstants], spe
 
 
 def simulate_shot(fs: FailedShot, tcs: list[TreeConstants], spec: str | None) -> list[dict] | None:
-    """The shares under each of ``tcs`` of the real shot: its speed picks the shot type, its line the aim."""
+    """The shares under each of ``tcs`` of the real shot: its speed picks the shot type, its line the aim.
+
+    The measured line of a blocked or saved shot is the line it was played on, so its paths take no execution spread
+    (the floor of ``execution_spread``) and its mass stays on the block and the save. A shot that left the field keeps
+    the fitted spread around its line, so part of it can still meet a defender or the keeper. The rebound shot of
+    the tree always takes the fitted spread."""
     engine, trees = _engine()
+    labeller = engine
+    if fs.branch != "missed":
+        played = replace(engine.consts, shot_spread_base=0.0, shot_spread_per_metre=0.0)
+        labeller = Engine(played, engine.model, trees)
     q = gm.query_at(fs.match_id, fs.frame, fs.shooter, fs.attack_sign)
     ball = "shot:power" if fs.speed >= POWER_SPEED else "shot:placed"
-    label = engine.label_option(q.scene, Option(ball, fs.aim), _future(q, spec))
+    label = labeller.label_option(q.scene, Option(ball, fs.aim), _future(q, spec))
     if not label.feasible or not trees.shot_inputs:
         return None
-    return [shot_shares(EventTrees(tc).shot_tree(*trees.shot_inputs[0])) for tc in tcs]
+    _, scene, future, shot = trees.shot_inputs[0]
+    return [shot_shares(EventTrees(tc).shot_tree(engine, scene, future, shot)) for tc in tcs]
 
 
 # --------------------------------------------------------------------------------------------------------------------
