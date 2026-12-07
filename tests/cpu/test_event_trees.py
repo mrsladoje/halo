@@ -45,7 +45,7 @@ from halo_sport.kscev import (
     ValueModel,
     integrate_flight,
 )
-from halo_sport.scene_future import FrameFuture, on_tree_grid
+from halo_sport.scene_future import FrameFuture, tree_grid_bracket
 
 FAR_AWAY = (5.0, 5.0)
 
@@ -192,7 +192,7 @@ def _shot_with_futures(monkeypatch, distance):
 def test_each_shot_branch_reads_the_future_of_its_own_execution_path(monkeypatch):
     """With ``Engine.futures``, a shot asks one future per execution path a branch comes off (no receiver: the ball
     stays loose), not one for the nominal path. The branches read several of them; each rebound point is scored once,
-    at its own recovery time (read on the tree grid) and with its own path's keeper."""
+    at its own recovery time (read through the tree grid) and with its own path's keeper."""
     label, plans, reads, calls = _shot_with_futures(monkeypatch, 14.0)
     assert label.fail_modes["saved"] > 0.3
     assert len(plans) > 1 and all(p.receiver == -1 and p.path[p.arrival, 0] >= PITCH_X for p in plans)
@@ -201,7 +201,7 @@ def test_each_shot_branch_reads_the_future_of_its_own_execution_path(monkeypatch
     assert (
         calls
         and all(n == (2,) for n, _, _ in calls)
-        and {float(on_tree_grid(t)) for _, t, _ in calls} <= {t for _, t in reads}
+        and {float(tree_grid_bracket(t)[0]) for _, t, _ in calls} <= {t for _, t in reads}
     )
     # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
@@ -216,7 +216,7 @@ def test_a_close_shot_reads_the_engine_futures_too(monkeypatch):
     assert (
         calls
         and all(n == (2,) for n, _, _ in calls)
-        and {float(on_tree_grid(t)) for _, t, _ in calls} <= {t for _, t in reads}
+        and {float(tree_grid_bracket(t)[0]) for _, t, _ in calls} <= {t for _, t in reads}
     )
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1

@@ -690,7 +690,8 @@ class EventTrees:
     ) -> np.ndarray:
         """``C`` of each placed path ``rows`` (the nominal path of each option), read against ``futures[j]`` (the
         frame where ``None``): the mass-weighted mean of its branch costs over the failure mass ``1 - P``. The trees
-        read every future on the tree grid (``GridFuture``); each stage prefetches the times of all paths at once."""
+        read every future through the tree grid (``GridFuture``); each stage prefetches the times of all paths at
+        once."""
         grid: dict[int, GridFuture] = {}
         futures = [grid.setdefault(id(f), GridFuture(f if f is not None else FrameFuture(scene))) for f in futures]
         trees = self.pass_trees(engine, futures, placed, outcome, rows)
@@ -873,7 +874,7 @@ class EventTrees:
     def shot_tree(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> ShotTree:
         """The failure branches of one shot, all loose balls in one race with the rebound shot ``P`` of each point
         our team wins. Without ``future``, each branch reads the future ``engine.futures`` gives the execution path
-        it comes off (the frame without ``engine.futures``), on the tree grid (``GridFuture``)."""
+        it comes off (the frame without ``engine.futures``), through the tree grid (``GridFuture``)."""
         consts, tc = engine.consts, self.tc
         frame = GridFuture(future if future is not None else FrameFuture(scene))
         own: dict[int, SceneFuture] = {}
