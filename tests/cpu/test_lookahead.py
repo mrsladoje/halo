@@ -7,17 +7,16 @@ import numpy as np
 import pytest
 
 from halo_sport import gate1a_movement as gm
+from halo_sport import lookahead
 from halo_sport.kscev import EngineConstants, OptionLabel, Scene, Team
 from halo_sport.lookahead import (
-    SHOT,
-    SPACE,
     LookaheadPolicy,
     development_rows,
     fit_policy,
     look_value,
     real_choice,
-    receiver_options,
 )
+from halo_sport.options import MAX_OPTIONS, SHOT, SPACE, candidate_options, generate_options
 
 
 def test_v_look_is_never_negative_on_1000_decisions():
@@ -46,14 +45,49 @@ def test_receiver_options_follow_the_generator_rules():
         [(80.0, 34.0), (90.0, 30.0), (60.0, 20.0), (30.0, 60.0)], [(0, 0), (4.0, 0.0), (0, 0), (0, 0)], consts=consts
     )
     dfn = Team.build([(95.0, 34.0), (104.0, 34.0)], gk=1, consts=consts)
-    options, who = receiver_options(Scene(att, dfn, 0))
+    options, who = candidate_options(Scene(att, dfn, 0))
     # At each teammate, ahead of the running one, the open box from the attacking third, and the shot.
     assert who == [1, 1, 2, 3, SPACE, SHOT]
     assert options[0].aim == (90.0, 30.0) and options[1].aim[0] > 90.0
     assert [o.ball_type for o in options] == ["ground", "ground", "ground", "lofted:long", "ground", "shot:placed"]
     far = Team.build([(40.0, 34.0), (50.0, 30.0)], consts=consts)
-    _, who_far = receiver_options(Scene(far, dfn, 0))
+    _, who_far = candidate_options(Scene(far, dfn, 0))
     assert who_far == [1]
+
+
+def test_generated_options_keep_the_shot_and_at_most_eight():
+    consts = EngineConstants()
+    rng = np.random.default_rng(4)
+    pos = np.column_stack([rng.uniform(60, 100, 11), rng.uniform(5, 63, 11)])
+    pos[0] = (88.0, 34.0)
+    att = Team.build(pos, rng.normal(0, 4, (11, 2)), consts=consts)
+    dfn = Team.build(rng.uniform(60, 104, (11, 2)), gk=0, consts=consts)
+    scene = Scene(att, dfn, 0)
+    every, _ = candidate_options(scene)
+    options, who = generate_options(scene)
+    assert len(every) > MAX_OPTIONS and len(options) == MAX_OPTIONS
+    assert who[0] == SHOT and options[0].aim is None
+    dist = [float(np.hypot(o.aim[0] - 88.0, o.aim[1] - 34.0)) for o in options[1:]]
+    assert dist == sorted(dist)
+    assert all(o in every for o in options)
+    assert gm.decision_options(scene) == options
+
+
+def test_the_policy_fit_refuses_rows_with_no_usable_choice():
+    with pytest.raises(ValueError, match="unavailable"):
+        fit_policy([{"v": 10.0, "pv": [30.0], "choice": "unavailable", "choice_options": []}] * 3)
+
+
+def test_check_9_reads_by_default_the_path_the_lookahead_writes(monkeypatch, tmp_path):
+    seen = []
+
+    def spy(path):
+        seen.append(path)
+        return gm.CheckResult(9, "lookahead go/no-go", "waits", "bar")
+
+    monkeypatch.setattr(gm, "run_lookahead", spy)
+    gm.main(["9", "--out", str(tmp_path)])
+    assert seen == [lookahead.FITTED]
 
 
 def test_an_action_no_option_offers_is_unavailable_never_a_hold():

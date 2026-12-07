@@ -46,7 +46,6 @@ from halo_sport.decision import (
 from halo_sport.event_trees import TreeConstants, tree_engine
 from halo_sport.fit_value_shape import QueryFuture, load_value_shape
 from halo_sport.kscev import (
-    GOAL_Y,
     PITCH_X,
     PITCH_Y,
     Engine,
@@ -59,7 +58,9 @@ from halo_sport.kscev import (
     under_pressure,
     with_constants,
 )
+from halo_sport.lookahead import FITTED as LOOKAHEAD
 from halo_sport.movement import Draw, MovementModel, PassFutures
+from halo_sport.options import generate_options
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, safe_auc, wilson
 
@@ -1046,21 +1047,8 @@ def labels_with_draw(engine: Engine, scene: Scene, options: list[Option], draw: 
 
 
 def decision_options(scene: Scene, k: int = bars.SPEED_OPTIONS) -> list[Option]:
-    """Up to ``k`` options: a shot within 35 m of goal, then passes to the nearest outfield teammates, with a ball type
-    by distance (ground to 25 m, driven to 40 m, lofted beyond)."""
-    origin = scene.ball
-    options = []
-    if math.hypot(PITCH_X - origin[0], GOAL_Y - origin[1]) <= 35.0:
-        options.append(Option("shot:power"))
-    att = scene.attackers
-    mates = [i for i in range(len(att)) if i != scene.passer and not att.is_gk[i]]
-    for i in sorted(mates, key=lambda i: float(np.hypot(*(att.pos[i] - origin)))):
-        if len(options) == k:
-            break
-        d = float(np.hypot(*(att.pos[i] - origin)))
-        ball = "ground" if d <= 25 else "driven" if d <= 40 else "lofted:long"
-        options.append(Option(ball, (float(att.pos[i, 0]), float(att.pos[i, 1]))))
-    return options
+    """Up to ``k`` options of the PRD §6.2 generator (``options.generate_options``)."""
+    return generate_options(scene, k)[0]
 
 
 def _gk_index(team) -> int | None:
@@ -1503,6 +1491,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     ap.add_argument("--model", help="movement future for checks 2 and 3: a name (learned) or module:callable")
     ap.add_argument("--calibrated", default="calibrated_physics", help="calibrated-physics future for check 2")
+    ap.add_argument("--lookahead", type=Path, default=LOOKAHEAD, help="check 9 report of halo_sport.lookahead")
     ap.add_argument("--delay", type=float, help="check 3 reaction delay in s (default: fitted/movement_p.json)")
     ap.add_argument(
         "--label", help="label function for checks 8 and 10, module:callable(engine, scene, options, seed)"
@@ -1550,7 +1539,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif c == "8":
         result = run_crn(events(td.SC_CALIBRATION), args.label, args.workers)
     elif c == "9":
-        result = run_lookahead(args.out / "lookahead.json")
+        result = run_lookahead(args.lookahead)
     elif c == "10":
         result = run_speed(events(td.SC_DEVELOPMENT), args.label)
     elif c == "realism-features":

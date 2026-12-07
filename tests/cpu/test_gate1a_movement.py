@@ -460,12 +460,11 @@ def test_speed_bar_is_the_mean_of_one_eight_option_evaluation():
     assert result.fallback.startswith("Cut 1: 4 deflection samples")
 
 
-def test_decision_options_hold_a_shot_near_goal_and_the_nearest_teammates(event):
+def test_decision_options_are_eight_generated_passes_far_from_goal(event):
     scene = g.build_query(event).scene
     options = g.decision_options(scene)
-    assert len(options) == bars.SPEED_OPTIONS  # 9 outfield teammates, far from goal: no shot
-    mates = {tuple(p) for i, p in enumerate(scene.attackers.pos) if i != scene.passer and not scene.attackers.is_gk[i]}
-    assert all(o.aim in mates for o in options)
+    assert len(options) == bars.SPEED_OPTIONS  # 10 teammates, far from goal: no shot
+    assert all(o.aim is not None for o in options)
 
 
 # --------------------------------------------------------------------------------------------------------------------
