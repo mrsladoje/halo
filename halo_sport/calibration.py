@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from halo_sport.kscev import Engine, Option
+from halo_sport.kscev import Engine, Option, Scene
 from halo_sport.tracking_data import RealPass, Tracking, scene_at
 
 # The played pass is labelled with the better of the two ball types that fit what the data says about its height.
@@ -133,8 +133,13 @@ def engine_pass_p(
     height's types are used.
     """
     sm = scene_at(track, rp.frame, rp.passer, rp.attack_sign, engine.consts, kinematics)
+    return scene_pass_p(engine, sm.scene, rp)
+
+
+def scene_pass_p(engine: Engine, scene: Scene, rp: RealPass) -> float:
+    """``engine_pass_p`` on a given scene of the release (the frame, or a scene with moved players)."""
     for types in (HIGH_TYPES, GROUND_TYPES) if rp.high else (GROUND_TYPES, HIGH_TYPES):
-        labels = [lab for lab in engine.label(sm.scene, [Option(t, rp.played_aim) for t in types]) if lab.feasible]
+        labels = [lab for lab in engine.label(scene, [Option(t, rp.played_aim) for t in types]) if lab.feasible]
         if labels:
             return max(lab.p for lab in labels)
     return 0.0
