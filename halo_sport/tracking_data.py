@@ -298,18 +298,32 @@ def _idsse_file(kind: str, match: str) -> Path:
     return next(IDSSE.glob(f"DFL_{kind}_*{match}.xml"))
 
 
-def idsse_tracking(match: str) -> Tracking:
-    """IDSSE positions from the cache, parsing the raw position XML (about 400 MB) with ``iterparse`` on first use."""
-    cached = CACHE / f"idsse_{match}.npz"
-    if cached.exists():
-        return Tracking.load(cached)
+def _idsse_roster(match: str) -> tuple[str, dict[str, tuple[str, str]]]:
+    """The home team ID and ``PersonId -> (TeamId, PlayingPosition)`` of every rostered player; referees are not in
+    it."""
     info = ET.parse(_idsse_file("02_01", match)).getroot()
-    home = info.find(".//General").get("HomeTeamId")
     roster = {
         p.get("PersonId"): (t.get("TeamId"), p.get("PlayingPosition", ""))
         for t in info.iter("Team")
         for p in t.iter("Player")
     }
+    return info.find(".//General").get("HomeTeamId"), roster
+
+
+def _idsse_teams(people, home: str, roster: dict[str, tuple[str, str]]) -> np.ndarray:
+    """0 home, 1 away, -1 for a tracked person who is not rostered (a referee)."""
+    return np.array([-1 if p not in roster else 0 if roster[p][0] == home else 1 for p in people], np.int8)
+
+
+def idsse_tracking(match: str) -> Tracking:
+    """IDSSE positions from the cache, parsing the raw position XML (about 400 MB) with ``iterparse`` on first use.
+    Teams always come from the roster, so referees keep team -1 also in a cache written before that rule."""
+    cached = CACHE / f"idsse_{match}.npz"
+    home, roster = _idsse_roster(match)
+    if cached.exists():
+        track = Tracking.load(cached)
+        track.team = _idsse_teams(track.player_ids.tolist(), home, roster)
+        return track
 
     sets: list[tuple[str, str, str, np.ndarray, np.ndarray]] = []
     frames: list[tuple[int, float, float, float]] = []
@@ -352,7 +366,7 @@ def idsse_tracking(match: str) -> Tracking:
         pos=pos,
         detected=~np.isnan(pos[..., 0]),
         player_ids=np.array(people),
-        team=np.array([0 if roster.get(p, ("", ""))[0] == home else 1 for p in people], np.int8),
+        team=_idsse_teams(people, home, roster),
         is_gk=group == "goalkeeper",
         group=group,
     )
