@@ -49,10 +49,16 @@ SHOT_NODE_ANGLES = np.arange(0.0, 45.0 + 1e-9, 0.25)
 
 _LOGISTIC_K = math.pi / math.sqrt(3.0)
 _SIM_RADIUS = 0.005
+_SIM_DT = 0.05
+_SIM_T_MAX = 60.0
+# A player within his stopping distance plus this many seconds at his speed of the target can run through it, where
+# the turning slices of the closed form err: he is stepped instead.
+_SIM_HORIZON = 0.5
 _NEVER = 1e6
 # Prune a player where his lower-bound reach time is this many timing scales after the ball (chance < 1e-4).
 _PRUNE_MARGIN = 5.5
 MAX_LAUNCHES = 8
+LAUNCH_P_TIE = 0.01
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -384,57 +390,71 @@ def _logistic(dt: np.ndarray, scale: float) -> np.ndarray:
     return 0.5 + 0.5 * np.tanh((0.5 * _LOGISTIC_K / scale) * dt)
 
 
-def simulate_steps(here, v, target, dec_ratio, dt: float, radius: float, t_max: float) -> np.ndarray:
-    """Step the kinematic model for a batch, in units where top speed and maximum acceleration are 1.
+def _norm(x: np.ndarray) -> np.ndarray:
+    """Length of 2-vectors along the last axis."""
+    return np.sqrt(x[..., 0] * x[..., 0] + x[..., 1] * x[..., 1])
 
-    Each step brakes the velocity component that does not point at the target (at most ``dec_ratio``); once none is
-    left it accelerates towards the target (at most 1) up to top speed 1. Returns the time to come within ``radius``.
+
+def simulate_steps(
+    here, v, target, top_speed, max_acc, max_dec, dt: float, radius: float, t_max: float, handoff: float | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Step the kinematic model for a batch of players (per-row limits): each one's time to come within ``radius`` of
+    its target, and the position, velocity and time of the rows handed off.
+
+    Each step brakes the velocity component that does not point at the target (at most ``max_dec``); once none is
+    left it accelerates towards the target (at most ``max_acc``) up to ``top_speed``. Contact is checked along the
+    whole step, so a player who runs through the target while braking reaches it. With ``handoff``, a row that can
+    stop short of its target (stopping distance plus ``handoff`` seconds at its speed) leaves with time ``nan``.
     """
     here = np.array(here, float)
     v = np.array(v, float)
+    n = len(here)
     target = np.broadcast_to(np.asarray(target, float), here.shape)
-    dec_ratio = np.broadcast_to(np.asarray(dec_ratio, float), here.shape[:1])
-    out = np.full(len(here), np.inf)
-    active = np.arange(len(here))
+    top, acc, dec = (np.broadcast_to(np.asarray(x, float), (n,)) for x in (top_speed, max_acc, max_dec))
+    out = np.full(n, np.inf)
+    left_at = np.full(n, np.nan)
+    active = np.arange(n)
     t = 0.0
     while len(active) and t < t_max:
         p, vel, tgt = here[active], v[active], target[active]
         delta = tgt - p
-        dist = np.linalg.norm(delta, axis=1)
+        dist = _norm(delta)
         done = dist <= radius
         out[active[done]] = t
         keep = ~done
+        if handoff is not None and t > 0.0:
+            speed = _norm(vel)
+            leave = keep & (speed * speed / (2 * dec[active]) + speed * handoff < dist)
+            out[active[leave]] = np.nan
+            left_at[active[leave]] = t
+            keep &= ~leave
         active, p, vel, delta, dist = active[keep], p[keep], vel[keep], delta[keep], dist[keep]
         dhat = delta / dist[:, None]
-        u = np.sum(vel * dhat, axis=1)
-        good = np.maximum(u, 0.0)
+        good = np.maximum(np.sum(vel * dhat, axis=1), 0.0)
         bad = vel - good[:, None] * dhat
-        bad_speed = np.linalg.norm(bad, axis=1)
+        bad_speed = _norm(bad)
         braking = bad_speed > 1e-9
-        cut = np.minimum(bad_speed, dec_ratio[active] * dt)
+        cut = np.minimum(bad_speed, dec[active] * dt)
         new_v = np.where(
             braking[:, None],
             vel - bad / np.maximum(bad_speed, 1e-12)[:, None] * cut[:, None],
-            dhat * np.minimum(1.0, np.minimum(good, 1.0) + dt)[:, None],
+            dhat * np.minimum(top[active], np.minimum(good, top[active]) + acc[active] * dt)[:, None],
         )
-        step = np.linalg.norm(new_v, axis=1) * dt
-        arrive = ~braking & (step >= dist)
-        out[active[arrive]] = t + dist[arrive] / np.maximum(np.linalg.norm(new_v[arrive], axis=1), 1e-12)
-        here[active] = p + new_v * dt
+        # Closest approach to the target along this step's segment.
+        move = new_v * dt
+        frac = np.clip(np.sum(delta * move, axis=1) / np.maximum(np.sum(move * move, axis=1), 1e-24), 0.0, 1.0)
+        arrive = _norm(delta - move * frac[:, None]) <= radius
+        out[active[arrive]] = t + frac[arrive] * dt
+        here[active] = p + move
         v[active] = new_v
         active = active[~arrive]
         t += dt
-    return out
+    return out, here, v, left_at
 
 
 _TURN_SLICE = 0.15
 _FAR_DRIFT = 0.1
 _TURN_ROUNDS = 12
-
-
-def _norm(x: np.ndarray) -> np.ndarray:
-    """Length of 2-vectors along the last axis."""
-    return np.sqrt(x[..., 0] * x[..., 0] + x[..., 1] * x[..., 1])
 
 
 def reach_time(team: Team, points: np.ndarray, reaction: float) -> np.ndarray:
@@ -447,23 +467,12 @@ def reach_time(team: Team, points: np.ndarray, reaction: float) -> np.ndarray:
     return reach_time_pairs(team, who, targets, reaction).reshape((len(team),) + shape)
 
 
-def reach_time_pairs(team: Team, who: np.ndarray, targets: np.ndarray, reaction: float) -> np.ndarray:
-    """Closed-form time for player ``who[i]`` to reach ``targets[i]``.
-
-    After ``reaction`` the player has drifted with his velocity. He then brakes the velocity component that does not
-    point at the target (at most ``max_dec``) while keeping the part that does, in slices of ``_TURN_SLICE`` seconds
-    that aim again at the target after each slice (the drift can carry him past it). Last he accelerates towards the
-    point with ``max_acc`` up to ``top_speed``. ``simulate_reach_time`` steps the same model, and
-    ``tests/cpu/test_kscev.py`` bounds the difference.
-    """
-    goal = np.asarray(targets, float)
-    here = team.pos[who] + team.vel[who] * reaction
-    v = team.vel[who].copy()
-    vmax, acc, dec = team.top_speed[who], team.max_acc[who], team.max_dec[who]
-    elapsed = np.full(len(who), reaction)
+def _closed_form_reach(goal, here, v, vmax, acc, dec, start) -> np.ndarray:
+    """The turning slices, then the straight run, of ``reach_time_pairs`` for rows whose clock reads ``start``."""
+    elapsed = np.broadcast_to(np.asarray(start, float), (len(goal),)).copy()
     # The rows still turning, kept compact (goal, position, velocity, deceleration, time); a row is written back to
     # the full arrays when it stops turning.
-    active = np.arange(len(who))
+    active = np.arange(len(goal))
     g, h, vel, d, el = goal, here.copy(), v.copy(), dec, elapsed.copy()
     for _ in range(_TURN_ROUNDS):
         delta = g - h
@@ -501,6 +510,40 @@ def reach_time_pairs(team: Team, who: np.ndarray, targets: np.ndarray, reaction:
     return elapsed + np.where(remaining <= d_acc, t_short, t_long)
 
 
+def reach_time_pairs(team: Team, who: np.ndarray, targets: np.ndarray, reaction: float) -> np.ndarray:
+    """Time for player ``who[i]`` to reach ``targets[i]``.
+
+    After ``reaction`` the player has drifted with his velocity. He then brakes the velocity component that does not
+    point at the target (at most ``max_dec``) while keeping the part that does, in slices of ``_TURN_SLICE`` seconds
+    that aim again at the target after each slice (the drift can carry him past it). Last he accelerates towards the
+    point with ``max_acc`` up to ``top_speed``. A player who can run through the target before he stops
+    (``_SIM_HORIZON``) is stepped by ``simulate_steps``, which checks contact along every step; the rest use the
+    closed form, and ``tests/cpu/test_kscev.py`` bounds both against ``simulate_reach_time``.
+    """
+    goal = np.asarray(targets, float)
+    here = team.pos[who] + team.vel[who] * reaction
+    v = team.vel[who].copy()
+    vmax, acc, dec = team.top_speed[who], team.max_acc[who], team.max_dec[who]
+    speed = _norm(v)
+    near = speed * speed / (2 * dec) + speed * _SIM_HORIZON >= _norm(goal - here)
+    out = np.full(len(goal), reaction)
+    stepped, h, vel, left_at = simulate_steps(
+        here[near], v[near], goal[near], vmax[near], acc[near], dec[near], _SIM_DT, _SIM_RADIUS, _SIM_T_MAX,
+        _SIM_HORIZON,
+    )  # fmt: skip
+    left = np.isnan(stepped)
+    rows = np.flatnonzero(near)
+    out[rows[~left]] += stepped[~left]
+    out[rows[left]] += left_at[left]
+    rest = np.flatnonzero(~near)
+    goal_rest = np.concatenate([goal[rows[left]], goal[rest]])
+    here_rest = np.concatenate([h[left], here[rest]])
+    v_rest = np.concatenate([vel[left], v[rest]])
+    cols = np.concatenate([rows[left], rest])
+    out[cols] = _closed_form_reach(goal_rest, here_rest, v_rest, vmax[cols], acc[cols], dec[cols], out[cols])
+    return out
+
+
 def reach_time_lower_bound(team: Team, points: np.ndarray, reaction: float) -> np.ndarray:
     """A cheap lower bound of ``reach_time``: straight-line distance after the reaction drift at the faster of the
     player's top speed and his current speed."""
@@ -513,18 +556,15 @@ def reach_time_lower_bound(team: Team, points: np.ndarray, reaction: float) -> n
 
 
 def simulate_reach_time(
-    pos, vel, target, *, reaction: float, top_speed: float, max_acc: float, max_dec: float, dt: float = 0.05
+    pos, vel, target, *, reaction: float, top_speed: float, max_acc: float, max_dec: float, dt: float = _SIM_DT
 ) -> float:
     """Reference reach time of one player to one point, stepped at ``dt`` seconds (``reach_time`` is checked on it)."""
-    length = top_speed**2 / max_acc
-    unit_t = top_speed / max_acc
-    here = (np.asarray(pos, float) + np.asarray(vel, float) * reaction) / length
-    v = np.asarray(vel, float) / top_speed
-    t = simulate_steps(
-        here[None], v[None], (np.asarray(target, float) / length)[None], max_dec / max_acc, dt / unit_t,
-        _SIM_RADIUS, t_max=60.0,
+    here = np.asarray(pos, float) + np.asarray(vel, float) * reaction
+    t, *_ = simulate_steps(
+        here[None], np.asarray(vel, float)[None], np.asarray(target, float)[None], top_speed, max_acc, max_dec, dt,
+        _SIM_RADIUS, _SIM_T_MAX,
     )  # fmt: skip
-    return float(reaction + t[0] * unit_t)
+    return float(reaction + t[0])
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -558,7 +598,7 @@ def _spin_vectors(kind: str, rps: float, n: int) -> np.ndarray:
     omega = 2 * math.pi * min(rps, SPIN_CAP_RPS)
     vec = np.zeros((n, 3))
     if kind == "back":
-        vec[:, 1] = omega  # about +y: with velocity +x, omega x v points +z (lift)
+        vec[:, 1] = -omega  # about -y: with velocity +x, omega x v points +z (lift)
     elif kind == "side_left":
         vec[:, 2] = omega  # about +z: omega x v points +y (curls left)
     elif kind == "side_right":
@@ -760,32 +800,77 @@ def place_paths(
     A landing-aimed ball is scaled horizontally so its first landing is exactly at the aim distance; a curved ball is
     rotated so the point of its path at the aim distance lies on the aim direction.
     """
-    ball = BALL_TYPES[ball_name]
     _, traj = launch_table(ball_name, consts)
-    local = traj.pos[idx].copy()
-    delta = np.broadcast_to(np.asarray(aim, float) - origin, (len(idx), 2))
+    return _place(
+        BALL_TYPES[ball_name], traj.pos[idx], traj.speed[idx], traj.bouncing[idx], traj.landing[idx], origin, aim
+    )
+
+
+def _place(ball: BallType, path, speed, bouncing, landing, origin: np.ndarray, aim: np.ndarray) -> PlacedPaths:
+    """``place_paths`` for local paths given directly."""
+    local = path.copy()
+    delta = np.broadcast_to(np.asarray(aim, float) - origin, (len(local), 2))
     dist = np.hypot(delta[:, 0], delta[:, 1])
     rot = np.arctan2(delta[:, 1], delta[:, 0])
     if ball.aim_is_landing:
-        scale = dist / traj.landing[idx]
-        local[..., :2] *= scale[:, None, None]
+        local[..., :2] *= (dist / landing)[:, None, None]
     if ball.spin_kind.startswith("side") and not ball.aim_is_landing:
         d = _distance_along(local)
         k = np.argmax(d >= dist[:, None], axis=1)
-        pt = local[np.arange(len(idx)), k]
+        pt = local[np.arange(len(local)), k]
         rot -= np.arctan2(pt[:, 1], pt[:, 0])
     elif ball.aim_is_landing and ball.spin_kind.startswith("side"):
-        lateral = traj.pos[idx]
-        d = _distance_along(lateral)
-        k = np.argmax(d >= traj.landing[idx][:, None] - 1e-6, axis=1)
-        pt = local[np.arange(len(idx)), k]
+        d = _distance_along(path)
+        k = np.argmax(d >= landing[:, None] - 1e-6, axis=1)
+        pt = local[np.arange(len(local)), k]
         rot -= np.arctan2(pt[:, 1], pt[:, 0])
     c, s = np.cos(rot)[:, None], np.sin(rot)[:, None]
     world = np.empty_like(local)
     world[..., 0] = origin[0] + c * local[..., 0] - s * local[..., 1]
     world[..., 1] = origin[1] + s * local[..., 0] + c * local[..., 1]
     world[..., 2] = local[..., 2]
-    return PlacedPaths(world, traj.speed[idx], traj.bouncing[idx])
+    return PlacedPaths(world, speed, bouncing)
+
+
+def perturbed_launch_paths(
+    ball_name: str, launch: int, origin: np.ndarray, aim: np.ndarray, targets: np.ndarray, consts: EngineConstants
+) -> PlacedPaths:
+    """Launch ``launch`` (aimed at ``aim``) solved again for each of ``targets`` at the same launch angle, and placed.
+
+    The launch speed is solved so that a landing-aimed ball lands at the target and any other ball is at the target
+    when the chosen launch is at ``aim``: a longer target takes a faster ball, not a stretched one. The speed is
+    interpolated between the two launches of the table that bracket it, so a target at the aim gives the launch itself;
+    past the fastest launch of that angle the path is stretched.
+    """
+    ball = BALL_TYPES[ball_name]
+    grid, traj = launch_table(ball_name, consts)
+    rows = np.flatnonzero(grid[:, 1] == grid[launch, 1])
+    dist = float(np.hypot(*(np.asarray(aim, float) - origin)))
+    if ball.aim_is_landing:
+        reach = traj.landing[rows]
+    else:
+        t_aim = float(np.interp(dist, _distance_along(traj.pos[launch]), SAMPLE_TIMES))
+        k = min(int(t_aim / DT_SAMPLE), N_SAMPLES - 2)
+        w = t_aim / DT_SAMPLE - k
+        along = _distance_along(traj.pos[rows])
+        reach = (1 - w) * along[:, k] + w * along[:, k + 1]
+    reach = np.maximum.accumulate(reach)
+    here = int(np.flatnonzero(rows == launch)[0])
+    want = reach[here] * np.hypot(*(np.asarray(targets, float) - origin).T) / max(dist, 1e-9)
+    at = np.interp(want, reach, np.arange(len(rows), dtype=float))
+    lo = np.minimum(np.floor(at).astype(int), max(len(rows) - 2, 0))
+    hi = np.minimum(lo + 1, len(rows) - 1)
+    w = (at - lo)[:, None]
+    a, b = rows[lo], rows[hi]
+    return _place(
+        ball,
+        (1 - w)[..., None] * traj.pos[a] + w[..., None] * traj.pos[b],
+        (1 - w) * traj.speed[a] + w * traj.speed[b],
+        np.where(w < 0.5, traj.bouncing[a], traj.bouncing[b]),
+        (1 - w[:, 0]) * traj.landing[a] + w[:, 0] * traj.landing[b],
+        origin,
+        targets,
+    )
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -969,13 +1054,19 @@ def defender_can_play(dfn: Team, xy: np.ndarray, z: np.ndarray, in_play: np.ndar
 
 
 def evaluate_passes(
-    scene: Scene, placed: PlacedPaths, control_base, consts: EngineConstants, samples: np.ndarray | None = None
+    scene: Scene,
+    placed: PlacedPaths,
+    control_base,
+    consts: EngineConstants,
+    samples: np.ndarray | None = None,
+    receivers: np.ndarray | None = None,
 ) -> PassOutcome:
     """Success chance of each placed ball path: no interception, the receiver arrives first, he controls it.
 
     ``P = P(no interception before the arrival point) x P(receiver first at the arrival point) x P(control)``. The
-    arrival point is the playable point where the product of the first two terms is highest; a receiver in an
-    offside position gives ``P = 0``.
+    receiver and arrival point are the attacker and playable point where the product of the first two terms is
+    highest, or the point for the given ``receivers`` (one per path); a receiver in an offside position gives
+    ``P = 0``.
     """
     samples = np.arange(placed.pos.shape[1]) if samples is None else samples
     placed = PlacedPaths(placed.pos[:, samples], placed.speed[:, samples], placed.bouncing[:, samples])
@@ -1016,12 +1107,15 @@ def evaluate_passes(
         beaten_all[att_in] = np.prod(beat, axis=1)
     first = pi_att * beaten_all
     score = clear_before[None] * first
-    flat = score.transpose(1, 0, 2).reshape(n, -1)
-    best = np.argmax(flat, axis=1)
-    receiver = best // s
-    arrival = best % s
     rows = np.arange(n)
-    reach_p = flat[rows, best]
+    if receivers is None:
+        flat = score.transpose(1, 0, 2).reshape(n, -1)
+        best = np.argmax(flat, axis=1)
+        receiver, arrival = best // s, best % s
+    else:
+        receiver = np.asarray(receivers, int)
+        arrival = np.argmax(score[receiver, rows], axis=1)
+    reach_p = score[receiver, rows, arrival]
 
     arr_speed = placed.speed[rows, arrival]
     arr_height = z[rows, arrival]
@@ -1032,18 +1126,18 @@ def evaluate_passes(
     offside = offside_mask(scene, consts.offside_tolerance)[receiver]
     p = np.where(offside, 0.0, reach_p * ctrl)
 
-    # Where the ball is lost: interception mass along the path up to the arrival point, the rest at the arrival.
     k = np.arange(s)[None]
-    first_reach = np.clip(np.diff(np.concatenate([np.zeros((n, 1)), 1 - clear_before], axis=1), axis=1), 0, None)
-    weights = np.where(k <= arrival[:, None], first_reach, 0.0)
-    weights[rows, arrival] += np.maximum(0.0, 1 - weights.sum(axis=1) - p)
-    weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-12)
-
     clear_at = clear_before[rows, arrival]
     first_at = first[receiver, rows, arrival]
     defender_at = 1 - np.prod(1 - pi_def[:, rows, arrival], axis=0)
     after = np.concatenate([clear_before[:, 1:], clear_before[:, -1:]], axis=1)
     intercept = np.where(k < arrival[:, None], clear_before - after, 0.0)
+
+    # Where the ball is lost: the interception mass at each sample before the arrival point, the rest at the arrival.
+    weights = intercept.copy()
+    weights[rows, arrival] = np.maximum(0.0, 1 - weights.sum(axis=1) - p)
+    weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-12)
+
     intercept[rows, arrival] = clear_at * (1 - first_at) * defender_at
     unclaimed = clear_at * (1 - first_at) * (1 - defender_at)
     return PassOutcome(p, receiver, samples[arrival], weights, offside, samples, intercept, reach_p, ctrl, unclaimed)
@@ -1520,13 +1614,15 @@ def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, mo
 @dataclass(frozen=True)
 class PassPlan:
     """What a scene future needs from one labelled pass: its nominal path ``(N_SAMPLES, 3)``, the samples and loss
-    weights ``P`` used, the receiver and the arrival sample. A shot has receiver ``-1``: the ball stays loose."""
+    weights ``P`` used, the receiver, the arrival sample and the interception mass over the samples
+    (``PassOutcome.intercept``). A shot has receiver ``-1``: the ball stays loose."""
 
     path: np.ndarray
     samples: np.ndarray
     fail_weights: np.ndarray
     receiver: int
     arrival: int
+    intercept: np.ndarray
 
 
 def shot_plan(path: np.ndarray) -> PassPlan:
@@ -1534,7 +1630,7 @@ def shot_plan(path: np.ndarray) -> PassPlan:
     ball crosses the goal line."""
     over = path[:, 0] >= PITCH_X
     arrival = int(np.argmax(over)) if over.any() else len(path) - 1
-    return PassPlan(path, np.zeros(0, int), np.zeros(0), -1, arrival)
+    return PassPlan(path, np.zeros(0, int), np.zeros(0), -1, arrival, np.zeros(0))
 
 
 @dataclass(frozen=True)
@@ -1599,7 +1695,7 @@ class Engine:
         return self.label(scene, [option], future)[0]
 
     def _quadrature_paths(self, ball_name, launch_idx, origin, aim, sigma) -> PlacedPaths:
-        """One launch aimed at the 9 quadrature points around ``aim`` (lateral by along-path offsets)."""
+        """One launch re-solved for the 9 quadrature points around ``aim`` (lateral by along-path offsets)."""
         delta = aim - origin
         dist = float(np.hypot(*delta))
         along = delta / max(dist, 1e-9)
@@ -1607,7 +1703,7 @@ class Engine:
         targets = aim + QUAD_OFFSETS[:, :1] * sigma * lateral + QUAD_OFFSETS[:, 1:] * sigma * along
         too_close = np.hypot(*(targets - origin).T) < 1.0
         targets[too_close] = origin + along
-        return place_paths(ball_name, np.full(len(targets), launch_idx), origin, targets, self.consts)
+        return perturbed_launch_paths(ball_name, launch_idx, origin, aim, targets, self.consts)
 
     def _label_passes(self, scene: Scene, options: list[Option], future: SceneFuture | None) -> list[OptionLabel]:
         """Pass labels: choose each option's launch on its nominal paths, then average ``P`` over execution error."""
@@ -1637,17 +1733,21 @@ class Engine:
         pressure = under_pressure(scene, consts)
         for (_, ball, aim, dist, idx), (lo, hi) in zip(live, spans, strict=True):
             paths = placed.pos[lo:hi]
-            # The launch with the highest P; among launches within 0.01 of it, the one that reaches the aim first.
+            # Among launches within LAUNCH_P_TIE of the highest P, the one that reaches the aim first (then higher P).
             reached = np.hypot(*(paths[..., :2] - origin).transpose(2, 0, 1)) >= dist - 1e-6
             t_aim = np.where(reached.any(axis=1), SAMPLE_TIMES[np.argmax(reached, axis=1)], np.inf)
-            pick = lo + int(np.lexsort((t_aim, -np.round(nominal.p[lo:hi], 2)))[0])
+            p_lo = nominal.p[lo:hi]
+            t_aim = np.where(p_lo >= p_lo.max() - LAUNCH_P_TIE, t_aim, np.inf)
+            pick = lo + int(np.lexsort((-p_lo, t_aim))[0])
             launch = launch_table(ball.name, consts)[0][idx[pick - lo]]
             sigma = execution_spread(ball.name, dist, float(launch[0]), pressure, consts)
             q_parts.append(self._quadrature_paths(ball.name, int(idx[pick - lo]), origin, aim, sigma))
             q_bases.append(np.full(len(QUAD_WEIGHTS), ball.control))
             picks.append((pick, launch))
         q_placed = _concat_paths(q_parts)
-        quad = evaluate_passes(scene, q_placed, np.concatenate(q_bases), consts, PASS_SAMPLES)
+        # Every execution node keeps the nominal receiver, so P, V, C and the offside call are about one player.
+        q_receivers = np.repeat([int(nominal.receiver[pick]) for pick, _ in picks], len(QUAD_WEIGHTS))
+        quad = evaluate_passes(scene, q_placed, np.concatenate(q_bases), consts, PASS_SAMPLES, q_receivers)
         q_p = quad.p.reshape(len(live), len(QUAD_WEIGHTS)) @ QUAD_WEIGHTS
 
         # The centre quadrature node is the nominal path: its arrival and loss points give V and C.
@@ -1656,8 +1756,13 @@ class Engine:
         if future is None and self.futures is not None:
             plans = [
                 PassPlan(
-                    q_placed.pos[r], quad.samples, quad.fail_weights[r], int(quad.receiver[r]), int(quad.arrival[r])
-                )
+                    q_placed.pos[r],
+                    quad.samples,
+                    quad.fail_weights[r],
+                    int(quad.receiver[r]),
+                    int(quad.arrival[r]),
+                    quad.intercept[r],
+                )  # fmt: skip
                 for r in centre
             ]
             futures = self.futures(scene, plans)

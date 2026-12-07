@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 
@@ -74,6 +75,9 @@ OWN_RADIUS = 1.5
 SPEED_CLAMP = 11.5
 PITCH_SLACK = 1.0
 MIN_HORIZON = 0.2
+# The cached windows' layout and labels; a cache of another version is rebuilt and never loaded. 2: backward
+# velocities, arrival anchors, anchor detections, involved players and the exact-row resampling.
+WINDOWS_VERSION = 2
 INVOLVED_M = 5.0  # a player whose real track comes this close to the ball within the horizon is involved
 
 
@@ -151,12 +155,14 @@ def _idsse_ball_flags(match: str, n_frames: int) -> tuple[np.ndarray, np.ndarray
 
 def resample_past(x: np.ndarray, factor: float, n: int) -> np.ndarray:
     """The rows of ``x`` at ``i * factor`` from rows at or before it only: the latest row moved on with the slope from
-    the row before it (exact where ``i * factor`` is a whole row); NaN stays NaN."""
+    the row before it, and the row itself where ``i * factor`` is a whole row (a missing row before it does not hide
+    it); NaN stays NaN."""
     r = np.arange(n) * factor
     r0 = np.minimum(np.floor(r + 1e-9).astype(int), len(x) - 1)
     prev = np.maximum(r0 - 1, 0)
     f = (r - r0).reshape((-1,) + (1,) * (x.ndim - 1))
-    return x[r0] + (x[r0] - x[prev]) * f
+    moved = x[r0] + (x[r0] - x[prev]) * f
+    return np.where(np.abs(f) < 1e-9, x[r0], moved)
 
 
 def idsse_match(match: str) -> Match10:
@@ -375,18 +381,36 @@ def check_match_lists(train, val) -> None:
         raise ValueError(f"matches {sorted(banned)} are development or held-out matches; use calibration matches")
 
 
-def fit_kinematics() -> dict:
-    """Position-group kinematic priors from the IDSSE training matches only (no validation match), written to
+def fit_kinematics(train=TRAIN_MATCHES) -> dict:
+    """Position-group kinematic priors from the IDSSE matches of the training list ``train`` only, written to
     ``KINEMATICS``."""
-    matches = [m for m in td.IDSSE_MATCHES if m in TRAIN_MATCHES]
+    matches = [m for m in td.IDSSE_MATCHES if m in train]
     means, report = gate1a.group_kinematics(matches)
     fit = {"matches": matches, "group_kinematics": {g: list(v) for g, v in means.items()}, "groups": report}
     KINEMATICS.write_text(json.dumps(fit, indent=1) + "\n")
     return fit
 
 
+def kinematics_matches() -> list[str]:
+    """The matches the kinematic priors were fitted on."""
+    return list(json.loads(KINEMATICS.read_text())["matches"])
+
+
+def check_priors(prior_matches, train, val) -> None:
+    """Raise when the kinematic priors were fitted on a match outside the training list ``train`` or inside the
+    validation list ``val``; the remedy is ``train_movement build --rebuild`` with that training list."""
+    check_match_lists(prior_matches, val)
+    outside = set(prior_matches) - set(train)
+    if outside:
+        raise ValueError(
+            f"the kinematic priors were fitted on {sorted(outside)}, outside the training list; rebuild the windows "
+            "with priors from this training list (train_movement build --rebuild --train ...)"
+        )
+
+
 def group_kinematics() -> dict[str, tuple[float, float, float]]:
-    """The movement model's kinematic priors (``fit_kinematics``); refuses a file fitted on a validation match."""
+    """The movement model's kinematic priors (``fit_kinematics``); refuses a file fitted on a default validation
+    match."""
     fit = json.loads(KINEMATICS.read_text())
     check_match_lists(fit["matches"], VAL_MATCHES)
     return {k: tuple(v) for k, v in fit["group_kinematics"].items()}
@@ -549,14 +573,20 @@ def build_windows(m: Match10) -> dict[str, np.ndarray]:
     return {k: np.stack(v) if v else np.zeros(0) for k, v in out.items()}
 
 
+def cache_version(path: Path) -> int:
+    """The windows version of a cached match (0 for a cache written before versions)."""
+    with np.load(path) as z:
+        return int(z["version"]) if "version" in z.files else 0
+
+
 def _build_one(job) -> None:
     match, rebuild = job
     path = OUT_DIR / f"{match}.npz"
-    if path.exists() and not rebuild:
+    if path.exists() and not rebuild and cache_version(path) == WINDOWS_VERSION:
         return
     w = build_windows(load_match(match))
     tmp = path.with_suffix(".tmp.npz")
-    np.savez(tmp, **w)
+    np.savez(tmp, **w, version=WINDOWS_VERSION, prior_matches=np.array(kinematics_matches()))
     tmp.replace(path)
     _say(f"{match}: {len(w['frame'])} windows, {int(w['is_kick'].sum())} at kicks, {int(w['is_arrival'].sum())} at "
          "arrivals and interceptions")  # fmt: skip

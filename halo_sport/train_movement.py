@@ -53,8 +53,10 @@ from halo_sport.movement_data import (
     SC2019_MATCHES,
     TRAIN_MATCHES,
     VAL_MATCHES,
+    WINDOWS_VERSION,
     build_all,
     check_match_lists,
+    check_priors,
     fit_kinematics,
     fit_physics,
     fit_physics_blend,
@@ -247,10 +249,18 @@ class Windows:
         return Windows(*(getattr(self, k)[idx] for k in self.__dataclass_fields__))
 
 
-def load_windows(matches, device, n_path: int) -> Windows:
+def load_windows(matches, device, n_path: int, train=None, val=None) -> Windows:
+    """The windows of ``matches``; refuses a cache of another ``WINDOWS_VERSION``, and with ``train`` and ``val`` a
+    cache whose kinematic priors came from outside ``train`` or from ``val``."""
     parts = {k: [] for k in Windows.__dataclass_fields__}
     for match in matches:
         with np.load(OUT_DIR / f"{match}.npz") as z:
+            version = int(z["version"]) if "version" in z.files else 0
+            if version != WINDOWS_VERSION:
+                raise ValueError(f"{match}: cached windows version {version}, expected {WINDOWS_VERSION}; run "
+                                 "train_movement build --rebuild")  # fmt: skip
+            if train is not None:
+                check_priors([str(m) for m in z["prior_matches"]], train, val)
             for k in parts:
                 if k == "source":
                     parts[k].append(np.full(len(z["frame"]), 0 if match in td.IDSSE_MATCHES else 1))
@@ -436,8 +446,8 @@ def train(args) -> None:
     train_m = (args.train or TRAIN_MATCHES) + (list(SC2019_MATCHES) if args.with_2019 else [])
     val_m = args.val or VAL_MATCHES
     check_match_lists(train_m, val_m)
-    tr = load_windows(train_m, device, n_path)
-    va = load_windows(val_m, device, n_path)
+    tr = load_windows(train_m, device, n_path, train_m, val_m)
+    va = load_windows(val_m, device, n_path, train_m, val_m)
     va_event = va.take(torch.nonzero(va.event).squeeze(1))
     if args.val_limit and len(va) > args.val_limit:
         g = torch.Generator().manual_seed(1)
@@ -541,6 +551,7 @@ def main() -> None:
     b = sub.add_parser("build")
     b.add_argument("--rebuild", action="store_true", help="rebuild windows already cached")
     b.add_argument("--pretrain", action="store_true", help="also the SkillCorner 2019/20 matches")
+    b.add_argument("--train", nargs="*", help="the training list the kinematic priors come from")
     sub.add_parser("physics")
     t = sub.add_parser("train")
     t.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
@@ -574,7 +585,7 @@ def main() -> None:
     args = ap.parse_args()
     if args.cmd == "build":
         if args.rebuild or not KINEMATICS.exists():
-            fit_kinematics()
+            fit_kinematics(args.train or TRAIN_MATCHES)
         build_all(TRAIN_MATCHES + VAL_MATCHES + (list(SC2019_MATCHES) if args.pretrain else []), args.rebuild)
     elif args.cmd == "physics":
         fit = fit_physics(TRAIN_MATCHES)
