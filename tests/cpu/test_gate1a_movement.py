@@ -396,11 +396,30 @@ def _ev_draws(common: float, own: float, seed: int, n: int = 12) -> np.ndarray:
 
 
 def test_crn_passes_when_shared_draws_dominate_and_fails_when_they_do_not():
-    good = [g.crn_standard_errors(_ev_draws(3.0, 0.5, 2 * k), _ev_draws(3.0, 0.5, 2 * k + 1)) for k in range(200)]
-    bad = [g.crn_standard_errors(_ev_draws(0.0, 1.0, 2 * k), _ev_draws(0.0, 1.0, 2 * k + 1)) for k in range(200)]
+    good = [
+        g.crn_standard_errors(
+            _ev_draws(3.0, 0.5, 3 * k), _ev_draws(3.0, 0.5, 3 * k + 1), _ev_draws(3.0, 0.5, 3 * k + 2)
+        )
+        for k in range(200)
+    ]
+    bad = [
+        g.crn_standard_errors(
+            _ev_draws(0.0, 1.0, 3 * k), _ev_draws(0.0, 1.0, 3 * k + 1), _ev_draws(0.0, 1.0, 3 * k + 2)
+        )
+        for k in range(200)
+    ]
     state, numbers, _ = g.decide_crn(*zip(*good, strict=True))
     assert state == "pass" and numbers["cut"] > 0.7
     assert g.decide_crn(*zip(*bad, strict=True))[0] == "fail"
+
+
+def test_crn_picks_best_and_second_on_the_separate_draws_and_reports_flips():
+    shared = np.array([[10.0, 0.0, 1.0], [10.0, 2.0, 3.0], [10.0, 4.0, 5.0]])
+    select = np.array([[0.0, 9.0, 8.0]] * 3)  # options 1 and 2 lead here, not option 0
+    se_crn, _ = g.crn_standard_errors(shared, shared, select)
+    assert se_crn == 0.0  # options 1 and 2 move together; option 0 against either would not
+    _, numbers, lines = g.decide_crn([0.1, 0.1, 0.1, 0.1], [0.2, 0.2, 0.2, 0.2], [True, False, False, False])
+    assert numbers["best_option_flip_share"] == 0.25 and "1 of 4" in lines[-1]
 
 
 def test_ev_samples_share_each_draw_across_options(event):

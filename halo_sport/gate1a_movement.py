@@ -34,7 +34,15 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import oracle
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc, brier, scene_pass_p, usable
-from halo_sport.decision import DEFENDERS, Frame, PerceptionConstants, perceive, sample_scene
+from halo_sport.decision import (
+    DEFENDERS,
+    Frame,
+    PerceptionConstants,
+    movement_draw,
+    perceive,
+    sample_scene,
+    with_draw,
+)
 from halo_sport.event_trees import tree_engine
 from halo_sport.fit_value_shape import QueryFuture, load_value_shape
 from halo_sport.kscev import (
@@ -198,6 +206,17 @@ def fitted_engine() -> Engine:
             consts = fitted_constants(json.loads(FITTED.read_text()))
         _ENGINE.append(Engine(consts))
     return _ENGINE[0]
+
+
+_LABEL_ENGINE: list[Engine] = []
+
+
+def label_engine() -> Engine:
+    """The full label engine: fitted constants, the learned value shape, the event trees."""
+    if not _LABEL_ENGINE:
+        model, betas = load_value_shape("learned")
+        _LABEL_ENGINE.append(tree_engine(replace(load_fitted_constants(), **betas), model))
+    return _LABEL_ENGINE[0]
 
 
 def _turn(xy: np.ndarray, attack_sign: int) -> np.ndarray:
@@ -964,17 +983,12 @@ def learned_label(engine: Engine, scene: Scene, options: list[Option], seed: int
     return labels_with_draw(engine, scene, options, movement_draw(scene, np.random.default_rng(seed)))
 
 
-def movement_draw(scene: Scene, rng: np.random.Generator) -> Draw:
-    n = len(scene.attackers.pos) + len(scene.defenders.pos)
-    return Draw(float(rng.random()), rng.standard_normal((n, 2)))
-
-
 def labels_with_draw(engine: Engine, scene: Scene, options: list[Option], draw: Draw) -> list[OptionLabel]:
     """The engine's labels with the learned movement future of one hidden-state draw, shared by every option."""
     if not _MOVERS:
         _MOVERS.append(MovementModel.load(consts=engine.consts))
-    futures = PassFutures(_MOVERS[0], engine.consts, draw=draw)
-    return Engine(engine.consts, engine.model, engine.trees, futures).label(scene, options)
+    learned = Engine(engine.consts, engine.model, engine.trees, PassFutures(_MOVERS[0], engine.consts))
+    return with_draw(learned, draw).label(scene, options)
 
 
 def decision_options(scene: Scene, k: int = bars.SPEED_OPTIONS) -> list[Option]:
@@ -1028,11 +1042,11 @@ def ev_samples(engine, perception, options, label: LabelFn, seed: int, consts: P
     return np.array(rows)
 
 
-def crn_standard_errors(shared: np.ndarray, independent: np.ndarray) -> tuple[float, float]:
+def crn_standard_errors(shared: np.ndarray, independent: np.ndarray, select: np.ndarray) -> tuple[float, float]:
     """Monte Carlo standard errors of ``EV_best - EV_second`` with common random numbers (both options from the
     ``shared`` draws) and without (the second option from the ``independent`` draws). Best and second come from the
-    shared means."""
-    order = np.argsort(shared.mean(axis=0))[::-1]
+    means of a third, separate set of draws, ``select``, so the choice does not favour either estimate."""
+    order = np.argsort(select.mean(axis=0))[::-1]
     b, s = order[0], order[1]
     n = len(shared)
     se_crn = float(np.std(shared[:, b] - shared[:, s], ddof=1) / math.sqrt(n))
@@ -1040,9 +1054,9 @@ def crn_standard_errors(shared: np.ndarray, independent: np.ndarray) -> tuple[fl
     return se_crn, se_ind
 
 
-def decide_crn(se_crn, se_ind) -> tuple[str, dict, list[str]]:
+def decide_crn(se_crn, se_ind, flips=None) -> tuple[str, dict, list[str]]:
     """Pass when the root-mean-square standard error over decisions falls by at least 30% with common random
-    numbers."""
+    numbers. ``flips`` (the best option differs between two independent labels of a decision) is reported."""
     se_crn, se_ind = np.asarray(se_crn, float), np.asarray(se_ind, float)
     rms_crn, rms_ind = math.sqrt(np.mean(se_crn**2)), math.sqrt(np.mean(se_ind**2))
     cut = 1 - rms_crn / rms_ind if rms_ind > 0 else 0.0
@@ -1054,37 +1068,53 @@ def decide_crn(se_crn, se_ind) -> tuple[str, dict, list[str]]:
         "median_per_decision_cut": float(np.median(per)) if len(per) else None,
         "decisions": len(se_crn),
     }
-    return _state(cut >= bars.CRN_MIN_CUT), numbers, [f"RMS standard error cut {cut:.3f} (bar >= {bars.CRN_MIN_CUT})"]
+    lines = [f"RMS standard error cut {cut:.3f} (bar >= {bars.CRN_MIN_CUT})"]
+    if flips is not None:
+        k = int(np.sum(flips))
+        numbers["best_option_flip_share"] = k / len(flips)
+        numbers["flip_ci95"] = list(wilson(k, len(flips)))
+        lines.append(f"best option flips in {k} of {len(flips)} decisions")
+    return _state(cut >= bars.CRN_MIN_CUT), numbers, lines
 
 
-def _crn_job(args) -> tuple[float, float] | None:
+def _crn_job(args) -> tuple[float, float, bool] | None:
+    """Standard errors with and without common random numbers, and whether the best option of two independent
+    labels differs; ``None`` for a decision with fewer than 2 options."""
     event, seed, label_spec = args
     q = build_query(event)
-    engine = fitted_engine()
+    engine = label_engine()
     label = resolve(label_spec) or engine_label
     options = decision_options(q.scene)
     if len(options) < 2:
         return None
     consts = PerceptionConstants()
     perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
-    # The engine needs two defenders for the offside line; a passer who sees fewer is left out (and counted).
-    if sum(p.team == DEFENDERS for p in perception.players) < 2:
-        return None
     shared = ev_samples(engine, perception, options, label, seed + 1, consts)
     independent = ev_samples(engine, perception, options, label, seed + 2, consts)
-    return crn_standard_errors(shared, independent)
+    select = ev_samples(engine, perception, options, label, seed + 3, consts)
+    flip = bool(np.argmax(shared.mean(axis=0)) != np.argmax(independent.mean(axis=0)))
+    return (*crn_standard_errors(shared, independent, select), flip)
 
 
 def run_crn(events, label_spec: str | None, workers: int, seed: int = 0) -> CheckResult:
-    rng = np.random.default_rng(seed)
-    picks = rng.choice(len(events), size=min(bars.CRN_DECISIONS, len(events)), replace=False)
-    jobs = [(events[int(i)], 1000 * k, label_spec) for k, i in enumerate(picks)]
+    """Check 8 on exactly ``CRN_DECISIONS`` decisions with at least 2 options, drawn in a fixed random order."""
+    order = np.random.default_rng(seed).permutation(len(events))
+    got, skipped, start = [], 0, 0
     with ProcessPoolExecutor(workers) as ex:
-        every = list(ex.map(_crn_job, jobs, chunksize=4))
-    got = [g for g in every if g is not None]
-    state, numbers, lines = decide_crn([g[0] for g in got], [g[1] for g in got])
-    numbers["skipped_fewer_than_two_seen_defenders_or_options"] = len(every) - len(got)
-    numbers["label"] = label_spec or "engine (frame scene, no movement future yet)"
+        while len(got) < bars.CRN_DECISIONS and start < len(order):
+            batch = order[start : start + 2 * workers]
+            jobs = [(events[int(i)], 1000 * (start + k), label_spec) for k, i in enumerate(batch)]
+            for r in ex.map(_crn_job, jobs):
+                if r is None:
+                    skipped += 1
+                elif len(got) < bars.CRN_DECISIONS:
+                    got.append(r)
+            start += len(batch)
+    if len(got) < bars.CRN_DECISIONS:
+        raise ValueError(f"only {len(got)} decisions with 2+ options; check 8 needs {bars.CRN_DECISIONS}")
+    state, numbers, lines = decide_crn([g[0] for g in got], [g[1] for g in got], [g[2] for g in got])
+    numbers["skipped_fewer_than_two_options"] = skipped
+    numbers["label"] = label_spec or "engine (frame scene)"
     return CheckResult(
         8,
         "label noise (common random numbers)",
@@ -1109,7 +1139,7 @@ def decide_speed(seconds) -> tuple[str, dict, list[str]]:
 
 
 def run_speed(events, label_spec: str | None, decisions: int = 200, seed: int = 0) -> CheckResult:
-    engine = fitted_engine()
+    engine = label_engine()
     label = resolve(label_spec) or engine_label
     rng = np.random.default_rng(seed)
     times = []
@@ -1130,16 +1160,6 @@ def run_speed(events, label_spec: str | None, decisions: int = 200, seed: int = 
 # Check 8 follow-up: where the label noise comes from
 # --------------------------------------------------------------------------------------------------------------------
 
-_NOISE_ENGINE: list[Engine] = []
-
-
-def noise_engine() -> Engine:
-    """The full label engine: fitted constants, the learned value shape, the event trees."""
-    if not _NOISE_ENGINE:
-        model, betas = load_value_shape("learned")
-        _NOISE_ENGINE.append(tree_engine(replace(load_fitted_constants(), **betas), model))
-    return _NOISE_ENGINE[0]
-
 
 def _noise_job(args) -> dict | None:
     """For one decision, ``EV`` of every option on ``key_samples`` samples in four sets: the movement draw alone
@@ -1147,7 +1167,7 @@ def _noise_job(args) -> dict | None:
     vary."""
     event, seed = args
     q = build_query(event)
-    engine = noise_engine()
+    engine = label_engine()
     options = decision_options(q.scene)
     if len(options) < 2:
         return None

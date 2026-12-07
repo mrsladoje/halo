@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from halo_sport.kscev import PITCH_Y, Engine, Option, OptionLabel, Scene, Team
+from halo_sport.movement import Draw, MovementModel, PassFutures
 
 ATTACKERS = "attackers"
 DEFENDERS = "defenders"
@@ -265,6 +266,22 @@ def sample_scene(perception: Perception, rng: np.random.Generator, consts: Perce
     return Scene(build(att), build(dfn), passer=0)
 
 
+def movement_draw(scene: Scene, rng: np.random.Generator) -> Draw:
+    """One hidden-state draw of the learned movement model for ``scene``: the scene mode ``u`` and the per-player
+    noise ``z``."""
+    n = len(scene.attackers.pos) + len(scene.defenders.pos)
+    return Draw(float(rng.random()), rng.standard_normal((n, 2)))
+
+
+def with_draw(engine: Engine, draw: Draw) -> Engine:
+    """``engine`` with ``draw`` in its learned-model pass futures, shared by every option it labels; an engine
+    without learned-model futures has nothing to draw and comes back unchanged."""
+    futures = engine.futures
+    if not (isinstance(futures, PassFutures) and isinstance(futures.source, MovementModel)):
+        return engine
+    return Engine(engine.consts, engine.model, engine.trees, replace(futures, draw=draw))
+
+
 def answer_key(
     perception: Perception,
     options: list[Option],
@@ -272,11 +289,13 @@ def answer_key(
     rng: np.random.Generator,
     consts: PerceptionConstants | None = None,
 ) -> list[KeyLabel]:
-    """Labels of ``options``: true physics on ``key_samples`` hidden states drawn from the perception."""
+    """Labels of ``options``: true physics on ``key_samples`` hidden states drawn from the perception. Each hidden
+    state draws its own scene and movement draw; the options of one hidden state share both."""
     consts = consts or PerceptionConstants()
-    per_sample: list[list[OptionLabel]] = [
-        engine.label(sample_scene(perception, rng, consts), options) for _ in range(consts.key_samples)
-    ]
+    per_sample: list[list[OptionLabel]] = []
+    for _ in range(consts.key_samples):
+        scene = sample_scene(perception, rng, consts)
+        per_sample.append(with_draw(engine, movement_draw(scene, rng)).label(scene, options))
     keys = []
     for j in range(len(options)):
         labels = [s[j] for s in per_sample]

@@ -18,7 +18,8 @@ from halo_sport.decision import (
     perceive,
     render_prompt,
 )
-from halo_sport.kscev import Engine, Option
+from halo_sport.kscev import Engine, EngineConstants, Option, OptionLabel
+from halo_sport.movement import MovementModel, PassFutures
 from halo_sport.reward import OptionTruth, engine_answer, score
 
 
@@ -160,3 +161,21 @@ def test_decision_gap_and_floor():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_answer_key_draws_one_movement_draw_per_hidden_state(monkeypatch):
+    seen = []
+
+    def record(self, scene, options, future=None):
+        seen.append(self.futures.draw)
+        return [OptionLabel(0.5, 10.0, 5.0, 2.5, False) for _ in options]
+
+    monkeypatch.setattr(Engine, "label", record)
+    mover = MovementModel.__new__(MovementModel)  # no weights: the stubbed label never runs it
+    engine = Engine(futures=PassFutures(mover, EngineConstants()))
+    consts = PerceptionConstants()
+    answer_key(perceive(_frame(), np.random.default_rng(0)), [Option("ground", (70.0, 25.0))], engine,
+               np.random.default_rng(1), consts)  # fmt: skip
+    assert len(seen) == consts.key_samples
+    assert len({d.u for d in seen}) == consts.key_samples  # a fresh draw for every hidden state
+    assert engine.futures.draw is None  # the caller's engine keeps no draw
