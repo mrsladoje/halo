@@ -152,3 +152,21 @@ def test_physics_centroid_shift_reads_the_ball_only_up_to_t_seen():
                 physics.centroid_shift(b, side, t_seen + 0.6, t_seen),
                 physics.centroid_shift(a, side, t_seen + 0.6, t_seen),
             )
+
+
+@pytest.mark.parametrize("model", _models())
+def test_predicted_scene_pos_and_vel_read_no_later_ball_observation(model):
+    """Ŝ(t) position and velocity depend only on ball samples at or before max(t - tau_obs, 0): perturbing the ball
+    path after max(t - tau_obs, 0) (and in particular at 0.10 s when reading t = 0.08 s or 0.10 s) leaves both pos
+    and vel identical."""
+    scene = _scene(2)
+    xyz = _samples(scene, 2)
+    base_path = BallPath.from_samples(xyz, SAMPLE_DT, 3.0)
+    for t in (0.08, 0.10, 0.25, 0.35, 0.70, 1.20):
+        cutoff = max(t - model.network.tau_obs, 0.0)
+        moved_path = BallPath.from_samples(_after(xyz, cutoff), SAMPLE_DT, 3.0)
+        f_base, f_moved = model.futures(scene, [base_path, moved_path])
+        s_base, s_moved = f_base.at(t), f_moved.at(t)
+        for team in ("attackers", "defenders"):
+            np.testing.assert_allclose(getattr(s_moved, team).pos, getattr(s_base, team).pos, atol=1e-12)
+            np.testing.assert_allclose(getattr(s_moved, team).vel, getattr(s_base, team).vel, atol=1e-12)

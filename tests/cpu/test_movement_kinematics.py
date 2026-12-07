@@ -76,8 +76,8 @@ def test_only_a_keeper_in_his_box_contests_a_ball_above_outfield_height():
 
 
 def test_a_reach_corrected_player_moves_at_the_velocity_of_his_corrected_positions():
-    """A goal far out of reach is pulled back by the reach check; the stored velocity is the displacement of the
-    checked positions over ``VEL_HALF_S`` either side of ``t``, not the rollout's."""
+    """A goal far out of reach is pulled back by the reach check; the stored velocity is the causal backward
+    displacement of the checked positions over ``VEL_WINDOW_S``, not the rollout's."""
     consts = EngineConstants(reaction=0.0)
     att = Team.build([(40.0, 34.0)], [(0.0, 0.0)], consts=consts)
     dfn = Team.build([(70.0, 34.0)], [(0.0, 0.0)], consts=consts)
@@ -86,15 +86,15 @@ def test_a_reach_corrected_player_moves_at_the_velocity_of_his_corrected_positio
     goal[..., 0, :] = (40.0, 34.0)
     goal[..., 1, :] = (70.0, 34.0)
     future = plan_futures(scene, goal, np.ones((1, len(KNOTS), 2)), np.zeros((1, 2), bool), consts)[0]
-    t, h = 1.0, mv.VEL_HALF_S
+    t, w = 1.0, mv.VEL_WINDOW_S
     future.track_pos[:, 0] += np.linspace(0.0, 1.0, len(future.track_pos))[:, None] * (60.0, 0.0)
     future.track_vel[:, 0] = (3.0, 0.0)
-    prefetch([future], [[t - h, t, t + h]])
+    prefetch([future], [[t - w, t]])
     moved = future.at(t).attackers
     assert moved.pos[0, 0] < future.raw(t)[0][0, 0] - 1.0  # the reach check pulled him back
     assert abs(moved.vel[0, 0] - 3.0) > 0.5
-    span = future.at(t + h).attackers.pos[0] - future.at(t - h).attackers.pos[0]
-    np.testing.assert_allclose(moved.vel[0], span / (2 * h), atol=1e-6)
+    span = future.at(t).attackers.pos[0] - future.at(t - w).attackers.pos[0]
+    np.testing.assert_allclose(moved.vel[0], span / w, atol=1e-6)
 
 
 def _contest(defenders, ball_name: str, weights: str = "intercept"):
@@ -246,7 +246,7 @@ def test_a_future_extends_its_rollout_from_its_last_state(monkeypatch):
 
 def test_the_reported_velocity_spans_a_brief_stop_in_the_track():
     """A jogger whose rolled-out track pauses for 0.2 s (as the kinematics brake at a knot goal): Ŝ(t) reports his
-    displacement over ``VEL_HALF_S`` either side of ``t``, so the pause does not show as a stop."""
+    causal backward displacement over ``VEL_WINDOW_S``, so the pause does not show as a stop."""
     consts = EngineConstants(reaction=0.0)
     scene = Scene(_team([[40.0, 34.0]], [[2.0, 0.0]]), _team([[80.0, 20.0]], [[0.0, 0.0]]), 0)
     goal = np.zeros((1, len(KNOTS), 2, 2))
@@ -258,11 +258,26 @@ def test_the_reported_velocity_spans_a_brief_stop_in_the_track():
     future.track_pos[:, 0] = np.column_stack([x, np.full(len(x), 34.0)])
     future.track_vel[:, 0] = np.column_stack([np.gradient(x, DT), np.zeros(len(x))])
     future.track_vel[(t_track > 1.0 + 1e-9) & (t_track < 1.2 - 1e-9), 0] = 0.0
-    h = mv.VEL_HALF_S
+    w = mv.VEL_WINDOW_S
     for t in (0.8, 1.05, 1.1, 1.15, 1.4):
         got = future.at(t).attackers
         np.testing.assert_allclose(got.pos[0], future.raw(t)[0][0])  # the reach check leaves him alone
-        want = (future.raw(t + h)[0][0] - future.raw(t - h)[0][0]) / (2 * h)
+        want = (future.raw(t)[0][0] - future.raw(t - w)[0][0]) / w
         np.testing.assert_allclose(got.vel[0], want, atol=1e-9)
     assert np.linalg.norm(future.raw(1.1)[1][0]) == 0.0
-    np.testing.assert_allclose(future.at(1.1).attackers.vel[0], (1.2, 0.0), atol=1e-9)  # 0.6 m in 0.5 s
+    np.testing.assert_allclose(future.at(1.1).attackers.vel[0], (1.2, 0.0), atol=1e-9)  # 0.3 m in 0.25 s
+
+
+def test_velocity_at_horizon_does_not_extend_past_horizon():
+    """Reading Ŝ(HORIZON_END) uses the backward window [3.75, 4.0] and never extends the rollout past 4.0 s."""
+    consts = EngineConstants(reaction=0.0)
+    scene = Scene(_team([[40.0, 34.0]], [[2.0, 0.0]]), _team([[80.0, 20.0]], [[0.0, 0.0]]), 0)
+    goal = np.zeros((1, len(KNOTS), 2, 2))
+    goal[0, :, 0] = (50.0, 34.0)
+    goal[0, :, 1] = (80.0, 20.0)
+    future = plan_futures(scene, goal, np.ones((1, len(KNOTS), 2)), np.zeros((1, 2), bool), consts, mv.HORIZON_END)[0]
+    n_before = len(future.track_pos)
+    got = future.at(mv.HORIZON_END).attackers
+    assert len(future.track_pos) == n_before  # no extension past HORIZON_END
+    want = (future.at(mv.HORIZON_END).attackers.pos[0] - future.at(mv.HORIZON_END - mv.VEL_WINDOW_S).attackers.pos[0]) / mv.VEL_WINDOW_S
+    np.testing.assert_allclose(got.vel[0], want, atol=1e-9)
