@@ -28,6 +28,9 @@ from halo_sport.kscev import (
 from halo_sport.movement import (
     DEFAULT_CONFIG,
     DT,
+    HORIZON_END,
+    KNOT_ENDS,
+    KNOTS,
     OBS_NOISE,
     WEIGHTS,
     BallPath,
@@ -175,7 +178,8 @@ def test_players_outside_the_contest_sets_ignore_the_option_up_to_0_3_s(model):
             assert np.abs(later).max() > 1e-3, "the trained model should react to the ball after the reveal"
 
 
-def test_pytorch_twin_matches_the_numpy_kinematics():
+@pytest.mark.parametrize("run_through", [False, True])
+def test_pytorch_twin_matches_the_numpy_kinematics(run_through):
     torch = pytest.importorskip("torch")
     from halo_sport.train_movement import torch_rollout  # noqa: PLC0415 - torch is optional in this environment
 
@@ -189,14 +193,31 @@ def test_pytorch_twin_matches_the_numpy_kinematics():
     acc = rng.uniform(4.0, 7.0, n)
     dec = rng.uniform(5.0, 8.0, n)
     chase = rng.uniform(size=n) < 0.3
-    p_np, v_np = rollout(pos, vel, goals, effort, vmax, acc, dec, chase, 80, reaction=0.1)
+    p_np, v_np = rollout(pos, vel, goals, effort, vmax, acc, dec, chase, 80, reaction=0.1, run_through=run_through)
     arrays = {"pos": pos, "vel": vel, "goals": goals, "effort": effort, "vmax": vmax, "acc": acc, "dec": dec}
     t = {k: torch.tensor(x, dtype=torch.float64) for k, x in arrays.items()}
     p_t, v_t = torch_rollout(
-        t["pos"], t["vel"], t["goals"], t["effort"], t["vmax"], t["acc"], t["dec"], torch.tensor(chase), 80, 0.1
-    )
+        t["pos"], t["vel"], t["goals"], t["effort"], t["vmax"], t["acc"], t["dec"], torch.tensor(chase), 80, 0.1,
+        run_through,
+    )  # fmt: skip
     assert np.abs(p_t.numpy() - p_np).max() <= 1e-4
     assert np.abs(v_t.numpy() - v_np).max() <= 1e-4
+
+
+def test_a_run_through_player_keeps_his_pace_through_an_early_knot_goal():
+    """With ``run_through`` a player brakes only for the last knot's goal: at an earlier knot's end he is still at
+    his wanted speed, where the stopping kinematics have slowed him towards that goal."""
+    n_steps = 80
+    pos = np.array([[30.0, 34.0]])
+    goals = np.array([[[30.0 + 4.0 * end, 34.0]] for end in KNOT_ENDS])  # 4 m/s of progress per knot
+    args = (pos, np.zeros((1, 2)), goals, np.full((len(KNOTS), 1), 0.7), 8.0, 5.0, 6.0, np.zeros(1, bool), n_steps)
+    stopping = np.linalg.norm(rollout(*args)[1][:, 0], axis=1)
+    through = np.linalg.norm(rollout(*args, run_through=True)[1][:, 0], axis=1)
+    step = int(round(KNOTS[5] / DT))  # the start of the last knot, 2.5 s
+    assert stopping[step] < 4.0
+    assert through[step] == pytest.approx(0.7 * 8.0)
+    last = int(round(HORIZON_END / DT))
+    assert through[last] == 0.0  # he still stops for the last goal
 
 
 @pytest.mark.parametrize("model", MODELS)

@@ -181,7 +181,7 @@ class TorchNet(torch.nn.Module):
         return {name: self.p(name).detach().cpu().numpy().astype(np.float32) for name in weight_shapes(self.config)}
 
 
-def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT):
+def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, stop: bool = True):
     """``movement.kinematic_step`` in PyTorch, operation for operation."""
     d = goal - p
     dist = torch.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2 + 1e-24)
@@ -192,17 +192,22 @@ def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT):
     cut = torch.minimum(bad_speed, dec * dt)
     bad = bad * (1.0 - cut / torch.clamp(bad_speed, min=1e-9))[..., None]
     cap = effort * vmax
-    wanted = torch.where(chase, cap, torch.minimum(cap, torch.sqrt(2.0 * dec * dist + 1e-12)))
+    brakes = ~chase if stop else torch.zeros_like(chase)
+    wanted = torch.where(brakes, torch.minimum(cap, torch.sqrt(2.0 * dec * dist + 1e-12)), cap)
     new_good = torch.maximum(torch.minimum(wanted, good + effort * acc * dt), good - dec * dt)
     new_good = torch.clamp(new_good, min=0.0)
     passes = new_good * dt >= dist
+    if not stop:
+        passes = passes & chase
     new_good = torch.where(passes, torch.zeros_like(new_good), new_good)
     p_new = torch.where(passes[..., None], goal + bad * dt, p + (new_good[..., None] * dhat + bad) * dt)
     v_new = new_good[..., None] * dhat + bad
     return p_new, v_new
 
 
-def torch_rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0):
+def torch_rollout(
+    pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0, run_through: bool = False
+):
     """``movement.rollout`` in PyTorch: positions and velocities ``(n_steps + 1, ...)``."""
     knot = np.searchsorted(np.asarray(KNOTS), np.arange(n_steps) * DT + 1e-9, side="right") - 1
     p, v = pos, vel
@@ -212,7 +217,9 @@ def torch_rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, 
             p = p + v * DT
         else:
             k = int(knot[s])
-            p, v = torch_step(p, v, goals[k], effort[k], vmax, acc, dec, chase)
+            p, v = torch_step(
+                p, v, goals[k], effort[k], vmax, acc, dec, chase, stop=not run_through or k == len(KNOTS) - 1
+            )
         ps.append(p)
         vs.append(v)
     return torch.stack(ps), torch.stack(vs)
@@ -326,7 +333,7 @@ def predict(net: TorchNet, w: Windows, vis: torch.Tensor, n_steps: int, reaction
     chase = torch.zeros(pos_p.shape[:-1], dtype=torch.bool, device=pos.device)
     ps, vs = torch_rollout(
         pos_p, vel_p, goals.permute(3, 0, 1, 2, 4, 5), efforts.permute(3, 0, 1, 2, 4),
-        kin[..., 0], kin[..., 1], kin[..., 2], chase, n_steps, reaction,
+        kin[..., 0], kin[..., 1], kin[..., 2], chase, n_steps, reaction, bool(net.config.get("run_through", 0)),
     )  # fmt: skip
     return torch.log_softmax(logits, dim=-1), ps, vs, spread
 
@@ -439,7 +446,10 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
 def train(args) -> None:
     device = torch.device(args.device)
     torch.manual_seed(args.seed)
-    config = dict(DEFAULT_CONFIG, tau_obs=args.tau_obs, history=args.history, width=args.width, ff=4 * args.width)
+    config = dict(
+        DEFAULT_CONFIG, tau_obs=args.tau_obs, history=args.history, width=args.width, ff=4 * args.width,
+        run_through=args.run_through,
+    )  # fmt: skip
     vis_np = knot_visibility(np.arange(N_PATH) * PATH_DT, args.tau_obs)
     n_path = int(np.flatnonzero(vis_np.any(axis=0)).max()) + 1
     vis = torch.from_numpy(vis_np[:, :n_path]).to(device)
@@ -564,6 +574,9 @@ def main() -> None:
     t.add_argument("--tau-obs", type=float, default=DEFAULT_CONFIG["tau_obs"])
     t.add_argument("--history", type=int, choices=(0, 1), default=1, help="add each player's last-second displacement")
     t.add_argument("--width", type=int, default=DEFAULT_CONFIG["width"])
+    t.add_argument(
+        "--run-through", type=int, choices=(0, 1), default=0, help="run through the knot goals before the last one"
+    )
     t.add_argument("--with-2019", action="store_true", help="train on the SkillCorner 2019/20 matches too")
     t.add_argument("--reaction", type=float, default=0.0)
     t.add_argument("--lr", type=float, default=3e-4)
