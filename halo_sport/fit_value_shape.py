@@ -15,6 +15,7 @@ import argparse
 import csv
 import json
 import sys
+import zlib
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,9 +25,11 @@ import numpy as np
 from halo_sport import oracle
 from halo_sport import tracking_data as td
 from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES
+from halo_sport.decision import movement_draw
 from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
+    SAMPLE_TIMES,
     XT_SHAPE,
     EngineConstants,
     ValueModel,
@@ -49,6 +52,7 @@ from halo_sport.movement import (
     CalibratedPhysics,
     Contest,
     MovementModel,
+    PassFutures,
     SceneContext,
     contest_players,
     pass_plan,
@@ -202,7 +206,8 @@ def engine_constants() -> tuple[EngineConstants, dict]:
 class RealScene:
     """A real pass as the engine sees it: the scene at the release, its context, the real ball path from the
     release, the end point (reception or interception) in the turned frame, the contest players the engine picks
-    live for a pass to that point, and the real taker's scene index (``-1`` when not in the scene)."""
+    live for a pass to that point, the real taker's scene index (``-1`` when not in the scene), and the engine's
+    plan of that pass (``PassPlan``)."""
 
     scene: object
     context: SceneContext
@@ -211,6 +216,7 @@ class RealScene:
     t_end: float
     contest: list[Contest]
     taker: int
+    plan: object
 
 
 def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) -> SceneContext:
@@ -265,12 +271,10 @@ def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene |
     if found is None:
         return None
     plan = found[1]
-    contest = contest_players(
-        sm.scene, plan.path, plan.samples, plan.intercept, plan.receiver, plan.arrival, consts
-    )
+    contest = contest_players(sm.scene, plan.path, plan.samples, plan.intercept, plan.receiver, plan.arrival, consts)
     context = scene_context(ev.match_id, f, ev.sign, sm.att_cols, sm.def_cols)
     taker = np.flatnonzero((sm.att_cols if ev.completed else sm.def_cols) == ev.taker)
-    return RealScene(sm.scene, context, path, point, t_end, contest, int(taker[0]) if len(taker) else -1)
+    return RealScene(sm.scene, context, path, point, t_end, contest, int(taker[0]) if len(taker) else -1, plan)
 
 
 def sample_event(s: oracle.Sample) -> PassEvent:
@@ -293,6 +297,22 @@ def real_future(source: str, rs: RealScene, consts: EngineConstants):
     if source == "learned":
         return model.future(rs.scene, rs.path, context=rs.context, contest=rs.contest)
     return model.futures(rs.scene, [rs.path], rs.context, [rs.contest], consts)[0]
+
+
+def label_future(source: str, rs: RealScene, consts: EngineConstants, seed: int):
+    """``Ŝ`` of a real pass as label generation builds it (``None`` for the frame): ``PassFutures`` over the engine's
+    plan of the pass, and for the learned model one hidden-state draw (``decision.movement_draw``) from ``seed``."""
+    if source == "frame":
+        return None
+    if source not in _MODELS:
+        _MODELS[source] = MovementModel.load(consts=consts) if source == "learned" else CalibratedPhysics.load()
+    draw = movement_draw(rs.scene, np.random.default_rng(seed)) if source == "learned" else None
+    return PassFutures(_MODELS[source], consts, rs.context, draw)(rs.scene, [rs.plan])[0]
+
+
+def event_seed(ev: PassEvent) -> int:
+    """A fixed seed per real pass, so a refit draws the same hidden states."""
+    return zlib.crc32(f"{ev.match_id}:{ev.frame}".encode())
 
 
 def resolve_query_ball(query, grid: np.ndarray) -> np.ndarray:
@@ -331,15 +351,16 @@ class QueryFuture:
 
 def shape_counts(job) -> dict | None:
     """``DefendersBeaten`` and ``PC_att`` (completed passes) or ``DefendersOutOfPosition`` (turnovers) for each
-    source of the scene, with the contest players picked live from the pass's plan."""
+    source of the scene, read at the plan's arrival from the futures label generation builds (``label_future``)."""
     ev, consts, kin = job
     rs = real_scene(ev, consts, kin)
     if rs is None:
         return None
     out = {"x": float(rs.point[0]), "y": float(rs.point[1]), "completed": ev.completed}
+    t_arrival = float(SAMPLE_TIMES[rs.plan.arrival])
     for source in SOURCES:
-        future = real_future(source, rs, consts)
-        scene = rs.scene if future is None else future.at(rs.t_end)
+        future = label_future(source, rs, consts, event_seed(ev))
+        scene = rs.scene if future is None else future.at(t_arrival)
         if ev.completed:
             window = rs.t_end if future is None else consts.touch_time
             out[f"db_{source}"] = defenders_beaten(scene, rs.point, window, consts)
@@ -451,7 +472,8 @@ def main() -> None:
     report = {
         "matches": matches,
         "note": "oracle samples of the 18 calibration matches; shots within 10 s of the reception or interception; "
-        "contest players picked live; Ŝ is the most likely mode with no per-player noise",
+        "Ŝ as label generation builds it: PassFutures over the engine's plan, read at its arrival, with one seeded "
+        "hidden-state draw (scene mode and per-player noise) of the learned model per pass",
         "touch_time": consts.touch_time,
         "sources": {s: fit_source(rows, s, xt) for s in SOURCES},
     }
