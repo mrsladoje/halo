@@ -76,13 +76,13 @@ def test_every_fit_starts_from_the_default_constants(monkeypatch, tmp_path):
     monkeypatch.setattr(fs, "report", lambda *a, **k: {})
     monkeypatch.setattr(fs, "write_fit", lambda consts: None)
 
-    def nested(start, data, pool, sweeps):
+    def nested(start, data, pool, sweeps, folds):
         starts.append(start)
-        return {"foot": {"brier": [0.0], "auc": [0.5]}}
+        return {"foot": {"brier": [0.0], "auc": [0.5]}, "baseline": {"brier": [0.0]}, "brier_minus_baseline": [0.0]}
 
     def model(start, data, pool, sweeps):
         starts.append(start)
-        return start, {"pick": "identity", "families": {}}, []
+        return start, []
 
     monkeypatch.setattr(fs, "nested_score", nested)
     monkeypatch.setattr(fs, "fit_shot_model", model)
@@ -102,3 +102,64 @@ def test_the_constant_search_refuses_a_curve_the_engine_tests_reject(monkeypatch
     assert not fs.has_sanity_shape(EngineConstants())
     curve[-1] = {ball: {"p": 0.012} for ball in fs.SHOT_TYPES}
     assert fs.has_sanity_shape(EngineConstants())
+
+
+def test_the_nested_score_sets_each_fold_against_its_own_training_goal_rate(monkeypatch):
+    """Each outer fold is fitted on the other folds only, and its baseline is their foot goal rate; the difference
+    is the paired Brier difference on the same shots."""
+    matches = ["a", "b", "c", "d", "e", "f"]
+    goals = {"a": [1, 0, 0], "b": [0, 0, 0], "c": [1, 1, 0], "d": [0, 0, 0], "e": [1, 0, 0], "f": [0, 0, 1]}
+    shots = [replace(_shot("unknown", bool(g)), match_id=m) for m in matches for g in goals[m]]
+    p_of = {m: 0.1 * (i + 1) for i, m in enumerate(matches)}
+    data = fs.ShotSet(shots, [m for m in matches for _ in goals[m]], {})
+    fitted_on = []
+
+    def model(start, sub, pool, sweeps):
+        fitted_on.append({s.match_id for s in sub.shots})
+        return start, []
+
+    monkeypatch.setattr(fs, "fit_shot_model", model)
+    monkeypatch.setattr(fs, "outcome_probs", lambda c, scenes, pool: np.array([[p_of[m], 0, 0, 0] for m in scenes]))
+    monkeypatch.setattr(fs, "shot_distance", lambda scene: 10.0)
+    out = fs.nested_score(EngineConstants(), data, None, 0, 3)
+    assert fitted_on == [{"b", "c", "e", "f"}, {"a", "c", "d", "f"}, {"a", "b", "d", "e"}]
+    y = np.array([g for m in matches for g in goals[m]], float)
+    test = [{"a", "d"}, {"b", "e"}, {"c", "f"}]
+    base = np.array([y[[s.match_id not in t for s in shots]].mean() for m in matches for t in test if m in t
+                     for _ in goals[m]])  # fmt: skip
+    p = np.array([p_of[m] for m in matches for _ in goals[m]])
+    assert out["baseline"]["brier"][0] == pytest.approx(np.mean((base - y) ** 2))
+    assert out["foot"]["brier"][0] == pytest.approx(np.mean((p - y) ** 2))
+    assert out["brier_minus_baseline"][0] == pytest.approx(np.mean((p - y) ** 2) - np.mean((base - y) ** 2))
+
+
+def test_the_sanity_bounds_are_read_on_the_monotone_map_the_fit_keeps(monkeypatch):
+    """The constant search and the map read the bounds on the one map the fit keeps, never on a map it drops; a map
+    that breaks them stops the fit."""
+    rng = np.random.default_rng(0)
+    raw = rng.uniform(0.01, 0.9, 4000)
+    y = (rng.uniform(size=len(raw)) < 0.5 * raw**1.5).astype(float)
+    seen = []
+    monkeypatch.setattr(fs, "passes_sanity", lambda consts: seen.append(consts.shot_p_map) or True)
+    mapping = fs.calibrate(raw, y, EngineConstants())
+    assert fs.has_sanity_map(EngineConstants(), raw, y)
+    assert seen == [mapping, mapping] and min(mapping[:2]) >= 0
+    monkeypatch.setattr(fs, "passes_sanity", lambda consts: False)
+    with pytest.raises(ValueError, match="sanity bounds"):
+        fs.calibrate(raw, y, EngineConstants())
+
+
+def test_a_coordinate_with_no_feasible_value_keeps_its_value(monkeypatch):
+    """From a start whose keeper timing breaks the sanity shape, the spread has no feasible value on the first sweep:
+    the search keeps it, off the grid too, then fixes the timing, instead of jumping to the first grid value."""
+    monkeypatch.setattr(fs, "FIT_GRID", {"shot_spread_base": (0.1, 0.3, 0.6), "keeper_timing_scale": (0.08, 0.35)})
+    monkeypatch.setattr(fs, "has_sanity_shape", lambda c: c.keeper_timing_scale >= 0.3)
+    monkeypatch.setattr(fs, "has_sanity_map", lambda c, raw, y: True)
+    monkeypatch.setattr(fs, "outcome_probs", lambda c, scenes, pool: np.array([[c.shot_spread_base, 0, 0, 0]]))
+    monkeypatch.setattr(fs, "shot_nll", lambda probs, shots: (probs[0, 0] - 0.6) ** 2)
+    data = fs.ShotSet([_shot("unknown", False)], [None], {})
+    start = replace(EngineConstants(), shot_spread_base=0.25, keeper_timing_scale=0.08)
+    best, _ = fs.fit_constants(start, data, None, 1)
+    assert (best.shot_spread_base, best.keeper_timing_scale) == (0.25, 0.35)
+    best, _ = fs.fit_constants(start, data, None, 2)
+    assert (best.shot_spread_base, best.keeper_timing_scale) == (0.6, 0.35)
