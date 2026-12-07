@@ -77,7 +77,7 @@ RELEASE_TYPES = ("ground", "driven", "lofted:long", "lofted:chip")
 MOVEMENT_UNSEEN = tuple(m for m in td.IDSSE_MATCHES + td.SC_CALIBRATION if m not in TRAIN_MATCHES + VAL_MATCHES)
 RIDGE = 10.0
 # The layout of the saved feature tables: raise it whenever a feature is added, removed or computed differently.
-TABLE_VERSION = 2
+TABLE_VERSION = 3
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -264,9 +264,16 @@ def design(table: dict[str, np.ndarray], scenes: tuple[str, ...], point: str = "
 
 
 def per_fold(make, groups: np.ndarray) -> dict[str, np.ndarray]:
-    """``{match: make(grid fitted without that match)}``: an offset or a target for every row, per fold."""
+    """``{match: make(grid fitted without that match, match)}``: an offset or a target for every row, per fold."""
     grids = xt_fit.leave_one_out_grids()
-    return {g: make(grids[g]) for g in np.unique(groups)}
+    return {g: make(grids[g], g) for g in np.unique(groups)}
+
+
+def fold_design(
+    tables: dict[str, dict[str, np.ndarray]], groups: np.ndarray, scenes: tuple[str, ...], point: str = ""
+) -> dict[str, np.ndarray]:
+    """``{match: design of every row read with that fold's kinematic prior}`` (``oracle.fold_table``)."""
+    return {g: design(oracle.fold_table(tables, g), scenes, point) for g in np.unique(groups)}
 
 
 def held_out(values: dict[str, np.ndarray], groups: np.ndarray) -> np.ndarray:
@@ -292,14 +299,16 @@ def fit_ridge(x: np.ndarray, y: np.ndarray, l2: float) -> np.ndarray:
 
 def held_out_scores(x: np.ndarray, offset, target, groups: np.ndarray, kind: str, l2: float = RIDGE) -> np.ndarray:
     """Leave-one-match-out scores: ``offset`` plus the fit on the other matches. ``kind`` is ``"logistic"`` (a
-    binary target) or ``"ridge"`` (a continuous target measured from the offset). ``offset`` and ``target`` are
-    arrays, or ``{match: array}`` per fold (``per_fold``) when they come from an xT grid."""
+    binary target) or ``"ridge"`` (a continuous target measured from the offset). ``x``, ``offset`` and ``target``
+    are arrays, or ``{match: array}`` per fold: from an xT grid (``per_fold``) or a kinematic prior
+    (``fold_design``)."""
     out = np.empty(len(groups))
     for g in np.unique(groups):
         test = groups == g
+        xx = x[g] if isinstance(x, dict) else x
         off = offset[g] if isinstance(offset, dict) else offset
         tgt = target[g] if isinstance(target, dict) else target
-        tr, te = _standardize(x[~test], x[test])
+        tr, te = _standardize(xx[~test], xx[test])
         if kind == "logistic":
             w = oracle.fit_offset_logistic(tr, off[~test], tgt[~test].astype(float), l2=l2)
         else:
@@ -392,45 +401,57 @@ def unseen_gain(
 
 
 def release_report(
-    v: dict[str, np.ndarray], g: np.ndarray, y: np.ndarray, sc: dict[str, np.ndarray], draws: int
+    v: dict[str, dict[str, np.ndarray]], g: np.ndarray, y: np.ndarray, sc: dict[str, np.ndarray], draws: int
 ) -> dict:
     """The decision-time ``V``: the frame read at the engine's predicted point, time and receiver, on top of xT at the
-    predicted point; against xT there alone, and against the frame model at the observed point (same rows)."""
-    rows = np.isfinite(v["release:db"])
-    t = {k: col[rows] for k, col in v.items()}
+    predicted point; against xT there alone, and against the frame model at the observed point (same rows). ``v``
+    holds a table per kinematic prior; the predicted point depends on it."""
+    rows = np.logical_and.reduce([np.isfinite(t["release:db"]) for t in v.values()])
+    t = {key: {k: col[rows] for k, col in table.items()} for key, table in v.items()}
     gr, yr = g[rows], y[rows]
-    offset = per_fold(lambda xt: np.log(np.maximum(xt_at(xt, t["release:x"], t["release:y"]), 1e-9)), gr)
+
+    def log_xt(xt: np.ndarray, m: str) -> np.ndarray:
+        fold = oracle.fold_table(t, m)
+        return np.log(np.maximum(xt_at(xt, fold["release:x"], fold["release:y"]), 1e-9))
+
+    offset = per_fold(log_xt, gr)
     base = held_out(offset, gr)
-    got = {"release": held_out_scores(design(t, ("release",), "release:"), offset, yr, gr, "logistic"),
-           "release_point_only": held_out_scores(design(t, (), "release:"), offset, yr, gr, "logistic")}  # fmt: skip
+    got = {"release": held_out_scores(fold_design(t, gr, ("release",), "release:"), offset, yr, gr, "logistic"),
+           "release_point_only": held_out_scores(fold_design(t, gr, (), "release:"), offset, yr, gr, "logistic")}  # fmt: skip
     out = {"events": int(rows.sum()), "over_xt_at_predicted_point": evaluate(got, base, yr, gr, draws)}
     out["release_vs_frame_at_observed_point"] = evaluate({"release": got["release"]}, sc["frame"][rows], yr, gr, draws)
     return out
 
 
-def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarray], draws: int) -> dict:
-    """Every score is leave-one-match-out, with the xT grid (offsets and the C target) fitted without the scored
-    match."""
+def report(tables: dict[str, dict[str, dict[str, np.ndarray]]], groups: dict[str, np.ndarray], draws: int) -> dict:
+    """Every score is leave-one-match-out, with the xT grid (offsets and the C target) and the kinematic prior (the
+    scene features of the training and the scored rows) fitted without the scored match. ``tables`` is
+    ``{kind: {prior key: table}}``."""
     out = {}
-    # Every variant is scored on the events where the movement model gave a future.
-    keep = {k: np.isfinite(t["learned:db"]) for k, t in tables.items()}
+    # Every variant is scored on the events where the movement model gave a future under every prior.
+    keep = {kind: np.logical_and.reduce([np.isfinite(t["learned:db"]) for t in by_prior.values()])
+            for kind, by_prior in tables.items()}  # fmt: skip
     out["dropped_without_learned"] = {k: int((~m).sum()) for k, m in keep.items()}
-    tables = {k: {f: col[keep[k]] for f, col in t.items()} for k, t in tables.items()}
+    tables = {kind: {key: {f: col[keep[kind]] for f, col in t.items()} for key, t in by_prior.items()}
+              for kind, by_prior in tables.items()}  # fmt: skip
     groups = {k: g[keep[k]] for k, g in groups.items()}
 
     v, g = tables["pass"], groups["pass"]
-    y = v["shot"].astype(bool)
-    offset = per_fold(lambda xt: np.log(np.maximum(xt_at(xt, v["x"], v["y"]), 1e-9)), g)
+    # The outcome, the observed point and the cells the ball visits do not depend on the prior.
+    common = v[oracle.ALL_PRIOR]
+    y = common["shot"].astype(bool)
+    offset = per_fold(lambda xt, _: np.log(np.maximum(xt_at(xt, common["x"], common["y"]), 1e-9)), g)
     base = held_out(offset, g)
-    sc = {n: held_out_scores(design(v, s), offset, y, g, "logistic") for n, s in VARIANTS.items()}
+    sc = {n: held_out_scores(fold_design(v, g, s), offset, y, g, "logistic") for n, s in VARIANTS.items()}
     out["V"] = {"events": int(len(y)), "shots": int(y.sum()), "own_shot": evaluate(sc, base, y, g, draws),
                 "end_scene": scene_gain(sc, y, g, draws), "learned_recovery": recovery(sc, y, g, draws),
                 "movement_unseen": unseen_gain(sc, y, g, draws), "release": release_report(v, g, y, sc, draws),
                 "learned_scored_on_matches_the_movement_model_saw": sorted(set(g.tolist()) - set(MOVEMENT_UNSEEN))}  # fmt: skip
 
     c, g = tables["turnover"], groups["turnover"]
-    gain = per_fold(lambda xt: oracle.opponent_xt_gain(xt, c["x"], c["y"], c["cells"]), g)
-    log_opp = per_fold(lambda xt: np.log(np.maximum(xt_opp_at(xt, c["x"], c["y"]), 1e-9)), g)
+    common = c[oracle.ALL_PRIOR]
+    gain = per_fold(lambda xt, _: oracle.opponent_xt_gain(xt, common["x"], common["y"], common["cells"]), g)
+    log_opp = per_fold(lambda xt, _: np.log(np.maximum(xt_opp_at(xt, common["x"], common["y"]), 1e-9)), g)
     outcome = held_out(gain, g)
     zero = np.zeros(len(g))
 
@@ -439,14 +460,17 @@ def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarra
     def gain_scores(scenes: tuple[str, ...] | None) -> np.ndarray:
         res = np.empty(len(g))
         for m in np.unique(g):
-            cols = log_opp[m][:, None] if scenes is None else np.column_stack([log_opp[m], design(c, scenes)])
+            if scenes is None:
+                cols = log_opp[m][:, None]
+            else:
+                cols = np.column_stack([log_opp[m], design(oracle.fold_table(c, m), scenes)])
             res[g == m] = held_out_scores(cols, zero, gain[m], np.where(g == m, m, "train"), "ridge")[g == m]
         return res
 
     gain_base = gain_scores(None)
     gain_sc = {n: gain_scores(s) for n, s in VARIANTS.items()}
-    y = c["shot"].astype(bool)
-    shot_sc = {n: held_out_scores(design(c, s), log_opp, y, g, "logistic") for n, s in VARIANTS.items()}
+    y = common["shot"].astype(bool)
+    shot_sc = {n: held_out_scores(fold_design(c, g, s), log_opp, y, g, "logistic") for n, s in VARIANTS.items()}
     out["C"] = {
         "events": int(len(y)),
         "shots": int(y.sum()),
@@ -465,21 +489,23 @@ def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarra
 
 
 def build_tables(out_dir: Path, workers: int) -> None:
-    """Features of every oracle sample, saved per kind as ``scene_value_<kind>.npz``."""
+    """Features of every oracle sample under every kinematic prior (``oracle.prior_kinematics``), saved per kind as
+    ``scene_value_<kind>.npz`` with one column ``<feature>@<prior key>`` each."""
     samples = [oracle.Sample(**d) for d in json.loads((out_dir / "samples.json").read_text())]
     consts, _ = oracle.fitted_engine()
-    kin = oracle.fold_kinematics()
     with ProcessPoolExecutor(workers) as ex:
-        feats = list(ex.map(_job, [(s, consts, kin[s.match_id]) for s in samples], chunksize=64))
+        feats = {key: list(ex.map(_job, [(s, consts, kin) for s in samples], chunksize=64))
+                 for key, kin in oracle.prior_kinematics().items()}  # fmt: skip
     for kind in ("pass", "turnover"):
-        rows = [i for i, f in enumerate(feats) if f is not None and samples[i].kind == kind]
-        table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}
+        rows = [i for i, s in enumerate(samples) if s.kind == kind and all(f[i] is not None for f in feats.values())]
+        cols = {f"{k}@{key}": np.array([f[i][k] for i in rows]) for key, f in feats.items() for k in f[rows[0]]}
         np.savez_compressed(out_dir / f"scene_value_{kind}.npz", match=np.array([samples[i].match_id for i in rows]),
-                            version=TABLE_VERSION, **table)  # fmt: skip
+                            version=TABLE_VERSION, **cols)  # fmt: skip
 
 
-def load_tables(out_dir: Path) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, np.ndarray]]:
-    """The saved feature tables; raises when they were built with another ``TABLE_VERSION``."""
+def load_tables(out_dir: Path) -> tuple[dict[str, dict[str, dict[str, np.ndarray]]], dict[str, np.ndarray]]:
+    """The saved feature tables, ``{kind: {prior key: table}}``, and the match of each row; raises when they were
+    built with another ``TABLE_VERSION``."""
     tables, groups = {}, {}
     for kind in ("pass", "turnover"):
         path = out_dir / f"scene_value_{kind}.npz"
@@ -490,7 +516,12 @@ def load_tables(out_dir: Path) -> tuple[dict[str, dict[str, np.ndarray]], dict[s
                     f"{path} holds feature tables of version {version}, this code reads version {TABLE_VERSION}: "
                     "run scene_value without --fit-only to rebuild them"
                 )
-            tables[kind] = {k: z[k] for k in z.files if k not in ("match", "version")}
+            by_prior: dict[str, dict[str, np.ndarray]] = {}
+            for col in z.files:
+                if col not in ("match", "version"):
+                    k, key = col.split("@")
+                    by_prior.setdefault(key, {})[k] = z[col]
+            tables[kind] = by_prior
             groups[kind] = z["match"]
     return tables, groups
 

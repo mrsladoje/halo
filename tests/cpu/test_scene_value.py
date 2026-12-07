@@ -138,9 +138,25 @@ def test_load_tables_refuses_a_cache_of_another_version(tmp_path):
     with pytest.raises(ValueError, match="version 1"):
         load_tables(tmp_path)
     for kind in ("pass", "turnover"):
-        np.savez(tmp_path / f"scene_value_{kind}.npz", match=np.array(["a"]), x=np.array([1.0]), version=TABLE_VERSION)
+        np.savez(tmp_path / f"scene_value_{kind}.npz", match=np.array(["a"]), version=TABLE_VERSION,
+                 **{"x@all": np.array([1.0]), "x@J03WR9": np.array([2.0])})  # fmt: skip
     tables, groups = load_tables(tmp_path)
-    assert set(tables["pass"]) == {"x"} and groups["pass"].tolist() == ["a"]
+    assert tables["pass"] == {"all": {"x": [1.0]}, "J03WR9": {"x": [2.0]}} and groups["pass"].tolist() == ["a"]
+
+
+def test_held_out_scores_fit_each_fold_on_its_own_design():
+    rng = np.random.default_rng(5)
+    n = 1800
+    groups = np.repeat(np.arange(18), n // 18).astype(str)
+    signal = rng.normal(size=n)
+    y = rng.random(n) < 1 / (1 + np.exp(-(signal - 2)))
+    noise = rng.normal(size=(n, 1))
+    # Fold "0" reads the signal on every row; the others read noise. Only fold "0" may rank its rows by the signal.
+    x = {g: (signal[:, None] if g == "0" else noise) for g in np.unique(groups)}
+    got = held_out_scores(x, np.zeros(n), y, groups, "logistic")
+    test = groups == "0"
+    assert np.corrcoef(got[test], signal[test])[0, 1] > 0.99
+    assert abs(np.corrcoef(got[~test], signal[~test])[0, 1]) < 0.2
 
 
 def test_matches_used_to_select_the_movement_checkpoint_are_not_unseen():

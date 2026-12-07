@@ -3,9 +3,11 @@
 import numpy as np
 import pytest
 
+from halo_sport import tracking_data as td
 from halo_sport import xt_fit
 from halo_sport.kscev import XT_SHAPE, fitted_xt_grid, xt_cell, xt_opp_at
 from halo_sport.oracle import (
+    ALL_PRIOR,
     SCENES,
     Sample,
     cell_mean,
@@ -47,7 +49,7 @@ def test_a_planted_true_frame_signal_gives_go(kind):
     rng = np.random.default_rng(1)
     feats, groups = _table(rng, 3000, kind)
     y = _outcome(rng, feats["count_true"], 1.0)
-    result = decide(kind, feats, y, groups, GRIDS, CAP, draws=DRAWS)
+    result = decide(kind, {ALL_PRIOR: feats}, y, groups, GRIDS, CAP, draws=DRAWS)
     assert result["beta_over_folds"]["true"]["min"] > 0.5
     assert result["primary"]["gain_true"]["ci"][0] > 0
     assert result["go"]
@@ -58,7 +60,7 @@ def test_noise_gives_no_go(kind):
     rng = np.random.default_rng(2)
     feats, groups = _table(rng, 3000, kind)
     y = rng.random(3000) < 0.07
-    result = decide(kind, feats, y, groups, GRIDS, CAP, draws=DRAWS)
+    result = decide(kind, {ALL_PRIOR: feats}, y, groups, GRIDS, CAP, draws=DRAWS)
     lo, hi = result["primary"]["gain_true"]["ci"]
     assert lo <= 0 <= hi
     assert not result["go"]
@@ -68,7 +70,7 @@ def test_a_signal_in_the_frame_only_gives_no_go():
     rng = np.random.default_rng(3)
     feats, groups = _table(rng, 3000, "turnover")
     y = _outcome(rng, feats["count_frame"], 1.0)
-    result = decide("turnover", feats, y, groups, GRIDS, CAP, draws=DRAWS)
+    result = decide("turnover", {ALL_PRIOR: feats}, y, groups, GRIDS, CAP, draws=DRAWS)
     assert result["primary"]["gain_true"]["ci"][1] < 0
     assert not result["go"]
 
@@ -78,7 +80,7 @@ def test_secondary_outcome_is_reported_and_does_not_decide():
     feats, groups = _table(rng, 600, "turnover")
     y = rng.random(600) < 0.07
     gain = feats["count_true"] * 0.01 + rng.normal(0, 0.005, 600)
-    result = decide("turnover", feats, y, groups, GRIDS, CAP, secondary=gain, draws=DRAWS)
+    result = decide("turnover", {ALL_PRIOR: feats}, y, groups, GRIDS, CAP, secondary=gain, draws=DRAWS)
     assert not result["go"]
     assert set(result["secondary"]) == {"concordance", "gain_true", "gain_constant_velocity"}
 
@@ -129,7 +131,7 @@ def test_shape_report_finds_an_inverted_pc_and_a_planted_arrival_signal():
     feats["pc_true"] = rng.uniform(0.2, 1.0, 3000)
     z = -2.5 - 1.5 * np.log(feats["pc_true"]) + 0.6 * (feats["count_true"] - 2.5)
     y = rng.random(3000) < 1 / (1 + np.exp(-z))
-    report = shape_report("pass", feats, y, groups, XT, GRIDS, draws=DRAWS)
+    report = shape_report("pass", {ALL_PRIOR: feats}, y, groups, XT, GRIDS, draws=DRAWS)
     assert report["shapes"]["true"]["coef"]["gamma_true"] < -0.5
     assert "true" in report["any_shape_beats_xt"]["held_out_match"]
     assert "frame" not in report["any_shape_beats_xt"]["held_out_match"]
@@ -140,7 +142,7 @@ def test_shape_report_on_noise_beats_nothing_out_of_match():
     rng = np.random.default_rng(9)
     feats, groups = _table(rng, 3000, "turnover")
     y = rng.random(3000) < 0.07
-    report = shape_report("turnover", feats, y, groups, XT, GRIDS, draws=DRAWS)
+    report = shape_report("turnover", {ALL_PRIOR: feats}, y, groups, XT, GRIDS, draws=DRAWS)
     assert report["any_shape_beats_xt"]["held_out_match"] == []
     assert not report["oracle_rule_free_shape"]["held_out_match"]["go"]
 
@@ -152,13 +154,13 @@ def test_held_out_values_of_a_match_ignore_its_own_outcomes_and_grid():
     feats, groups = _table(rng, 1800, "pass")
     y = _outcome(rng, feats["count_true"], 1.0)
     held = groups == "0"
-    base, _ = held_out_values("pass", feats, "true", y, groups, GRIDS, CAP)
+    base, _ = held_out_values("pass", {ALL_PRIOR: feats}, "true", y, groups, GRIDS, CAP)
     flipped = y.copy()
     flipped[held] = ~flipped[held]
-    again, _ = held_out_values("pass", feats, "true", flipped, groups, GRIDS, CAP)
+    again, _ = held_out_values("pass", {ALL_PRIOR: feats}, "true", flipped, groups, GRIDS, CAP)
     np.testing.assert_allclose(again[held], base[held])
     other = dict(GRIDS, **{"0": XT * 2.0})
-    moved, _ = held_out_values("pass", feats, "true", y, groups, other, CAP)
+    moved, _ = held_out_values("pass", {ALL_PRIOR: feats}, "true", y, groups, other, CAP)
     assert not np.allclose(moved[held], base[held])
     np.testing.assert_allclose(moved[~held], base[~held])
 
@@ -208,3 +210,36 @@ def test_leave_one_out_grids_fit_each_match_without_it(monkeypatch):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_fold_reads_its_training_rows_with_its_own_kinematic_prior():
+    rng = np.random.default_rng(11)
+    feats, groups = _table(rng, 1800, "pass")
+    idsse = td.IDSSE_MATCHES[0]
+    groups = np.where(groups == "0", idsse, groups)
+    grids = dict.fromkeys(np.unique(groups), XT)
+    y = _outcome(rng, feats["count_true"], 1.0)
+    held = groups == idsse
+    own = {k: v.copy() for k, v in feats.items()}
+    tables = {ALL_PRIOR: feats, idsse: own}
+    base, _ = held_out_values("pass", tables, "true", y, groups, grids, CAP)
+    # The IDSSE fold's training rows come from its own prior's table, not from the table the other folds read.
+    own["count_true"] = np.where(held, own["count_true"], rng.permutation(own["count_true"]))
+    moved, _ = held_out_values("pass", tables, "true", y, groups, grids, CAP)
+    assert not np.allclose(base[held], moved[held])
+    assert np.allclose(base[~held], moved[~held])
+    # And the other folds read nothing of it.
+    swapped = {ALL_PRIOR: {**feats, "count_true": np.where(held, feats["count_true"] + 1, feats["count_true"])},
+               idsse: own}  # fmt: skip
+    again, _ = held_out_values("pass", swapped, "true", y, groups, grids, CAP)
+    assert np.allclose(moved[held], again[held])
+
+
+def test_a_fold_without_its_prior_table_fails_loud():
+    rng = np.random.default_rng(12)
+    feats, groups = _table(rng, 360, "pass")
+    groups = np.where(groups == "0", td.IDSSE_MATCHES[0], groups)
+    grids = dict.fromkeys(np.unique(groups), XT)
+    y = _outcome(rng, feats["count_true"], 1.0)
+    with pytest.raises(KeyError, match="kinematic prior"):
+        held_out_values("pass", {ALL_PRIOR: feats}, "true", y, groups, grids, CAP)
