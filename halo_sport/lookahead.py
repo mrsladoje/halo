@@ -40,6 +40,7 @@ from halo_sport.kscev import (
     pass_value,
 )
 from halo_sport.movement import CalibratedPhysics, MovementModel, PassFutures
+from halo_sport.validation_stats import auc_gain
 
 FITTED = Path(__file__).parent / "fitted" / "lookahead.json"
 SHOT_RANGE = 35.0  # m from the goal centre: SHOOT is an option (PRD §6.2)
@@ -48,7 +49,6 @@ DRIVEN_MAX = 40.0
 LEAD_SPEED = 13.0
 TEMPERATURES = (0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
 HOLD_LOGITS = tuple(np.linspace(-4.0, 6.0, 41))
-BOOTSTRAP = 2000
 
 
 def _say(text: str) -> None:
@@ -177,18 +177,6 @@ def fit_policy(rows: list[dict]) -> tuple[LookaheadPolicy, float]:
     return best[0], best[1] / len(rows)
 
 
-def paired_bootstrap_auc(a: np.ndarray, b: np.ndarray, y: np.ndarray, n: int = BOOTSTRAP, seed: int = 0):
-    """AUC(a) - AUC(b), with a 95% bootstrap CI over passes (same resample for both)."""
-    rng = np.random.default_rng(seed)
-    diffs = []
-    for _ in range(n):
-        idx = rng.integers(0, len(y), len(y))
-        if y[idx].all() or not y[idx].any():
-            continue
-        diffs.append(auc(a[idx], y[idx]) - auc(b[idx], y[idx]))
-    return auc(a, y) - auc(b, y), np.percentile(diffs, [2.5, 97.5]).tolist()
-
-
 def _rows(matches, consts, kin, source: str, workers: int) -> list[dict]:
     events = [e for m in matches for e in pass_events(m, td.skillcorner_tracking(m)) if e.completed]
     with ProcessPoolExecutor(workers) as ex:
@@ -215,7 +203,17 @@ def main() -> None:
     v = np.array([r["v"] for r in dev])
     v_look = np.array([look_value(_pv_labels(r["pv"]), r["v"], policy) for r in dev])
     y = np.array([r["y_for"] for r in dev], bool)
-    gain, ci = paired_bootstrap_auc(v_look, v, y)
+    groups = np.array([r["match"] for r in dev])
+    gain = auc_gain(v_look, v, y, groups)
+    by_match = {
+        str(m): {
+            "n": int(k.sum()),
+            "own_shots_10s": int(y[k].sum()),
+            "auc_gain": auc(v_look[k], y[k]) - auc(v[k], y[k]),
+        }
+        for m in np.unique(groups)
+        for k in [groups == m]
+    }
     report = {
         "source": args.source,
         "temperature": policy.temperature,
@@ -226,12 +224,16 @@ def main() -> None:
         "development_own_shots_10s": int(y.sum()),
         "auc_v": auc(v, y),
         "auc_v_look": auc(v_look, y),
-        "auc_gain": gain,
-        "auc_gain_ci95": ci,
-        "go": bool(ci[0] > 0),
+        "auc_gain": gain.estimate,
+        "auc_gain_ci95": [gain.low, gain.high],
+        "ci": "match-cluster bootstrap",
+        "by_match": by_match,
+        "go": gain.above_zero,
         "note": "receiver options are a stand-in for the generator's option rules (PRD §6.2)",
     }
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n")
+    rows = {"v": v.tolist(), "v_look": v_look.tolist(), "own_shot_10s": y.tolist(), "groups": groups.tolist()}
+    Path(args.out).with_name(f"{Path(args.out).stem}_rows.json").write_text(json.dumps(rows) + "\n")
     _say(json.dumps(report))
 
 

@@ -1465,7 +1465,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif c == "8":
         result = run_crn(events(td.SC_CALIBRATION), args.label, args.workers)
     elif c == "9":
-        result = run_lookahead(args.out / "lookahead.json")
+        result = run_lookahead(args.out / "lookahead_rows.json")
     elif c == "10":
         result = run_speed(events(td.SC_DEVELOPMENT), args.label)
     elif c == "realism-features":
