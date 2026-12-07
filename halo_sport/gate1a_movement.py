@@ -55,6 +55,8 @@ from halo_sport.kscev import (
     OptionLabel,
     Scene,
     load_fitted_constants,
+    under_pressure,
+    with_constants,
 )
 from halo_sport.movement import Draw, MovementModel, PassFutures
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
@@ -171,6 +173,17 @@ def movement_events(match_id: str, max_horizon: float = bars.MAX_HORIZON_S) -> l
         rp = td.RealPass(match_id, s.kick_row, s.passer, s.end_col, s.kind == "pass", False, s.sign, end, end)
         out.append(MovementEvent(rp, s.end_row, "arrival" if s.kind == "pass" else "interception"))
     return out
+
+
+def throw_in_passes(matches: Sequence[str]) -> int:
+    """SkillCorner possessions that end in a pass after a throw-in: outside the oracle samples, so outside every
+    movement event (IDSSE samples come from tracked kicks and have no such rule)."""
+    return sum(
+        r["end_type"] == "pass" and r["game_interruption_before"].startswith("throw_in")
+        for m in matches
+        if m not in td.IDSSE_MATCHES
+        for r in td.skillcorner_possessions(m)
+    )
 
 
 def load_events(matches: Sequence[str]) -> list[MovementEvent]:
@@ -321,6 +334,15 @@ def _scene_positions(scene: Scene) -> np.ndarray:
     return np.concatenate([scene.attackers.pos, scene.defenders.pos])
 
 
+def metres_per_unit(track: td.Tracking) -> np.ndarray:
+    """Physical metres per pitch unit along x and y: SkillCorner positions are stretched to ``PITCH_X`` by
+    ``PITCH_Y`` (``skillcorner_xy``), IDSSE positions are already in metres."""
+    if track.source == "idsse":
+        return np.ones(2)
+    length, width = td.skillcorner_pitch(track.match_id)
+    return np.array([length / PITCH_X, width / PITCH_Y])
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # Check 2: movement accuracy
 # --------------------------------------------------------------------------------------------------------------------
@@ -342,12 +364,14 @@ class PlayerError:
 def player_errors(event_id: int, event: MovementEvent, factory: Factory, coverage: bool = True) -> list[PlayerError]:
     """Errors of ``factory``'s future against the real positions, detected players only.
 
-    FDE is at the event's end; ADE is the mean over the frames from the kick to the end where the player is detected.
-    With ``coverage``, a future that has ``covariance(t)`` also gives each player's Mahalanobis²; the coverage bar is
-    the model's, so the baselines are not asked.
+    FDE is at the event's end; ADE is the mean over the frames from the kick to the end where the player is detected;
+    both in physical metres (``metres_per_unit``). With ``coverage``, a future that has ``covariance(t)`` also gives
+    each player's Mahalanobis² in the pitch units of the covariance; the coverage bar is the model's, so the baselines
+    are not asked.
     """
     q = build_query(event)
     tr = q.track
+    scale = metres_per_unit(tr)
     cols = np.concatenate([q.att_cols, q.def_cols])
     future = factory(q)
     last = event.end_frame
@@ -356,7 +380,7 @@ def player_errors(event_id: int, event: MovementEvent, factory: Factory, coverag
     for k, f in enumerate(frames):
         real = _turn(tr.pos[f, cols], q.attack_sign)
         pred = _scene_positions(future.at((f - q.frame) / tr.fps))
-        err = np.linalg.norm(pred - real, axis=1)
+        err = np.linalg.norm((pred - real) * scale, axis=1)
         errors[k] = np.where(tr.detected[f, cols], err, np.nan)
     horizon = (last - q.frame) / tr.fps
     cov = future.covariance(horizon) if coverage and hasattr(future, "covariance") else None
@@ -501,28 +525,41 @@ def chase_scene(scene: Scene, predicted: Scene, reaction: float, clamp: float) -
     return replace(scene, defenders=replace(scene.defenders, pos=d.pos - reaction * vel, vel=vel))
 
 
-def movement_pass_p(engine: Engine, query: MovementQuery, future: SceneFuture, rp) -> float:
-    """The movement-based ``P`` (PRD check 3): the pass ``P`` with every defender chasing from his predicted state
-    at the reaction time."""
-    c = engine.consts
-    return scene_pass_p(engine, chase_scene(query.scene, future.at(c.reaction), c.reaction, c.speed_clamp), rp)
+def pressure_held(engine: Engine, scene: Scene) -> Engine:
+    """``engine`` with the passer's pressure fixed at its value in ``scene``, whatever scene it later labels."""
+    radius = math.inf if under_pressure(scene, engine.consts) else -math.inf
+    return with_constants(engine, pressure_radius=radius)
+
+
+def same_delay_pass_ps(
+    engine: Engine, query: MovementQuery, future: SceneFuture, rp, delay: float
+) -> tuple[float, float]:
+    """Pass ``P`` and movement ``P`` (PRD check 3), both with every player's reaction set to ``delay``: the first
+    from the release scene, the second with each defender chasing from his predicted state at ``delay``. Only the
+    defender states differ: the passer's pressure stays at its release value."""
+    delayed = with_constants(engine, reaction=delay)
+    chase = chase_scene(query.scene, future.at(delay), delay, delayed.consts.speed_clamp)
+    return scene_pass_p(delayed, query.scene, rp), scene_pass_p(pressure_held(delayed, query.scene), chase, rp)
+
+
+def fitted_movement_delay() -> float:
+    """The delay of the movement ``P`` fitted on the calibration passes (``fitted/movement_p.json``)."""
+    return float(json.loads((Path(__file__).parent / "fitted" / "movement_p.json").read_text())["delay"])
 
 
 def _movement_p_job(args) -> tuple[float, float]:
-    event, factory_spec, p_spec = args
+    event, factory_spec, delay = args
     q = build_query(event)
-    engine = fitted_engine()
-    p_pass = scene_pass_p(engine, q.scene, event.rp)
-    p_move = (resolve(p_spec) if p_spec else movement_pass_p)(engine, q, resolve(factory_spec)(q), event.rp)
-    return p_pass, p_move
+    return same_delay_pass_ps(fitted_engine(), q, resolve(factory_spec)(q), event.rp, delay)
 
 
-def run_movement_p(events, model: str | None, movement_p: str | None, workers: int) -> CheckResult:
+def run_movement_p(events, model: str | None, delay: float | None, workers: int) -> CheckResult:
     bar = "movement P beats pass P on AUC and on Brier, each with a paired bootstrap 95% CI above 0"
     if model is None:
         return CheckResult(3, "P with the movement model", "waits", bar, log=["waits for a movement future: --model"])
+    delay = fitted_movement_delay() if delay is None else delay
     with ProcessPoolExecutor(workers) as ex:
-        pairs = np.array(list(ex.map(_movement_p_job, [(e, model, movement_p) for e in events], chunksize=16)))
+        pairs = np.array(list(ex.map(_movement_p_job, [(e, model, delay) for e in events], chunksize=16)))
     y = np.array([e.rp.completed for e in events], float)
     groups = np.array([e.match_id for e in events])
     state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y, groups)
@@ -536,6 +573,7 @@ def run_movement_p(events, model: str | None, movement_p: str | None, workers: i
         for k in [groups == m]
     }
     numbers["model"] = model
+    numbers["delay_s"] = delay
     numbers["auc"] = {"pass": safe_auc(pairs[:, 0], y), "movement": safe_auc(pairs[:, 1], y)}
     numbers["brier"] = {"pass": brier(pairs[:, 0], y), "movement": brier(pairs[:, 1], y)}
     return CheckResult(3, "P with the movement model", state, bar, numbers, lines)
@@ -844,9 +882,10 @@ def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, fl
     off the pitch.
 
     From the same frame, each defender's predicted displacement over ``ANTICIPATION_WINDOW_S`` under the played ball
-    path and under the path mirrored across ``y = y_passer``. PRD: displacement toward the real destination minus
+    path and under the path mirrored across ``y = mirror_y``. PRD: displacement toward the real destination minus
     displacement toward the mirrored destination, each under its own option's future. Exploratory: each displacement
-    minus the mean of the two, projected toward its own destination, so what both options share cancels.
+    minus the mean of the two, projected toward its own destination, so what both options share cancels. Both in
+    physical metres (``metres_per_unit``).
     """
     q = build_query(event)
     dest = _ball_at(q, event.end_frame)
@@ -855,11 +894,12 @@ def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, fl
         return None
     t = bars.ANTICIPATION_WINDOW_S
     start = q.scene.defenders.pos
-    moved = [factory(query).at(t).defenders.pos - start for query in (q, q.mirrored_ball())]
+    scale = metres_per_unit(q.track)
+    moved = [(factory(query).at(t).defenders.pos - start) * scale for query in (q, q.mirrored_ball())]
     mean = (moved[0] + moved[1]) / 2
     toward, reaction = [], []
     for move, target in zip(moved, (dest, mirrored), strict=True):
-        u = target - start
+        u = (target - start) * scale
         u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9)
         toward.append(np.sum(move * u, axis=1))
         reaction.append(np.sum((move - mean) * u, axis=1))
@@ -1351,6 +1391,9 @@ def scoreboard_markdown(board: dict) -> str:
         "",
         f"{board['events']} passes and interceptions within 4 s; detected players only. Bars: `halo_sport/gate1a_bars.py`.",
         "",
+        f"Not scored: {board['throw_in_passes_excluded']} possessions that end in a pass after a throw-in (outside the "
+        "oracle samples, whatever their outcome or flight time).",
+        "",
         "| Metric | " + " | ".join(futures) + " | Bar (model) |",
         "|---|" + "---|" * len(futures) + "---|",
     ]
@@ -1413,6 +1456,7 @@ def run_scoreboard(scope: str, model: str, workers: int, out: Path, limit: int |
         "scope": scope,
         "matches": list(matches),
         "events": len(events),
+        "throw_in_passes_excluded": throw_in_passes(matches),
         "model": model,
         "futures": table,
         "verdicts": scoreboard_verdicts(table, model) if model not in SCOREBOARD_BASELINES else {},
@@ -1444,7 +1488,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     ap.add_argument("--model", help="movement future for checks 2 and 3: a name (learned) or module:callable")
     ap.add_argument("--calibrated", default="calibrated_physics", help="calibrated-physics future for check 2")
-    ap.add_argument("--movement-p", help="movement-based pass P, module:callable(engine, query, future, rp)")
+    ap.add_argument("--delay", type=float, help="check 3 reaction delay in s (default: fitted/movement_p.json)")
     ap.add_argument(
         "--label", help="label function for checks 8 and 10, module:callable(engine, scene, options, seed)"
     )
@@ -1479,7 +1523,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         }
         result = run_movement_accuracy(events(td.SC_DEVELOPMENT), specs, args.workers)
     elif c == "3":
-        result = run_movement_p(load_passes(td.SC_DEVELOPMENT), args.model, args.movement_p, args.workers)
+        result = run_movement_p(load_passes(td.SC_DEVELOPMENT), args.model, args.delay, args.workers)
     elif c == "4":
         result = run_value_gain(args.out / "value_gain.json")
     elif c == "5":
