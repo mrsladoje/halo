@@ -42,7 +42,10 @@ CODEX_OFF = ("multi_agent", "multi_agent_v2", "shell_tool", "apps", "plugins", "
              "code_mode", "code_mode_only", "unified_exec", "view_image", "standalone_web_search", "tool_suggest",
              "request_permissions_tool", "shell_snapshot")  # fmt: skip
 
-SYSTEM = "You judge football passing and shooting decisions from a text description of one moment. Answer directly."
+SYSTEM = (
+    "You judge football passing and shooting decisions from a text description of one moment. Answer directly. "
+    "Do not call any tool; answer from your own judgment in one message."
+)
 
 DEFS = """\
 For every option estimate three numbers:
