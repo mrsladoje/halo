@@ -1270,8 +1270,8 @@ class Network:
                         h2d = _layer_norm(x.reshape(-1, width), ln1w, ln1b)
                         q_all = (h2d @ cwq + cbq).reshape(n_paths, ka, n, heads, dh).swapaxes(2, 3)
                     kv = (mem2d @ cwkv + cbkv).reshape(n_paths, 1 + tu, 2, heads, dh)
-                    k_all = kv[:, :, 0].transpose(0, 2, 3, 1)  # (P, H, dh, 1+Tu)
-                    v_all = kv[:, :, 1].swapaxes(1, 2)  # (P, H, 1+Tu, dh)
+                    k_all = np.ascontiguousarray(kv[:, :, 0].transpose(0, 2, 3, 1))  # (P, H, dh, 1+Tu)
+                    v_all = np.ascontiguousarray(kv[:, :, 1].swapaxes(1, 2))  # (P, H, 1+Tu, dh)
                     out_c = np.empty((n_paths, ka, n, width), dtype=np.float32)
                     for idx_k, cnt in enumerate(act_counts):
                         sc = np.matmul(q_all[:, idx_k], k_all[:, :, :, :cnt])
@@ -2354,6 +2354,8 @@ class PassFutures:
             )
         else:
             futures = self.source.futures(scene, paths, self.context, contests, self.consts, t_max)
+        # Prefetch only the pass arrival times (for V) in one batch; EventTrees prefetches its own 0.1 s grid times.
+        prefetch(futures, [[t] for t in arrivals])
         return futures
 
 

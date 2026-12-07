@@ -886,12 +886,23 @@ def _reach_one_capped(
     dx = gx - hx
     dy = gy - hy
     dist2 = dx * dx + dy * dy
+    r2 = _SIM_RADIUS * _SIM_RADIUS
+    if dist2 <= r2:
+        return True
     sp2 = vx * vx + vy * vy
     sp = sqrt(sp2)
+    dist = sqrt(dist2)
+    fastest = vm if vm > sp else sp
+    if dist - _SIM_RADIUS > fastest * lim:
+        return False
+    d_ub = dist + sp2 / d
+    d_acc_0 = vm * vm / (2.0 * a)
+    t_run = sqrt(2.0 * d_ub / a) if d_ub <= d_acc_0 else vm / a + (d_ub - d_acc_0) / vm
+    if 2.0 * sp / d + t_run <= lim:
+        return True
     thr = sp2 / (2.0 * d) + sp * _SIM_HORIZON
     el = reaction
     if thr * thr >= dist2:
-        r2 = _SIM_RADIUS * _SIM_RADIUS
         dec_dt = d * _SIM_DT
         acc_dt = a * _SIM_DT
         inv_2dec = 0.5 / d
@@ -1768,7 +1779,7 @@ def evaluate_passes(
 
     t_def = np.full((n_def, n, s), _NEVER)
     pi_def = np.zeros((n_def, n, s))
-    # Multi-stage defender evaluation on long paths: once a path's clear_before drops <= 1e-9 at
+    # Multi-stage defender evaluation on long paths: once a path's clear_before drops <= 1e-7 at
     # an early checkpoint (t=0.8s, 1.6s, 2.8s), skip evaluating defenders on its dead tail!
     if s > 28 and n >= 8:
         stages = (0, 16, 32, 48, s)
@@ -1781,18 +1792,18 @@ def evaluate_passes(
             dw_s, dr_s, dc_s = np.nonzero(def_rel[:, :, k0:k1])
             if len(dw_s):
                 dc_g = dc_s + k0
-                td_s = reach_time_pairs(dfn, dw_s, xy[dr_s, dc_g], consts.reaction)
+                td_s = reach_time_pairs(dfn, dw_s, xy[dr_s, dc_g], consts.reaction, t_cap=max_t[0, dc_g] + 1.0)
                 t_def[dw_s, dr_s, dc_g] = td_s
                 pi_def[dw_s, dr_s, dc_g] = _logistic(t_ball[0, dc_g] - td_s, consts.timing_scale)
             if k1 < s:
                 np.maximum(max_pi, pi_def[:, :, k0:k1].max(axis=2), out=max_pi)
-                dead_late = np.prod(1.0 - max_pi, axis=0) <= 1e-9
+                dead_late = np.prod(1.0 - max_pi, axis=0) <= 1e-7
                 if dead_late.any():
                     def_rel[:, dead_late, k1:] = False
     else:
         d_who, d_rows, d_cols = np.nonzero(def_rel)
         if len(d_who):
-            td_vals = reach_time_pairs(dfn, d_who, xy[d_rows, d_cols], consts.reaction)
+            td_vals = reach_time_pairs(dfn, d_who, xy[d_rows, d_cols], consts.reaction, t_cap=max_t[0, d_cols] + 1.0)
             t_def[d_who, d_rows, d_cols] = td_vals
             pi_def[d_who, d_rows, d_cols] = _logistic(t_ball[0, d_cols] - td_vals, consts.timing_scale)
 
@@ -1800,7 +1811,7 @@ def evaluate_passes(
     clear_before = np.empty((n, s))
     clear_before[:, 0] = 1.0
     clear_before[:, 1:] = np.prod(1.0 - reach_before[:, :, :-1], axis=0)
-    clear_ok = clear_before > 1e-9
+    clear_ok = clear_before > 1e-7
     def_has = def_rel.any(axis=0)
     log_cap = 15.0 * consts.timing_scale
 
@@ -1817,7 +1828,7 @@ def evaluate_passes(
 
         score = np.zeros((n_att, n, s))
         if na:
-            t_a = reach_time_pairs(att, a_who, xy[a_rows, a_cols], consts.reaction)
+            t_a = reach_time_pairs(att, a_who, xy[a_rows, a_cols], consts.reaction, t_cap=max_t[0, a_cols] + 1.0)
             pi_a_act = _logistic(t_ball[0, a_cols] - t_a, consts.timing_scale)
             has_d = np.flatnonzero(def_has[a_rows, a_cols])
             beaten_act = np.ones(na)
@@ -1859,7 +1870,7 @@ def evaluate_passes(
 
         first_rec = np.zeros((n, s))
         if nr:
-            t_r = reach_time_pairs(att, r_who, xy[r_rows, r_cols], consts.reaction)
+            t_r = reach_time_pairs(att, r_who, xy[r_rows, r_cols], consts.reaction, t_cap=max_t[0, r_cols] + 1.0)
             pi_r_act = _logistic(t_ball[0, r_cols] - t_r, consts.timing_scale)
             has_d = np.flatnonzero(def_has[r_rows, r_cols])
             beaten_r = np.ones(nr)
@@ -2168,11 +2179,6 @@ def pass_values_batch(
     m = len(pts)
     if m == 0:
         return np.zeros(0, float)
-    f_live = [f for f in futures if f is not None]
-    if f_live:
-        from halo_sport.scene_future import prefetch_each
-
-        prefetch_each(f_live, [[float(t)] for f, t in zip(futures, times, strict=True) if f is not None])
     shapes = [scene if f is None else f.at(float(t)) for f, t in zip(futures, times, strict=True)]
     budgets = np.array([float(t) if f is None else consts.touch_time for f, t in zip(futures, times, strict=True)])
     n_att = len(shapes[0].attackers)
@@ -2639,43 +2645,47 @@ class Engine:
 
         picks, q_parts, q_bases = [], [], []
         pressure = under_pressure(scene, consts)
+        off_idx = np.array([j for j in range(len(QUAD_WEIGHTS)) if j != _QUAD_CENTRE], int)
+        off_w = QUAD_WEIGHTS[off_idx]
+        centre_w = float(QUAD_WEIGHTS[_QUAD_CENTRE])
         for (_, ball, aim, dist, idx, speeds), (lo, hi) in zip(live, spans, strict=True):
             pick = lo + pick_launch(placed.pos[lo:hi], nominal.p[lo:hi], origin, dist)
             launch = (float(speeds[pick - lo]), float(launch_table(ball.name, consts)[0][idx[pick - lo], 1]))
             sigma = execution_spread(ball.name, dist, launch[0], pressure, consts)
-            q_parts.append(self._quadrature_paths(ball.name, int(idx[pick - lo]), origin, aim, sigma))
-            q_bases.append(np.full(len(QUAD_WEIGHTS), ball.control))
+            qp = self._quadrature_paths(ball.name, int(idx[pick - lo]), origin, aim, sigma)
+            q_parts.append(qp.take(off_idx))
+            q_bases.append(np.full(len(off_idx), ball.control))
             picks.append((pick, launch))
         q_placed = _concat_paths(q_parts)
         q_base = np.concatenate(q_bases)
-        # The centre quadrature node is the chosen launch itself: its arrival and loss points give V and C, and every
-        # execution node keeps its receiver, so P, V, C and the offside call are about one player.
-        centre = np.arange(len(live)) * len(QUAD_WEIGHTS) + _QUAD_CENTRE
-        receivers = nominal.receiver[[pick for pick, _ in picks]]
-        quad = evaluate_passes(scene, q_placed, q_base, consts, PASS_SAMPLES, np.repeat(receivers, len(QUAD_WEIGHTS)))
-        q_p = quad.p.reshape(len(live), len(QUAD_WEIGHTS)) @ QUAD_WEIGHTS
+        # The centre quadrature node is the chosen launch itself (already evaluated in ``nominal`` at ``pick_rows``),
+        # so evaluate only the 8 off-centre nodes and reuse ``nominal`` for the centre node, V and C!
+        pick_rows = np.array([pick for pick, _ in picks], int)
+        receivers = nominal.receiver[pick_rows]
+        quad_off = evaluate_passes(scene, q_placed, q_base, consts, PASS_SAMPLES, np.repeat(receivers, len(off_idx)))
+        q_p = quad_off.p.reshape(len(live), len(off_idx)) @ off_w + nominal.p[pick_rows] * centre_w
         futures = [future] * len(live)
         if future is None and self.futures is not None:
             plans = [
                 PassPlan(
-                    q_placed.pos[r],
-                    quad.samples,
-                    quad.fail_weights[r],
-                    int(quad.receiver[r]),
-                    int(quad.arrival[r]),
-                    quad.intercept[r],
+                    placed.pos[r],
+                    nominal.samples,
+                    nominal.fail_weights[r],
+                    int(nominal.receiver[r]),
+                    int(nominal.arrival[r]),
+                    nominal.intercept[r],
                 )  # fmt: skip
-                for r in centre
+                for r in pick_rows
             ]
             futures = self.futures(scene, plans)
-        tree_c = None if self.trees is None else self.trees.pass_costs(self, scene, futures, q_placed, quad, centre)
+        tree_c = None if self.trees is None else self.trees.pass_costs(self, scene, futures, placed, nominal, pick_rows)
         # Batch pass_value across all non-offside options in ONE reach_time_pairs call
-        live_rows = [int(r) for r in centre]
-        off_flags = [bool(quad.offside[r]) for r in live_rows]
+        live_rows = [int(r) for r in pick_rows]
+        off_flags = [bool(nominal.offside[r]) for r in live_rows]
         on_ks = [k for k, off in enumerate(off_flags) if not off]
         if on_ks:
-            arr_ks = [int(quad.arrival[live_rows[k]]) for k in on_ks]
-            arr_pts = np.stack([q_placed.pos[live_rows[k], ak, :2] for k, ak in zip(on_ks, arr_ks, strict=True)])
+            arr_ks = [int(nominal.arrival[live_rows[k]]) for k in on_ks]
+            arr_pts = np.stack([placed.pos[live_rows[k], ak, :2] for k, ak in zip(on_ks, arr_ks, strict=True)])
             arr_ts = np.array([float(SAMPLE_TIMES[ak]) for ak in arr_ks])
             on_vs = pass_values_batch(scene, arr_pts, arr_ts, [futures[k] for k in on_ks], consts, self.model)
             v_by_k = dict(zip(on_ks, on_vs.tolist(), strict=True))
@@ -2685,7 +2695,7 @@ class Engine:
             row = live_rows[k]
             c = None if tree_c is None else float(tree_c[k])
             labels[i] = self._pass_label(
-                scene, q_placed.pos[row], quad, row, float(p), launch, c, futures[k], v_by_k.get(k)
+                scene, placed.pos[row], nominal, row, float(p), launch, c, futures[k], v_by_k.get(k)
             )
         return labels
 
