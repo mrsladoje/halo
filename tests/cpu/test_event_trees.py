@@ -274,6 +274,20 @@ def test_a_fast_ball_runs_on_past_the_horizon_until_it_rests():
     assert steps.max() < 30.0 * 0.05 + 1e-6  # no jump where one lookup joins the next
 
 
+@pytest.mark.parametrize("end", ["far", "own"])
+def test_a_deflected_ball_bounces_off_the_post(end):
+    """A ball deflected straight at a post, at either goal, comes back off it instead of crossing the line."""
+    consts, cc = EngineConstants(), ContactConstants()
+    x0, vx = (PITCH_X - 5.0, 20.0) if end == "far" else (5.0, -20.0)
+    straight = deflected_paths([[x0, POST_Y[0], 1.0]], [[vx, 0.0, 0.0]], consts)
+    assert ((straight.pos[0, :, 0] > PITCH_X) | (straight.pos[0, :, 0] < 0)).any()
+    bounced = deflected_paths([[x0, POST_Y[0], 1.0]], [[vx, 0.0, 0.0]], consts, cc).pos[0]
+    reach = POST_RADIUS + BALL_RADIUS
+    assert bounced[:, 0].max() <= PITCH_X - reach + 0.05 and bounced[:, 0].min() >= reach - 0.05
+    back = bounced[-1, 0] - bounced[10, 0]
+    assert back * vx < 0  # it travels back into the pitch
+
+
 def test_deflection_table_matches_direct_integration():
     consts = EngineConstants()
     v = np.array([[12.0, 3.0, 4.0], [20.0, 0.0, -2.0], [5.0, -5.0, 0.0]])

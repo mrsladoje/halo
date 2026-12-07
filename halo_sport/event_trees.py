@@ -736,7 +736,7 @@ class EventTrees:
                     [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
                 )
                 v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
-                deflected, t_touch = deflected_paths(path[ks], v_out, consts), t_k
+                deflected, t_touch = deflected_paths(path[ks], v_out, consts, cc), t_k
             else:
                 deflected = deflected_paths(np.repeat(path[:1], n_def, 0), np.zeros((n_def, 3)), consts)
                 t_touch = np.zeros(n_def)
@@ -746,7 +746,7 @@ class EventTrees:
             at = np.repeat(path[arrival][None], n_def, 0)
             parts.append(
                 LooseBalls.from_deflection(
-                    deflected_paths(at, v_heavy, consts),
+                    deflected_paths(at, v_heavy, consts, cc),
                     np.full(n_def, SAMPLE_TIMES[arrival]),
                     np.full(n_def, masses[1] / n_def),
                     True,
@@ -850,7 +850,9 @@ class EventTrees:
             mass = float(blocked.sum())
             add(
                 "blocked",
-                LooseBalls.from_deflection(deflected_paths(ball, v_out, consts), t_k, np.full(n, mass / n), False),
+                LooseBalls.from_deflection(
+                    deflected_paths(ball, v_out, consts, tc.contacts), t_k, np.full(n, mass / n), False
+                ),
                 mass,
             )
 
@@ -876,7 +878,11 @@ class EventTrees:
                 keepers = [KeeperState((float(gk[0]), float(gk[1])), float(lat), consts, tc.t_up) for lat in lateral]
                 mass = float(parried.sum())
                 b = LooseBalls.from_deflection(
-                    deflected_paths(ball, v_out, consts), out.save_t[pick], np.full(n, mass / n), False, keepers
+                    deflected_paths(ball, v_out, consts, tc.contacts),
+                    out.save_t[pick],
+                    np.full(n, mass / n),
+                    False,
+                    keepers,
                 )
                 add("parried", b, mass, keepers[int(np.argmax(np.abs(lateral)))])
 
