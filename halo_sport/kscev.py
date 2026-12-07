@@ -340,6 +340,10 @@ class Team:
     def __len__(self) -> int:
         return len(self.pos)
 
+    def __add__(self, other: Team) -> Team:
+        """Both teams' players in one, ``self`` first: one batched reach-time call covers them."""
+        return Team(*(np.concatenate([getattr(self, f), getattr(other, f)]) for f in Team.__dataclass_fields__))
+
 
 @dataclass
 class Scene:
@@ -1183,8 +1187,8 @@ def evaluate_passes(
     t_ball = SAMPLE_TIMES[None, samples]
     needed = in_play & (z <= max(consts.playable_height, consts.keeper_playable_height))
     # Exact reach times only where a player might be in time: elsewhere his chance is below 1e-4 (_PRUNE_MARGIN).
-    t_att = _reach_where_relevant(att, xy, needed, t_ball, consts)
-    t_def = _reach_where_relevant(dfn, xy, needed, t_ball, consts)
+    t_both = _reach_where_relevant(att + dfn, xy, needed, t_ball, consts)
+    t_att, t_def = t_both[: len(att)], t_both[len(att) :]
 
     def_play = defender_can_play(dfn, xy, z, in_play, consts)
     att_play = np.broadcast_to((z <= consts.playable_height) & in_play, (len(att), n, s)).copy()
@@ -1438,7 +1442,7 @@ def defenders_beaten(scene: Scene, point: np.ndarray, time: float, consts: Engin
     """Opponent outfield players who are not goal-side of ``point`` and cannot get there within ``time`` seconds."""
     dfn = scene.defenders
     inside, targets = goal_side_targets(dfn.pos, point, consts.goal_side_margin)
-    times = np.where(inside, 0.0, np.diagonal(reach_time(dfn, targets, consts.reaction)))
+    times = np.where(inside, 0.0, reach_time_pairs(dfn, np.arange(len(dfn)), targets, consts.reaction))
     return int(np.sum(~dfn.is_gk & (times > time)))
 
 
@@ -1494,8 +1498,9 @@ def pitch_control_disc(scene: Scene, point: np.ndarray, consts: EngineConstants)
     if len(scene.defenders) == 0:
         return 1.0
     pts = np.clip(np.asarray(point, float) + _PC_DISC, (0.0, 0.0), (PITCH_X, PITCH_Y))
-    t_att = reach_time(scene.attackers, pts, consts.reaction).min(axis=0)
-    t_def = reach_time(scene.defenders, pts, consts.reaction).min(axis=0)
+    times = reach_time(scene.attackers + scene.defenders, pts, consts.reaction)
+    n_att = len(scene.attackers)
+    t_att, t_def = times[:n_att].min(axis=0), times[n_att:].min(axis=0)
     return float(_PC_DISC_WEIGHTS @ _logistic(t_def - t_att, consts.timing_scale))
 
 

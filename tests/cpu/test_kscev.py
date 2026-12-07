@@ -817,3 +817,13 @@ def test_a_pass_with_only_the_passer_visible_has_no_receiver_and_is_infeasible()
     placed = place_paths("ground", np.array([0]), scene.ball.astype(float), np.array([65.0, 30.0]), EngineConstants())
     with pytest.raises(ValueError, match="no teammate"):
         evaluate_passes(scene, placed, np.array([BALL_TYPES["ground"].control]), EngineConstants())
+
+
+def test_one_reach_call_over_both_teams_gives_each_teams_own_times():
+    scene = _scene([(30.0, 34.0), (45.0, 20.0)], [(40.0, 30.0), (60.0, 50.0), (104.0, GOAL_Y)],
+                   att_vel=[(3.0, 1.0), (-2.0, 4.0)], def_vel=[(0.0, -5.0), (6.0, 0.0), (0.0, 0.0)], def_gk=2)  # fmt: skip
+    points = np.array([[50.0, 34.0], [35.0, 10.0], [70.0, 60.0]])
+    both = reach_time(scene.attackers + scene.defenders, points, 0.25)
+    np.testing.assert_array_equal(both[:2], reach_time(scene.attackers, points, 0.25))
+    np.testing.assert_array_equal(both[2:], reach_time(scene.defenders, points, 0.25))
+    assert (scene.attackers + scene.defenders).is_gk.tolist() == [False, False, False, False, True]
