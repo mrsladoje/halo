@@ -253,9 +253,17 @@ class _CountingFuture(FrameFuture):
         object.__setattr__(self, "misses", [])
         object.__setattr__(self, "reads", [])
 
-    def prefetch_times(self, times):
-        self.batches.append(sorted({float(t) for t in np.ravel(times)}))
-        self.ready.update(self.batches[-1])
+    calls: list[int] = []  # per class-level batch with new times, the futures that get new times
+
+    @classmethod
+    def prefetch_batch(cls, futures, times):
+        new = 0
+        for f, ts in zip(futures, times, strict=True):
+            f.batches.append(sorted({float(t) for t in np.ravel(ts)}))
+            new += not f.ready.issuperset(f.batches[-1])
+            f.ready.update(f.batches[-1])
+        if new:
+            cls.calls.append(new)
 
     def at(self, t):
         if t > 0.0:
@@ -286,6 +294,23 @@ def test_the_trees_prefetch_every_time_they_read_from_a_batching_future(monkeypa
     assert all(t == round(t * 10) / 10 for f in made for b in f.batches for t in b)
     assert all(len(f.reads) - len(g) <= 1 for f, g in zip(made, on_grid, strict=True))
     assert sum(map(len, on_grid)) > 20
+
+
+def test_the_pass_trees_of_all_options_share_their_batches(monkeypatch):
+    """The pass trees of every option run in one call: three passes compute their futures' scenes in as many
+    batches as one pass, and the batches hold the futures of all three."""
+    scene = _keeper_scene((60.0, 34.0), attackers=[(75.0, 20.0), (78.0, 48.0), (85.0, 34.0)],
+                          defenders=[(68.0, 27.0), (70.0, 42.0), (80.0, 34.0)])  # fmt: skip
+    options = [Option("ground", (75.0, 20.0)), Option("ground", (78.0, 48.0)), Option("driven", (85.0, 34.0))]
+    runs = []
+    for opts in (options[:1], options):
+        monkeypatch.setattr(_CountingFuture, "calls", [])
+        engine = Engine(EngineConstants(), ValueModel(), event_trees.EventTrees(TreeConstants()),
+                        lambda sc, plans: [_CountingFuture(sc) for _ in plans])  # fmt: skip
+        engine.label(scene, opts)
+        runs.append(_CountingFuture.calls)
+    assert len(runs[0]) >= 3 and len(runs[1]) == len(runs[0])
+    assert max(runs[1]) == 3
 
 
 def test_a_rebound_shot_scores_as_the_engine_scores_a_shot_from_there():

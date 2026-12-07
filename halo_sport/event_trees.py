@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -58,7 +59,7 @@ from halo_sport.kscev import (
     shot_plan,
     xt_opp_at,
 )
-from halo_sport.scene_future import FrameFuture, GridFuture, SceneFuture, prefetch_times
+from halo_sport.scene_future import FrameFuture, GridFuture, SceneFuture, prefetch_each
 
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
 # The race reads a loose ball every 0.15 s for 2.4 s after the contact, then every 0.5 s to 5 s and every 1 s to
@@ -463,8 +464,7 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
     source = np.array([index[id(f)] for f in path_futures]) if path_futures else np.zeros(m, int)
     keys, group = np.unique(np.stack([source, np.round(balls.start, 3)], -1), axis=0, return_inverse=True)
     group = group.ravel()
-    for j, f in enumerate(own):
-        prefetch_times(f, keys[keys[:, 0] == j, 1])
+    prefetch_each(own, [keys[keys[:, 0] == j, 1] for j in range(len(own))])
     scenes = [own[int(j)].at(float(t)) for j, t in keys]
     ref = scenes[0]
     t_rel = balls.times - balls.start[:, None]
@@ -618,9 +618,9 @@ class PassTrees:
     Clean interceptions: equal-mass points with their times, masses and option (``clean_owner``). Clearances out of
     play: where each deflected path of a defender's uncontrolled touch leaves the pitch, with its time, line, the mass
     the clearance takes from that path and option (``clear_owner``); ``clearable[j]``, option ``j``'s uncontrolled
-    mass on paths that leave the pitch, before the clearance takes its share. Per option, the loose-ball masses (touched, miscontrolled, unclaimed) and its paths
-    ``spans[j]`` in the shared ``race``: the first ``deflection_samples`` paths are touched balls, the next as many
-    heavy touches, the last the unclaimed ball.
+    mass on paths that leave the pitch, before the clearance takes its share. Per option, the loose-ball masses
+    (touched, miscontrolled, unclaimed) and its paths ``spans[j]`` in the shared ``race``: the first
+    ``deflection_samples`` paths are touched balls, the next as many heavy touches, the last the unclaimed ball.
     """
 
     clean_points: np.ndarray
@@ -680,14 +680,40 @@ class EventTrees:
     # ---------------------------------------------------------------- passes
 
     def pass_costs(
-        self, engine: Engine, scene: Scene, future: SceneFuture | None, placed: PlacedPaths, outcome: PassOutcome, rows
+        self,
+        engine: Engine,
+        scene: Scene,
+        futures: Sequence[SceneFuture | None],
+        placed: PlacedPaths,
+        outcome: PassOutcome,
+        rows,
     ) -> np.ndarray:
-        """``C`` of each placed path ``rows`` (the nominal path of each option): the mass-weighted mean of its branch
-        costs over the failure mass ``1 - P``. The trees read ``future`` on the tree grid (``GridFuture``)."""
-        future = GridFuture(future if future is not None else FrameFuture(scene))
-        trees = self.pass_trees(engine, future, placed, outcome, rows)
+        """``C`` of each placed path ``rows`` (the nominal path of each option), read against ``futures[j]`` (the
+        frame where ``None``): the mass-weighted mean of its branch costs over the failure mass ``1 - P``. The trees
+        read every future on the tree grid (``GridFuture``); each stage prefetches the times of all paths at once."""
+        grid: dict[int, GridFuture] = {}
+        futures = [grid.setdefault(id(f), GridFuture(f if f is not None else FrameFuture(scene))) for f in futures]
+        trees = self.pass_trees(engine, futures, placed, outcome, rows)
         consts, model = engine.consts, engine.model
-        cost_clean = branch_costs.cost_opp(future, trees.clean_points, trees.clean_times, consts, model)
+        race = trees.race
+        them = race.p_them > 1e-12
+        side = race.exit_line == "side_line"
+        clear_side = trees.clear_line == "side_line"
+        prefetch_each(
+            [*futures, *race.path_futures, *race.path_futures, *futures],
+            [
+                *(trees.clean_times[trees.clean_owner == j] for j in range(len(rows))),
+                *(race.times[them & (race.point_row == p)] for p in range(len(race.path_futures))),
+                *(race.exit_times[side & (race.exit_row == p)] for p in range(len(race.path_futures))),
+                *(trees.clear_times[clear_side & (trees.clear_owner == j)] for j in range(len(rows))),
+            ],
+        )
+        cost_clean = np.zeros(len(trees.clean_mass))
+        for j in range(len(rows)):
+            mine = trees.clean_owner == j
+            cost_clean[mine] = branch_costs.cost_opp(
+                futures[j], trees.clean_points[mine], trees.clean_times[mine], consts, model
+            )
         out = np.zeros(len(rows))
         for j in range(len(rows)):
             mine = trees.clean_owner == j
@@ -696,21 +722,22 @@ class EventTrees:
             cleared = trees.clear_owner == j
             m_clear = float(trees.clear_mass[cleared].sum())
             if m_clear > 1e-9:
-                cost += m_clear * race_cost(_clearance_exits(future, trees, cleared), "pass", consts, model)
+                cost += m_clear * race_cost(_clearance_exits(futures[j], trees, cleared), "pass", consts, model)
                 total += m_clear
             # The three loose-ball branches race in one: each path carries its branch's mass.
             loose = sum(trees.loose_mass[j])
             if loose > 1e-9:
-                cost += loose * race_cost(trees.race.rows(*trees.spans[j]), "pass", consts, model)
+                cost += loose * race_cost(race.rows(*trees.spans[j]), "pass", consts, model)
                 total += loose
             # A conditional cost lies in [0, value_cap], as every turnover cost does; a race into a net can exceed it.
             out[j] = min(consts.value_cap, max(0.0, cost / total)) if total > 1e-12 else 0.0
         return out
 
     def pass_trees(
-        self, engine: Engine, future: SceneFuture, placed: PlacedPaths, outcome: PassOutcome, rows
+        self, engine: Engine, futures: Sequence[SceneFuture], placed: PlacedPaths, outcome: PassOutcome, rows
     ) -> PassTrees:
-        """The failure branches of each placed path ``rows``, all loose balls in one race."""
+        """The failure branches of each placed path ``rows``, read against ``futures[j]``, all loose balls in one
+        race."""
         consts, tc = engine.consts, self.tc
         cc = tc.contacts
         n_def = tc.deflection_samples
@@ -721,16 +748,22 @@ class EventTrees:
         clear_line, clearable = [np.zeros(0, str)], []
         balls, spans, branch_mass = [], [], []
         start_row = 0
+        k_full = samples
+        # A defender who reaches the ball first controls it (clean), or it comes off him loose.
+        q = q_ctrl(placed.speed[np.asarray(rows)][:, k_full], placed.pos[np.asarray(rows)][:, k_full, 2], tc)
+        touches = [
+            stratified_rows(outcome.intercept[row] * (1 - q[j]), n_def)
+            if float((outcome.intercept[row] * (1 - q[j])).sum()) / n_def > 1e-12
+            else None
+            for j, row in enumerate(rows)
+        ]
+        prefetch_each(futures, [SAMPLE_TIMES[k_full[i]] if i is not None else [] for i in touches])
         for j, row in enumerate(rows):
+            future = futures[j]
             path = placed.pos[row]
             w = outcome.intercept[row]
-            k_full = samples
-            speed = placed.speed[row, k_full]
-            height = path[k_full, 2]
-            q = q_ctrl(speed, height, tc)
-            # A defender who reaches the ball first controls it (clean), or it comes off him loose.
-            clean = w * q
-            uncontrolled = w * (1 - q)
+            clean = w * q[j]
+            uncontrolled = w * (1 - q[j])
             idx, m = quantile_points(clean, tc.interception_quantiles)
             clean_pts.append(path[k_full[idx], :2])
             clean_t.append(SAMPLE_TIMES[k_full[idx]])
@@ -740,11 +773,10 @@ class EventTrees:
             # equal share. Without that mass (no defender in reach) the branch keeps its rows with no mass, and the
             # race skips them.
             per_path = float(uncontrolled.sum()) / n_def
-            if per_path > 1e-12:
-                idx = stratified_rows(uncontrolled, n_def)
+            if touches[j] is not None:
+                idx = touches[j]
                 ks = k_full[idx]
                 t_k = SAMPLE_TIMES[ks]
-                prefetch_times(future, t_k)
                 legs = np.stack(
                     [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
                 )
@@ -754,11 +786,11 @@ class EventTrees:
                 idx = np.zeros(n_def, int)
                 deflected = deflected_paths(np.repeat(path[:1], n_def, 0), np.zeros((n_def, 3)), consts)
                 t_touch = np.zeros(n_def)
-            fan = LooseBalls.from_deflection(deflected, t_touch, np.zeros(n_def), False)
+            fan = LooseBalls.from_deflection(deflected, t_touch, np.zeros(n_def), False, futures=[future] * n_def)
             # A clearance takes ``c`` (read at its own touch point) of each deflected path that leaves the pitch, over
             # the line where that path leaves; a path that stays on the pitch has nothing to clear over.
             leaves, _, exit_at, exit_t, exit_line = _exits(fan.pos, fan.times)
-            out = np.flatnonzero(leaves) if per_path > 1e-12 else np.zeros(0, int)
+            out = np.flatnonzero(leaves) if touches[j] is not None else np.zeros(0, int)
             c = np.zeros(n_def)
             if tc.clearance is not None and len(out):
                 ko = k_full[idx[out]]
@@ -793,6 +825,7 @@ class EventTrees:
                     np.full(n_def, SAMPLE_TIMES[arrival]),
                     np.full(n_def, masses[1] / n_def),
                     True,
+                    futures=[future] * n_def,
                 )
             )
             # Nobody plays it at the arrival: the ball runs on along its own path until it rests.
@@ -801,7 +834,7 @@ class EventTrees:
                 consts,
                 _velocity(path, N_SAMPLES - 1)[None],
             )
-            parts.append(LooseBalls.from_deflection(own, [SAMPLE_TIMES[arrival]], [masses[2]], True))
+            parts.append(LooseBalls.from_deflection(own, [SAMPLE_TIMES[arrival]], [masses[2]], True, futures=[future]))
             balls += parts
             spans.append((start_row, start_row + 2 * n_def + 1))
             start_row += 2 * n_def + 1
@@ -819,7 +852,7 @@ class EventTrees:
             clearable,
             branch_mass,
             spans,
-            loose_ball_race(future, LooseBalls.concat(balls), consts),
+            loose_ball_race(futures[0], LooseBalls.concat(balls), consts),
         )
 
     # ---------------------------------------------------------------- shots
@@ -909,7 +942,7 @@ class EventTrees:
             ball = shot.paths[pick, ks]
             t_k = SAMPLE_TIMES[ks]
             fut = futures_of(pick)
-            _prefetch_each(fut, t_k)
+            prefetch_each(fut, t_k)
             bodies = np.stack(
                 [f.at(float(t)).defenders.pos[b] for f, t, b in zip(fut, t_k, out.blocker[pick], strict=True)]
             )
@@ -966,7 +999,7 @@ class EventTrees:
         # Each point our team wins is a rebound shot against the scene at its recovery time and its own path's keeper.
         shot_p = np.zeros(len(race.p_us))
         won = np.flatnonzero(race.p_us > 1e-6)
-        _prefetch_each(
+        prefetch_each(
             [race.path_futures[r] if race.path_futures else frame for r in race.point_row[won]], race.times[won]
         )
         for i in won:
@@ -975,16 +1008,6 @@ class EventTrees:
             fut = race.path_futures[race.point_row[i]] if race.path_futures else frame
             shot_p[i] = rebound_shot_p(engine, fut.at(t), race.points[i], t, keeper)
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
-
-
-def _prefetch_each(futures: list[SceneFuture], times) -> None:
-    """``prefetch_times`` of each distinct future of ``futures`` at the ``times`` paired with it."""
-    times = np.asarray(times, float)
-    groups: dict[int, tuple[SceneFuture, list[float]]] = {}
-    for f, t in zip(futures, times, strict=True):
-        groups.setdefault(id(f), (f, []))[1].append(float(t))
-    for f, ts in groups.values():
-        prefetch_times(f, ts)
 
 
 def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

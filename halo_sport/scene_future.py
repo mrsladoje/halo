@@ -32,18 +32,34 @@ class SceneFuture(Protocol):
 
 @runtime_checkable
 class BatchedFuture(Protocol):
-    """A ``SceneFuture`` whose scenes cost a check each, which it runs for many times at once."""
+    """A ``SceneFuture`` whose scenes cost a check each: its class runs the checks of many of its futures, each at
+    its own times, at once."""
 
     def at(self, t: float) -> Scene: ...
 
-    def prefetch_times(self, times) -> None: ...
+    @classmethod
+    def prefetch_batch(cls, futures: list, times: list[np.ndarray]) -> None: ...
+
+
+def prefetch_each(futures, times) -> None:
+    """Compute ``futures[i].at(t)`` for every ``t`` of ``times[i]`` (a time or an array), one batch per class of
+    ``BatchedFuture``; any other future computes each scene when it is read."""
+    pairs: dict[int, tuple[BatchedFuture, list[np.ndarray]]] = {}
+    for f, ts in zip(futures, times, strict=True):
+        if isinstance(f, BatchedFuture):
+            pairs.setdefault(id(f), (f, []))[1].append(np.ravel(np.asarray(ts, float)))
+    by_class: dict[type, tuple[list, list]] = {}
+    for f, ts in pairs.values():
+        fs, tss = by_class.setdefault(type(f), ([], []))
+        fs.append(f)
+        tss.append(np.unique(np.concatenate(ts)))
+    for cls, (fs, tss) in by_class.items():
+        cls.prefetch_batch(fs, tss)
 
 
 def prefetch_times(future: SceneFuture, times) -> None:
-    """Compute ``future.at(t)`` for every ``t`` of ``times`` in one batch where ``future`` batches; any other future
-    computes each scene when it is read."""
-    if isinstance(future, BatchedFuture):
-        future.prefetch_times(times)
+    """``prefetch_each`` of one future."""
+    prefetch_each([future], [times])
 
 
 def on_tree_grid(t):
@@ -61,8 +77,9 @@ class GridFuture:
     def at(self, t: float) -> Scene:
         return self.future.at(float(on_tree_grid(t)))
 
-    def prefetch_times(self, times) -> None:
-        prefetch_times(self.future, np.unique(on_tree_grid(times)))
+    @classmethod
+    def prefetch_batch(cls, futures: list[GridFuture], times: list[np.ndarray]) -> None:
+        prefetch_each([g.future for g in futures], [on_tree_grid(ts) for ts in times])
 
 
 def clip_to_pitch(pos: np.ndarray, margin: float = PITCH_MARGIN) -> np.ndarray:
