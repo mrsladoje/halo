@@ -189,6 +189,8 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
                 v_err = consts.memory_vel_err
                 # The remembered position, kept inside the stated radius of the true one so the radius is honest.
                 shown_pos = np.asarray(past[i], float)
+                if not np.isfinite(shown_pos).all():
+                    continue
                 off = shown_pos - pos[i]
                 if np.hypot(*off) > p_err:
                     shown_pos = pos[i] + off * (p_err / np.hypot(*off))

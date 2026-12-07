@@ -480,6 +480,44 @@ def test_decision_options_are_eight_generated_passes_far_from_goal(event):
     assert all(o.aim is not None for o in options)
 
 
+def test_decision_frame_remembers_off_cone_keeper_and_defenders(monkeypatch):
+    """A passer running away from the defending keeper (>100 deg) still remembers the keeper and defenders behind
+    him from 1.5 s earlier instead of dropping them into an empty-net scene; players untracked 1.5 s ago are skipped."""
+    tr = _synthetic_track()
+    # Passer is col 5 (team 1); defenders are even cols, with defending GK at col 0 (x ~ 22) and col 2 (x ~ 28).
+    # Running col 5 along +x puts the defending GK and col 2 directly behind him (>100 deg off his view).
+    t = np.arange(len(tr.pos)) / tr.fps
+    pos = tr.pos.copy()
+    pos[:, 5, 0] = 50.0 + 4.0 * t
+    pos[RELEASE - 15, 2] = np.nan  # one defender behind the passer untracked 1.5 s earlier
+    tr = replace(tr, pos=pos)
+    monkeypatch.setitem(g._TRACKS, "synthetic", tr)
+    monkeypatch.setattr(td, "skillcorner_pitch", lambda match_id: (PITCH_X, PITCH_Y))
+
+    q = g.query_at("synthetic", RELEASE, 5, 1)
+    frame = g.decision_frame(q)
+    assert frame.past_att_pos is not None and frame.past_def_pos is not None
+    assert frame.past_age == pytest.approx(1.5)
+    np.testing.assert_allclose(frame.past_def_pos[frame.def_gk], tr.pos[RELEASE - 15, q.def_cols[frame.def_gk]])
+
+    perception = g.perceive(frame, np.random.default_rng(0), g.PerceptionConstants())
+    gks = [p for p in perception.players if p.team == g.DEFENDERS and p.is_gk]
+    assert len(gks) == 1 and gks[0].age_s == pytest.approx(1.5)
+    assert sum(p.team == g.DEFENDERS for p in perception.players) == len(q.def_cols) - 1
+    assert all(np.isfinite([p.x, p.y, p.vx, p.vy]).all() for p in perception.players)
+
+    # Without past positions, that same off-cone goalkeeper would vanish.
+    old_perception = g.perceive(replace(frame, past_att_pos=None, past_def_pos=None), np.random.default_rng(0))
+    assert not any(p.team == g.DEFENDERS and p.is_gk for p in old_perception.players)
+
+    # Across a period boundary, past positions are omitted rather than read from the previous half.
+    period = tr.period.copy()
+    period[:RELEASE] = 0
+    monkeypatch.setitem(g._TRACKS, "synthetic", replace(tr, period=period))
+    early = g.decision_frame(g.query_at("synthetic", RELEASE, 5, 1))
+    assert early.past_att_pos is None and early.past_def_pos is None
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # Scoreboard
 # --------------------------------------------------------------------------------------------------------------------

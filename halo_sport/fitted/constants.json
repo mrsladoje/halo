@@ -77,19 +77,20 @@
   ]
  },
  "shot": {
-  "shot_spread_base": 1.6,
-  "shot_spread_per_metre": 0.035,
-  "block_reach": 0.1,
-  "block_reaction": 0.15,
-  "block_timing_scale": 0.45,
-  "keeper_reaction": 0.2,
-  "keeper_dive_reach": 3.1,
+  "shot_spread_base": 0.6,
+  "shot_spread_per_metre": 0.13,
+  "block_reach": 0.9,
+  "block_reaction": 0.25,
+  "block_timing_scale": 0.3,
+  "keeper_reaction": 0.15,
+  "keeper_dive_reach": 2.0,
   "keeper_dive_time": 0.55,
-  "keeper_timing_scale": 0.7,
+  "keeper_beyond_speed": 5.5,
+  "keeper_timing_scale": 0.65,
   "shot_p_map": [
-   1.3507307778470932,
-   0.19677944436980938,
-   0.7561356000051941
+   1.1087277139740643,
+   7.685175485243344e-16,
+   0.40331878360396684
   ]
  }
 }
