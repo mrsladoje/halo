@@ -76,3 +76,21 @@ def test_arrival_frames_floor_the_oracle_rows_to_10hz_and_skip_other_matches(tmp
     np.testing.assert_array_equal(md.arrival_frames(td.IDSSE_MATCHES[0]), [99, 100])
     np.testing.assert_array_equal(md.arrival_frames(td.SC_CALIBRATION[0]), [77])
     assert len(md.arrival_frames(td.SC_DEVELOPMENT[0])) == 0
+
+
+def test_resampling_keeps_an_exact_row_after_a_missing_row():
+    x = np.arange(12.0).reshape(12, 1)
+    x[3] = np.nan
+    out = md.resample_past(x, 2.0, 6)
+    np.testing.assert_array_equal(out[2], [4.0])  # row 4 is exact; the missing row 3 before it does not hide it
+    x[6] = np.nan
+    assert np.isnan(md.resample_past(x, 2.5, 4)[3, 0])  # 7.5 lies between rows and needs the slope from row 6
+    np.testing.assert_allclose(md.resample_past(np.arange(10.0)[:, None], 2.5, 4)[:, 0], [0.0, 2.5, 5.0, 7.5])
+
+
+def test_training_refuses_old_caches_and_priors_outside_the_training_list():
+    with pytest.raises(ValueError, match="outside the training list"):
+        md.check_priors(["J03WMX", "J03WN1"], ["J03WN1"], [md.IDSSE_VAL])
+    with pytest.raises(ValueError, match="both"):
+        md.check_priors(["J03WMX"], ["J03WMX"], ["J03WMX"])
+    md.check_priors(["J03WN1"], ["J03WN1", "J03WMX"], [md.IDSSE_VAL])
