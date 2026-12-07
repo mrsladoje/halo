@@ -115,10 +115,11 @@ class Tracking:
             **d,
         )
 
-    def velocity(self, frame: int, window_s: float = 0.3) -> np.ndarray:
+    def velocity(self, frame: int, window_s: float = 0.3, fill: bool = True) -> np.ndarray:
         """Velocities ``(players, 2)`` at ``frame`` from the positions over the past ``window_s`` in the same period.
 
-        Only past frames: the frames after a pass already show the players reacting to it.
+        Only past frames: the frames after a pass already show the players reacting to it. With ``fill`` a missing
+        component is 0; without it, NaN.
         """
         k = max(1, round(window_s * self.fps))
         lo = max(0, frame - k)
@@ -127,7 +128,12 @@ class Tracking:
         if lo == frame:
             return np.zeros(self.pos.shape[1:])
         vel = (self.pos[frame] - self.pos[lo]) * self.fps / (frame - lo)
-        return np.nan_to_num(vel)
+        return np.nan_to_num(vel) if fill else vel
+
+    def present(self, frame: int) -> np.ndarray:
+        """Per player, whether he is on the pitch at ``frame``: finite x and y, and finite x and y velocity
+        (``velocity`` without ``fill``). A player with any missing value is absent at that frame."""
+        return np.isfinite(self.pos[frame]).all(axis=1) & np.isfinite(self.velocity(frame, fill=False)).all(axis=1)
 
 
 @dataclass(frozen=True)
@@ -253,7 +259,7 @@ def skillcorner_passes(match_id: str, track: Tracking) -> list[RealPass]:
             sign = 1 if row["attacking_side"] == "left_to_right" else -1
             frame = int(row["frame_end"])
             passer, target = col[row["player_id"]], col[row["player_targeted_id"]]
-            if frame >= len(track.pos) or np.isnan(track.pos[frame, [passer, target], 0]).any():
+            if frame >= len(track.pos) or not track.present(frame)[[passer, target]].all():
                 continue
             out.append(
                 RealPass(
@@ -498,7 +504,7 @@ def player_kinematics(
         if track.team[j] < 0:
             continue
         xy = track.pos[:, j].astype(float)
-        ok = ~np.isnan(xy[:, 0]) & (track.period > 0)
+        ok = np.isfinite(xy).all(axis=1) & (track.period > 0)
         if ok.sum() / fps / 60 < min_minutes:
             continue
         # Tracking jumps (a frame-to-frame step faster than any sprint) cut the run, so no filter window spans one.
@@ -562,7 +568,7 @@ def scene_at(
     ``consts``.
     """
     consts = consts or EngineConstants()
-    here = ~np.isnan(track.pos[frame, :, 0])
+    here = track.present(frame)
     xy, v = turned(track, frame, attack_sign)
     # A passer on or over the line (a throw-in, or tracking error) plays the ball from just inside the pitch.
     xy[passer] = np.clip(xy[passer], AIM_MARGIN, [PITCH_X - AIM_MARGIN, PITCH_Y - AIM_MARGIN])
@@ -581,6 +587,8 @@ def scene_at(
         return team
 
     if not here[passer]:
-        raise ValueError(f"player column {passer} has no position at frame {frame}: the passer is off the pitch")
+        raise ValueError(
+            f"player column {passer} has no finite position and velocity at frame {frame}: the passer is off the pitch"
+        )
     attackers, defenders = build(att_cols), build(def_cols)
     return SceneMap(Scene(attackers, defenders, int(np.flatnonzero(att_cols == passer)[0])), att_cols, def_cols)

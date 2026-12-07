@@ -53,6 +53,27 @@ def test_a_save_that_dies_midway_leaves_the_old_cache_readable(monkeypatch, tmp_
     assert td.Tracking.load(path).match_id == "old"
 
 
+def _four_players() -> td.Tracking:
+    """Five frames at 10 fps: a passer, a full defender, a defender with x but no y at frame 4, and a defender with
+    no position at frame 1, so his velocity at frame 4 (from frames 1 to 4) is missing."""
+    n = 5
+    pos = np.tile(np.array([[50.0, 34.0], [60.0, 30.0], [70.0, 40.0], [80.0, 20.0]], np.float32), (n, 1, 1))
+    pos[4, 2, 1] = np.nan
+    pos[1, 3] = np.nan
+    return td.Tracking("skillcorner", "synthetic", 10.0, np.ones(n, np.int8), np.zeros((n, 3)), pos,
+                       np.ones((n, 4), bool), np.arange(4).astype(str), np.array([0, 1, 1, 1], np.int8),
+                       np.array([False, True, False, False]), np.full(4, "forward"))  # fmt: skip
+
+
+def test_a_player_with_any_missing_coordinate_or_velocity_is_absent():
+    tr = _four_players()
+    assert tr.present(4).tolist() == [True, True, False, False]
+    sm = td.scene_at(tr, 4, 0, 1)
+    assert sm.def_cols.tolist() == [1]
+    assert np.isfinite(sm.scene.defenders.pos).all() and np.isfinite(sm.scene.defenders.vel).all()
+    assert tr.present(1).tolist() == [True, True, True, False]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 
