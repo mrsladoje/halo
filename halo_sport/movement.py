@@ -26,6 +26,7 @@ from halo_sport.kscev import (
     PassPlan,
     Scene,
     Team,
+    _SIM_RADIUS,
     _logistic,
     _reach_one_capped,
     defender_can_play,
@@ -405,6 +406,27 @@ def _segment(ops, px, py, vx, vy, gx, gy, eff, vmax, acc, dec, span, chase, pace
     return (px, py, ex, ey, dist, u0, bx, by, dec, r1, t1, vp, t2, t3, t_stop)
 
 
+def _state_pos(seg, tau, drift, x0, y0, vx0, vy0):
+    """Position-only fast path of ``_state`` for NumPy (skips velocity terms when ``need_vel=False``)."""
+    if drift is True:
+        return x0 + vx0 * tau, y0 + vy0 * tau
+    px, py, ex, ey, dist, u0, bx, by, dec, r1, t1, vp, t2, t3, t_stop = seg
+    tau1 = np.minimum(tau, t1)
+    tau2 = np.minimum(np.maximum(tau - t1, 0.0), t2)
+    tau3 = np.minimum(np.maximum(tau - t1 - t2, 0.0), t3)
+    s = u0 * tau1 + 0.5 * r1 * tau1 * tau1 + vp * (tau2 + tau3) - 0.5 * dec * tau3 * tau3
+    s = np.where(tau >= t_stop, dist, s)
+    b_sp = np.sqrt(bx * bx + by * by)
+    b_sp_s = np.where(b_sp > 0.0, b_sp, 1.0)
+    tb = np.minimum(tau, b_sp / dec)
+    move = tb - 0.5 * dec * tb * tb / b_sp_s
+    rx = px + s * ex + bx * move
+    ry = py + s * ey + by * move
+    if drift is False:
+        return rx, ry
+    return np.where(drift, x0 + vx0 * tau, rx), np.where(drift, y0 + vy0 * tau, ry)
+
+
 def _state(ops, seg, tau, drift, x0, y0, vx0, vy0):
     """Position and velocity components ``tau`` (s, >= 0) into a segment; a drifting segment keeps ``v``."""
     moved = (x0 + vx0 * tau, y0 + vy0 * tau, vx0 + 0.0 * tau, vy0 + 0.0 * tau)
@@ -594,13 +616,14 @@ class _ClosedBatch:
     """Precomputed closed-form segments for a batch of futures; evaluates any grid or arbitrary times without
     re-solving segments."""
 
-    __slots__ = ("shape", "cuts_arr", "base_segs", "chaser_info")
+    __slots__ = ("shape", "cuts_arr", "base_segs", "chaser_info", "_step_cache")
 
     def __init__(self, shape, cuts_arr, base_segs, chaser_info):
         self.shape = shape
         self.cuts_arr = cuts_arr
         self.base_segs = base_segs
         self.chaser_info = chaser_info
+        self._step_cache: dict[tuple[int, int], np.ndarray] = {}
 
     def eval_grid(self, times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         tq = np.asarray(times, float).reshape((-1,) + (1,) * len(self.shape))
@@ -654,12 +677,16 @@ class _ClosedBatch:
                     vel_out[rows, :, 1] = vy[bs]
             else:
                 s_sub = tuple(x[bs] for x in seg)
-                rx, ry, rvx, rvy = _state(NUMPY_OPS, s_sub, tau, False, px[bs], py[bs], vx[bs], vy[bs])
-                pos_out[rows, :, 0] = rx
-                pos_out[rows, :, 1] = ry
                 if need_vel:
+                    rx, ry, rvx, rvy = _state(NUMPY_OPS, s_sub, tau, False, px[bs], py[bs], vx[bs], vy[bs])
+                    pos_out[rows, :, 0] = rx
+                    pos_out[rows, :, 1] = ry
                     vel_out[rows, :, 0] = rvx
                     vel_out[rows, :, 1] = rvy
+                else:
+                    rx, ry = _state_pos(s_sub, tau, False, px[bs], py[bs], vx[bs], vy[bs])
+                    pos_out[rows, :, 0] = rx
+                    pos_out[rows, :, 1] = ry
         if self.chaser_info is not None:
             _, c_cuts, c_segs, by_b = self.chaser_info
             # Collect (row, chaser_flat_idx, player_idx) pairs for all queried rows whose batch has chasers
@@ -686,14 +713,18 @@ class _ClosedBatch:
                     s, _, drift, seg, cpx, cpy, cvx, cvy = c_segs[int(j)]
                     tau = np.maximum(tc[sel] - s[cs], 0.0)
                     s_sub = tuple(x[cs] for x in seg)
-                    rx, ry, rvx, rvy = _state(NUMPY_OPS, s_sub, tau, drift[cs], cpx[cs], cpy[cs], cvx[cs], cvy[cs])
                     rr = r_all[sel]
                     pp = p_all[sel]
-                    pos_out[rr, pp, 0] = rx
-                    pos_out[rr, pp, 1] = ry
                     if need_vel:
+                        rx, ry, rvx, rvy = _state(NUMPY_OPS, s_sub, tau, drift[cs], cpx[cs], cpy[cs], cvx[cs], cvy[cs])
+                        pos_out[rr, pp, 0] = rx
+                        pos_out[rr, pp, 1] = ry
                         vel_out[rr, pp, 0] = rvx
                         vel_out[rr, pp, 1] = rvy
+                    else:
+                        rx, ry = _state_pos(s_sub, tau, drift[cs], cpx[cs], cpy[cs], cvx[cs], cvy[cs])
+                        pos_out[rr, pp, 0] = rx
+                        pos_out[rr, pp, 1] = ry
         return pos_out, vel_out
 
     def eval_grid_interp_batch(
@@ -701,19 +732,61 @@ class _ClosedBatch:
     ) -> tuple[np.ndarray, np.ndarray | None]:
         """Exact match to ``_interp_steps`` on the ``DT`` grid for arbitrary ``(b_idx, t_arr)``."""
         x = t_arr / DT
-        i = np.floor(x)
+        i = np.floor(x).astype(int)
         f = x - i
-        t0 = i * DT
-        p0, v0 = self.eval_batch_pos_vel(b_idx, t0, need_vel=need_vel)
-        blend = f > 1e-12
-        if blend.any():
-            sel = np.flatnonzero(blend)
-            p1, v1 = self.eval_batch_pos_vel(b_idx[sel], (i[sel] + 1.0) * DT, need_vel=need_vel)
-            w = f[sel, None, None]
-            p0[sel] = p0[sel] * (1.0 - w) + p1 * w
-            if need_vel:
+        if need_vel:
+            t0 = i * DT
+            p0, v0 = self.eval_batch_pos_vel(b_idx, t0, need_vel=True)
+            blend = f > 1e-12
+            if blend.any():
+                sel = np.flatnonzero(blend)
+                p1, v1 = self.eval_batch_pos_vel(b_idx[sel], (i[sel] + 1) * DT, need_vel=True)
+                w = f[sel, None, None]
+                p0[sel] = p0[sel] * (1.0 - w) + p1 * w
                 v0[sel] = v0[sel] * (1.0 - w) + v1 * w
-        return p0, v0
+            return p0, v0
+
+        # Position-only fast path with (b, int_step) deduplication & caching across prefetch calls!
+        cache = self._step_cache
+        m = len(b_idx)
+        n = self.shape[1]
+        blend = f > 1e-12
+        miss_b: list[int] = []
+        miss_k: list[int] = []
+        seen_miss: set[tuple[int, int]] = set()
+        b_list = b_idx.tolist()
+        i_list = i.tolist()
+        bl_list = blend.tolist()
+        for row in range(m):
+            bv = b_list[row]
+            kv = i_list[row]
+            key = (bv, kv)
+            if key not in cache and key not in seen_miss:
+                seen_miss.add(key)
+                miss_b.append(bv)
+                miss_k.append(kv)
+            if bl_list[row]:
+                key1 = (bv, kv + 1)
+                if key1 not in cache and key1 not in seen_miss:
+                    seen_miss.add(key1)
+                    miss_b.append(bv)
+                    miss_k.append(kv + 1)
+        if miss_b:
+            mb = np.array(miss_b, int)
+            mk = np.array(miss_k, int)
+            mp, _ = self.eval_batch_pos_vel(mb, mk * DT, need_vel=False)
+            for idx_m in range(len(miss_b)):
+                cache[(miss_b[idx_m], miss_k[idx_m])] = mp[idx_m]
+        p0 = np.empty((m, n, 2), float)
+        for row in range(m):
+            bv = b_list[row]
+            kv = i_list[row]
+            if bl_list[row]:
+                w = float(f[row])
+                p0[row] = cache[(bv, kv)] * (1.0 - w) + cache[(bv, kv + 1)] * w
+            else:
+                p0[row] = cache[(bv, kv)]
+        return p0, None
 
 
 def closed_rollout(
@@ -1614,7 +1687,6 @@ def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, react
     p_dec = team.max_dec
     p_vmax = team.top_speed
     p_acc = team.max_acc
-    p_thr = p_sp2 / (2.0 * p_dec) + p_sp * 0.5  # _SIM_HORIZON = 0.5
     p_turn_ub = 2.0 * p_sp / p_dec
     p_drift_ub = p_sp2 / p_dec
     p_dacc = p_vmax * p_vmax / (2.0 * p_acc)
@@ -1627,7 +1699,10 @@ def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, react
     d_acc_w = p_dacc[who]
     t_run = np.where(d_ub <= d_acc_w, np.sqrt(2.0 * d_ub / p_acc[who]), p_tacc[who] + (d_ub - d_acc_w) / p_vmax[who])
     ub = reaction + p_turn_ub[who] + t_run
-    need_check = pos_t & ~((dist > p_thr[who]) & (ub <= t_lim))
+    # Verified globally strict upper bound on BOTH near (simulate_steps) and far (_closed_form_reach),
+    # plus instant reach whenever already within _SIM_RADIUS after reaction!
+    certified = (ub <= t_lim) | ((dist <= _SIM_RADIUS) & (reaction <= t_lim))
+    need_check = pos_t & ~certified
     if not need_check.any():
         return pos
 

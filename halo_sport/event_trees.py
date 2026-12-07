@@ -501,6 +501,23 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
     n_def = len(ref.defenders)
     n_tot = n_att + n_def
 
+    # Compute playability masks BEFORE reach_time_pairs so unplayable high-ball points are skipped!
+    box = in_own_box(xy[..., 0], xy[..., 1])
+    def_ok = alive[None] & (z[None] <= playable_heights(ref.defenders.is_gk[:, None, None], box[None], consts))
+    att_ok = alive[None] & (z[None] <= consts.playable_height)
+    gk = np.flatnonzero(ref.defenders.is_gk)
+    grounded = np.zeros((m, r), bool)
+    gk_rows: list[tuple[int, object]] = []
+    if len(gk):
+        g0 = int(gk[0])
+        for i, keeper in enumerate(balls.keeper):
+            if keeper is None:
+                continue
+            grounded[i] = balls.times[i] < keeper.free_time
+            gk_rows.append((i, keeper))
+        if gk_rows:
+            def_ok[g0] &= ~grounded
+
     # Combine attackers and defenders across all unique scenes into ONE batched reach_time_pairs call!
     att_team, _ = _stacked(scenes, True)
     def_team, _ = _stacked(scenes, False)
@@ -508,7 +525,7 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
     margin_t = _PRUNE_MARGIN * consts.timing_scale
     max_t = np.maximum(t_rel + margin_t - consts.reaction, 0.0)  # (m, r)
 
-    # Prune attackers with squared distance (avoids (n, m, r, 2) temp array + sqrt)
+    # Prune attackers with squared distance (only playable points!)
     a_start = att_team.pos if consts.reaction == 0.0 else att_team.pos + att_team.vel * consts.reaction
     a_fast = np.maximum(att_team.top_speed, np.sqrt(att_team.vel[:, 0] ** 2 + att_team.vel[:, 1] ** 2))
     a_sx = a_start[:, 0].reshape(n_sc, n_att)[group].T  # (n_att, m)
@@ -517,10 +534,10 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
     a_lim = a_f[:, :, None] * max_t[None]
     a_dx = xy[None, :, :, 0] - a_sx[:, :, None]
     a_dy = xy[None, :, :, 1] - a_sy[:, :, None]
-    a_need = alive[None] & (a_dx * a_dx + a_dy * a_dy <= a_lim * a_lim)
+    a_need = att_ok & (a_dx * a_dx + a_dy * a_dy <= a_lim * a_lim)
     aw, ar, ac = np.nonzero(a_need)
 
-    # Prune defenders with squared distance
+    # Prune defenders with squared distance (only playable points; skip keeper rows overridden below!)
     d_start = def_team.pos if consts.reaction == 0.0 else def_team.pos + def_team.vel * consts.reaction
     d_fast = np.maximum(def_team.top_speed, np.sqrt(def_team.vel[:, 0] ** 2 + def_team.vel[:, 1] ** 2))
     d_sx = d_start[:, 0].reshape(n_sc, n_def)[group].T  # (n_def, m)
@@ -529,7 +546,11 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
     d_lim = d_f[:, :, None] * max_t[None]
     d_dx = xy[None, :, :, 0] - d_sx[:, :, None]
     d_dy = xy[None, :, :, 1] - d_sy[:, :, None]
-    d_need = alive[None] & (d_dx * d_dx + d_dy * d_dy <= d_lim * d_lim)
+    d_need = def_ok & (d_dx * d_dx + d_dy * d_dy <= d_lim * d_lim)
+    if gk_rows:
+        g0 = int(gk[0])
+        for i, _ in gk_rows:
+            d_need[g0, i] = False
     dw, dr, dc = np.nonzero(d_need)
 
     both_team = att_team + def_team
@@ -541,36 +562,34 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
     na = len(aw)
     t_att = np.full((n_att, m, r), _NEVER)
     t_def = np.full((n_def, m, r), _NEVER)
+    pi_att = np.zeros((n_att, m, r))
+    pi_def = np.zeros((n_def, m, r))
     if na:
-        t_att[aw, ar, ac] = all_t[:na]
+        ta_vals = all_t[:na]
+        t_att[aw, ar, ac] = ta_vals
+        pi_att[aw, ar, ac] = _logistic(t_rel[ar, ac] - ta_vals, consts.timing_scale)
     if len(dw):
-        t_def[dw, dr, dc] = all_t[na:]
-    gk = np.flatnonzero(ref.defenders.is_gk)
-    grounded = np.zeros((m, r), bool)
-    for i, keeper in enumerate(balls.keeper):
-        if keeper is None or not len(gk):
-            continue
-        g = gk[0]
-        sc = scenes[group[i]].defenders
-        t_def[g, i] = keeper_reach_times(
-            keeper, sc.top_speed[g], sc.max_acc[g], sc.max_dec[g], xy[i], balls.start[i], consts
-        )
-        grounded[i] = balls.times[i] < keeper.free_time
+        td_vals = all_t[na:]
+        t_def[dw, dr, dc] = td_vals
+        pi_def[dw, dr, dc] = _logistic(t_rel[dr, dc] - td_vals, consts.timing_scale)
+    if gk_rows:
+        g0 = int(gk[0])
+        for i, keeper in gk_rows:
+            sc = scenes[group[i]].defenders
+            tk = keeper_reach_times(
+                keeper, sc.top_speed[g0], sc.max_acc[g0], sc.max_dec[g0], xy[i], balls.start[i], consts
+            )
+            ok_g = def_ok[g0, i]
+            if ok_g.any():
+                t_def[g0, i, ok_g] = tk[ok_g]
+                pi_def[g0, i, ok_g] = _logistic(t_rel[i, ok_g] - tk[ok_g], consts.timing_scale)
 
-    box = in_own_box(xy[..., 0], xy[..., 1])
-    def_ok = alive[None] & (z[None] <= playable_heights(ref.defenders.is_gk[:, None, None], box[None], consts))
-    # A keeper on the ground plays no ball until he is up: no timing spread before that.
-    if len(gk):
-        def_ok[gk[0]] &= ~grounded
-    att_ok = alive[None] & (z[None] <= consts.playable_height)
-    pi_att = np.where(att_ok, _logistic(t_rel[None] - t_att, consts.timing_scale), 0.0)
-    pi_def = np.where(def_ok, _logistic(t_rel[None] - t_def, consts.timing_scale), 0.0)
     has_att = 1 - np.prod(1 - np.maximum.accumulate(pi_att, axis=2), axis=0)
     has_def = 1 - np.prod(1 - np.maximum.accumulate(pi_def, axis=2), axis=0)
     claimed = 1 - (1 - has_att) * (1 - has_def)
     new = np.diff(np.concatenate([np.zeros((m, 1)), claimed], axis=1), axis=1).clip(0, None)
-    best_att = np.where(att_ok, t_att, _NEVER).min(axis=0, initial=_NEVER)  # a team with nobody never arrives
-    best_def = np.where(def_ok, t_def, _NEVER).min(axis=0, initial=_NEVER)
+    best_att = t_att.min(axis=0, initial=_NEVER)
+    best_def = t_def.min(axis=0, initial=_NEVER)
 
     rest = 1 - claimed[np.arange(m), np.where(leaves, np.maximum(k_exit - 1, 0), r - 1)]
     stops = ~leaves
