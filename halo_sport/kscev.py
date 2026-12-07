@@ -848,6 +848,15 @@ _ACKLAM_D = (0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.7544
 _ACKLAM_LOW = 0.02425
 
 
+def pick_launch(paths: np.ndarray, p: np.ndarray, origin: np.ndarray, dist: float) -> int:
+    """The engine's launch for one aim ``dist`` metres from ``origin``: among the nominal ``paths`` whose ``P`` is
+    within ``LAUNCH_P_TIE`` of the highest, the one that reaches the aim's distance first, then the higher ``P``."""
+    reached = np.hypot(*(paths[..., :2] - origin).transpose(2, 0, 1)) >= dist - 1e-6
+    t_aim = np.where(reached.any(axis=1), SAMPLE_TIMES[np.argmax(reached, axis=1)], np.inf)
+    t_aim = np.where(p >= p.max() - LAUNCH_P_TIE, t_aim, np.inf)
+    return int(np.lexsort((-p, t_aim))[0])
+
+
 def normal_cdf(x) -> np.ndarray:
     """The standard normal CDF, elementwise (by ``erfc``, so the lower tail keeps its relative precision)."""
     return 0.5 * np.asarray(_ERFC(-np.asarray(x, float) / math.sqrt(2.0)), float)
@@ -1684,13 +1693,7 @@ class Engine:
         picks, q_parts, q_bases = [], [], []
         pressure = under_pressure(scene, consts)
         for (_, ball, aim, dist, idx), (lo, hi) in zip(live, spans, strict=True):
-            paths = placed.pos[lo:hi]
-            # Among launches within LAUNCH_P_TIE of the highest P, the one that reaches the aim first (then higher P).
-            reached = np.hypot(*(paths[..., :2] - origin).transpose(2, 0, 1)) >= dist - 1e-6
-            t_aim = np.where(reached.any(axis=1), SAMPLE_TIMES[np.argmax(reached, axis=1)], np.inf)
-            p_lo = nominal.p[lo:hi]
-            t_aim = np.where(p_lo >= p_lo.max() - LAUNCH_P_TIE, t_aim, np.inf)
-            pick = lo + int(np.lexsort((-p_lo, t_aim))[0])
+            pick = lo + pick_launch(placed.pos[lo:hi], nominal.p[lo:hi], origin, dist)
             launch = launch_table(ball.name, consts)[0][idx[pick - lo]]
             sigma = execution_spread(ball.name, dist, float(launch[0]), pressure, consts)
             q_parts.append(self._quadrature_paths(ball.name, int(idx[pick - lo]), origin, aim, sigma))

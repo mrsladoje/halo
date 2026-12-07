@@ -23,7 +23,7 @@ from halo_sport import tracking_data as td
 from halo_sport.fit_value_shape import engine_constants, scene_context
 from halo_sport.kscev import (
     BALL_TYPES,
-    DT_SAMPLE,
+    CHOICE_SAMPLES,
     PITCH_X,
     PITCH_Y,
     POINT_FEATURES,
@@ -32,13 +32,15 @@ from halo_sport.kscev import (
     EngineConstants,
     PlacedPaths,
     Scene,
+    candidate_launches,
     evaluate_passes,
     handed_over,
-    launch_table,
+    pick_launch,
     place_paths,
     point_features,
     reach_time,
     scene_features,
+    spread_launches,
     xt_at,
     xt_opp_at,
 )
@@ -86,6 +88,19 @@ TABLE_VERSION = 2
 _MOVEMENT: list[MovementModel] = []
 
 
+def past_ball(track: td.Tracking, s: oracle.Sample) -> np.ndarray:
+    """The tracked ball ``(x, y, z)`` on every row from the kick to ``oracle.scene_row``, each gap filled from the
+    last earlier sample only; the passer's feet stand in for an untracked ball at the kick. Raises ``ValueError``
+    when the passer is untracked there too."""
+    seg = track.ball[s.kick_row : oracle.scene_row(s) + 1].astype(float)
+    if not np.isfinite(seg[0]).all():
+        seg[0] = (*track.pos[s.kick_row, s.passer], 0.0)
+        if not np.isfinite(seg[0]).all():
+            raise ValueError("neither the ball nor the passer is tracked at the kick")
+    seen = np.isfinite(seg).all(axis=1)
+    return seg[np.maximum.accumulate(np.where(seen, np.arange(len(seg)), 0))]
+
+
 def learned_scene(
     s: oracle.Sample, track: td.Tracking, consts: EngineConstants, kin: dict, point: np.ndarray
 ) -> Scene:
@@ -95,13 +110,9 @@ def learned_scene(
         _MOVEMENT.append(MovementModel.load(consts=engine_constants()[0]))
     sm = td.scene_at(track, s.kick_row, s.passer, s.sign, consts, kin)
     t_end = (s.end_row - s.kick_row) / track.fps
+    ball = past_ball(track, s)
     times = np.arange(N_PATH) * PATH_DT
-    rows = np.minimum(s.kick_row + np.round(np.minimum(times, t_end) * track.fps).astype(int), len(track.ball) - 1)
-    ball = track.ball[rows].astype(float)
-    seen = np.isfinite(ball).all(axis=1)
-    if not seen.any():
-        raise ValueError("no ball sample after the kick")
-    ball = np.column_stack([np.interp(times, times[seen], ball[seen, k]) for k in range(3)])
+    ball = ball[np.minimum(np.floor(times * track.fps + 1e-9).astype(int), len(ball) - 1)]
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
     xyz = np.column_stack([(ball[:, :2] - centre) * s.sign + centre, ball[:, 2]])
     owner = POSSESSION_OURS if s.kind == "pass" else POSSESSION_THEIRS
@@ -118,32 +129,33 @@ def learned_scene(
 
 
 def release_path(
-    s: oracle.Sample, track: td.Tracking, origin: np.ndarray, consts: EngineConstants
+    s: oracle.Sample, track: td.Tracking, scene: Scene, consts: EngineConstants
 ) -> tuple[PlacedPaths, float]:
-    """The engine's ball path from the release: the launch of ``RELEASE_TYPES`` whose position after
-    ``td.PLAYED_WINDOW_S`` is nearest the tracked ball's (distance, and height where tracked), placed from ``origin``
-    along the direction the ball left in. Returns the path and its control base."""
-    later = min(s.kick_row + round(td.PLAYED_WINDOW_S * track.fps), len(track.ball) - 1)
-    start, end = track.ball[s.kick_row].astype(float), track.ball[later].astype(float)
-    move = (end[:2] - start[:2]) * s.sign
-    dist = float(np.hypot(*move))
-    if not np.isfinite(dist) or dist < 1.0 or track.period[later] != track.period[s.kick_row]:
-        raise ValueError("the ball barely moved or is untracked after the release")
-    k = min(round((later - s.kick_row) / track.fps / DT_SAMPLE), len(SAMPLE_TIMES) - 1)
-    best = (math.inf, "", -1)
+    """The option the engine proposes at the release, from the frame at the kick only: the lead aim at the intended
+    receiver (``td.lead_aim``), played with the ``RELEASE_TYPES`` ball whose engine launch (``pick_launch``) has the
+    highest nominal ``P``. Returns the path and its control base. Raises ``ValueError`` when the event names no
+    receiver or the aim is under 1 m away."""
+    if s.target < 0:
+        raise ValueError("the event names no intended receiver")
+    origin = scene.ball.astype(float)
+    aim = np.array(td.lead_aim(track, s.kick_row, s.passer, s.target, s.sign))
+    dist = float(np.hypot(*(aim - origin)))
+    if dist < 1.0:
+        raise ValueError("the intended receiver stands on the ball")
+    best: tuple[float, PlacedPaths | None, float] = (-math.inf, None, 0.0)
     for name in RELEASE_TYPES:
-        _, traj = launch_table(name, consts)
-        err = (traj.pos[:, k, 0] - dist) ** 2
-        if np.isfinite(end[2]):
-            err = err + (traj.pos[:, k, 2] - end[2]) ** 2
-        i = int(np.argmin(err))
-        if err[i] < best[0]:
-            best = (float(err[i]), name, i)
-    _, name, i = best
-    ball = BALL_TYPES[name]
-    reach = float(launch_table(name, consts)[1].landing[i]) if ball.aim_is_landing else 10.0
-    aim = origin + move / dist * reach
-    return place_paths(name, np.array([i]), origin, aim, consts), ball.control
+        idx = spread_launches(candidate_launches(name, dist, consts))
+        if len(idx) == 0:
+            continue
+        control = BALL_TYPES[name].control
+        placed = place_paths(name, idx, origin, aim, consts)
+        p = evaluate_passes(scene, placed, np.full(len(idx), control), consts, CHOICE_SAMPLES).p
+        k = pick_launch(placed.pos, p, origin, dist)
+        if p[k] > best[0]:
+            best = (float(p[k]), place_paths(name, idx[k : k + 1], origin, aim, consts), control)
+    if best[1] is None:
+        raise ValueError("no launch of any release type reaches the aim")
+    return best[1], best[2]
 
 
 def release_estimate(
@@ -151,7 +163,7 @@ def release_estimate(
 ) -> tuple[np.ndarray, float, int]:
     """What the engine predicts at the release, in the passing team's frame: the arrival point, its time and the
     receiver (pass), or the most likely interception point, its time and the defender first to it (turnover)."""
-    placed, control = release_path(s, track, scene.ball.astype(float), consts)
+    placed, control = release_path(s, track, scene, consts)
     out = evaluate_passes(scene, placed, np.array([control]), consts)
     k = int(out.arrival[0])
     if s.kind == "turnover" and out.intercept[0].sum() > 1e-9:

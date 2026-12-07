@@ -76,7 +76,8 @@ class Sample:
 
     ``end_row`` is the true arrival (pass) or interception (turnover); ``end_col`` the player who gets the ball;
     ``sign`` turns the passing team to attack towards ``x = 105``; ``shot`` is the outcome: an own shot (pass) or an
-    opponent shot (turnover) within ``SHOT_WINDOW_S`` of ``end_row``.
+    opponent shot (turnover) within ``SHOT_WINDOW_S`` of ``end_row``; ``target`` is the player the event data names
+    as the intended receiver, -1 when it names none on the tracking.
     """
 
     source: str
@@ -88,6 +89,7 @@ class Sample:
     end_col: int
     sign: int
     shot: bool
+    target: int = -1
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -133,7 +135,7 @@ def skillcorner_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample]
             continue
         shot = shot_within(shots, shot_team, end, window, track.period)
         out.append(Sample("skillcorner", match_id, kind, kick, end, col[cur["player_id"]], col[nxt["player_id"]],
-                          sign, shot))  # fmt: skip
+                          sign, shot, col.get(cur["player_targeted_id"], -1)))  # fmt: skip
     return out, why
 
 
@@ -201,7 +203,8 @@ def idsse_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample], Coun
                 continue
             kind, shot_team = "turnover", 1 - team
         shot = shot_within(shots, shot_team, end, window, track.period)
-        out.append(Sample("idsse", match_id, kind, kick, end, passer, who, signs[(period, team)], shot))
+        target = col.get(e.attrs.get("Recipient"), -1)
+        out.append(Sample("idsse", match_id, kind, kick, end, passer, who, signs[(period, team)], shot, target))
     return out, why
 
 
@@ -218,19 +221,21 @@ def load_track(source: str, match_id: str) -> td.Tracking:
     return _TRACKS[match_id]
 
 
-def end_point(track: td.Tracking, s: Sample) -> np.ndarray:
-    """The ball at ``end_row`` in the scene frame; the player who gets it where the ball track is missing."""
-    xy = track.ball[s.end_row, :2].astype(float)
-    if not np.isfinite(xy).all():
-        xy = track.pos[s.end_row, s.end_col].astype(float)
-    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
-    return np.clip((xy - centre) * s.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
-
-
 def scene_row(s: Sample) -> int:
     """The row the end scenes read: the last one before the arrival. The outcome window starts at the arrival, so a
     shot on the arrival row (a first-time shot) is never in the scene the features see."""
     return max(s.end_row - 1, s.kick_row)
+
+
+def end_point(track: td.Tracking, s: Sample) -> np.ndarray:
+    """The ball at ``scene_row`` in the scene frame; the player who gets it where the ball track is missing. Read
+    before the contact, so a first-time shot does not move the point."""
+    row = scene_row(s)
+    xy = track.ball[row, :2].astype(float)
+    if not np.isfinite(xy).all():
+        xy = track.pos[row, s.end_col].astype(float)
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    return np.clip((xy - centre) * s.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
 
 
 _POSSESSION: dict[str, np.ndarray] = {}

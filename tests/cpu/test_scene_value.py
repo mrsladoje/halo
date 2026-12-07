@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from halo_sport import tracking_data as td
 from halo_sport.kscev import (
     GOAL_CENTRE,
     PITCH_X,
@@ -17,7 +18,17 @@ from halo_sport.kscev import (
     space_ahead,
 )
 from halo_sport.movement_data import TRAIN_MATCHES, VAL_MATCHES
-from halo_sport.scene_value import MOVEMENT_UNSEEN, TABLE_VERSION, held_out_scores, load_tables, recovery, unseen_gain
+from halo_sport.oracle import Sample, end_point
+from halo_sport.scene_value import (
+    MOVEMENT_UNSEEN,
+    TABLE_VERSION,
+    held_out_scores,
+    load_tables,
+    past_ball,
+    recovery,
+    release_estimate,
+    unseen_gain,
+)
 
 CONSTS = EngineConstants()
 
@@ -153,3 +164,75 @@ def test_unseen_gain_scores_only_unseen_matches_and_reports_each():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+KICK, END = 50, 75
+
+
+def _track(ball_after_kick: tuple[float, float]) -> td.Tracking:
+    """Six still players at 25 fps: passer 0 and receiver 1 attack, 3 to 5 defend (5 the keeper); the ball sits at
+    the passer until ``KICK`` and is at ``ball_after_kick`` on every row after it."""
+    frames = 120
+    at = np.array([[40.0, 34.0], [60.0, 30.0], [50.0, 50.0], [55.0, 40.0], [80.0, 20.0], [104.0, 34.0]])
+    ball = np.zeros((frames, 3))
+    ball[: KICK + 1, :2] = at[0]
+    ball[KICK + 1 :, :2] = ball_after_kick
+    return td.Tracking(
+        source="skillcorner",
+        match_id="m",
+        fps=25.0,
+        period=np.ones(frames, int),
+        ball=ball,
+        pos=np.repeat(at[None], frames, axis=0),
+        detected=np.ones((frames, len(at)), bool),
+        player_ids=np.arange(len(at)),
+        team=np.array([0, 0, 0, 1, 1, 1]),
+        is_gk=np.array([False, False, False, False, False, True]),
+        group=np.array(["", "", "", "", "", ""]),
+    )
+
+
+def _sample(kind: str = "pass", target: int = 1) -> Sample:
+    return Sample("skillcorner", "m", kind, KICK, END, 0, 1, 1, False, target)
+
+
+@pytest.mark.parametrize("kind", ["pass", "turnover"])
+def test_the_release_estimate_reads_nothing_after_the_release(kind):
+    estimates = []
+    for after in [(48.0, 32.0), (44.0, 40.0)]:
+        track = _track(after)
+        scene = td.scene_at(track, KICK, 0, 1, CONSTS).scene
+        point, time, who = release_estimate(_sample(kind), track, scene, CONSTS)
+        estimates.append((tuple(point), time, who))
+    assert estimates[0] == estimates[1]
+    if kind == "pass":  # the lead aim at the still receiver is the receiver's spot
+        assert np.hypot(*(np.array(estimates[0][0]) - (60.0, 30.0))) < 2.0
+
+
+def test_a_release_without_an_intended_receiver_has_no_estimate():
+    track = _track((48.0, 32.0))
+    scene = td.scene_at(track, KICK, 0, 1, CONSTS).scene
+    with pytest.raises(ValueError, match="no intended receiver"):
+        release_estimate(_sample(target=-1), track, scene, CONSTS)
+
+
+def test_the_end_point_is_read_before_the_contact():
+    track = _track((60.0, 30.0))
+    track.ball[END, :2] = (70.0, 10.0)
+    assert np.allclose(end_point(track, _sample()), (60.0, 30.0))
+    track.ball[END - 1] = np.nan
+    assert np.allclose(end_point(track, _sample()), (60.0, 30.0))  # the receiver's position at the same row
+
+
+def test_the_past_ball_fills_gaps_from_earlier_rows_and_stops_at_the_scene_row():
+    track = _track((48.0, 32.0))
+    track.ball[KICK + 3 : KICK + 6] = np.nan
+    track.ball[KICK + 6 :, :2] = (52.0, 31.0)
+    track.ball[END - 1 :, :2] = (90.0, 5.0)  # the scene row and after
+    track.ball[END:, :2] = (99.0, 1.0)  # after the scene row: never read
+    ball = past_ball(track, _sample())
+    assert len(ball) == END - KICK
+    assert np.allclose(ball[3:6, :2], (48.0, 32.0))
+    assert np.allclose(ball[-1, :2], (90.0, 5.0))
+    track.ball[KICK] = np.nan
+    assert np.allclose(past_ball(track, _sample())[0], (40.0, 34.0, 0.0))
