@@ -298,18 +298,30 @@ def _idsse_file(kind: str, match: str) -> Path:
     return next(IDSSE.glob(f"DFL_{kind}_*{match}.xml"))
 
 
-def idsse_tracking(match: str) -> Tracking:
-    """IDSSE positions from the cache, parsing the raw position XML (about 400 MB) with ``iterparse`` on first use."""
-    cached = CACHE / f"idsse_{match}.npz"
-    if cached.exists():
-        return Tracking.load(cached)
+def _idsse_roster(match: str) -> tuple[str, dict[str, tuple[str, str]]]:
+    """The home team's ID and, per player ID, his team ID and playing position, from the match information."""
     info = ET.parse(_idsse_file("02_01", match)).getroot()
-    home = info.find(".//General").get("HomeTeamId")
     roster = {
         p.get("PersonId"): (t.get("TeamId"), p.get("PlayingPosition", ""))
         for t in info.iter("Team")
         for p in t.iter("Player")
     }
+    return info.find(".//General").get("HomeTeamId"), roster
+
+
+def _idsse_teams(people: np.ndarray, home: str, roster: dict[str, tuple[str, str]]) -> np.ndarray:
+    """0 home, 1 away, -1 for a tracked person outside both squads (the referees), as SkillCorner marks them."""
+    return np.array([-1 if p not in roster else 0 if roster[p][0] == home else 1 for p in people], np.int8)
+
+
+def idsse_tracking(match: str) -> Tracking:
+    """IDSSE positions from the cache, parsing the raw position XML (about 400 MB) with ``iterparse`` on first use."""
+    cached = CACHE / f"idsse_{match}.npz"
+    home, roster = _idsse_roster(match)
+    if cached.exists():
+        track = Tracking.load(cached)
+        track.team = _idsse_teams(track.player_ids, home, roster)
+        return track
 
     sets: list[tuple[str, str, str, np.ndarray, np.ndarray]] = []
     frames: list[tuple[int, float, float, float]] = []
@@ -352,7 +364,7 @@ def idsse_tracking(match: str) -> Tracking:
         pos=pos,
         detected=~np.isnan(pos[..., 0]),
         player_ids=np.array(people),
-        team=np.array([0 if roster.get(p, ("", ""))[0] == home else 1 for p in people], np.int8),
+        team=_idsse_teams(np.array(people), home, roster),
         is_gk=group == "goalkeeper",
         group=group,
     )
@@ -415,6 +427,8 @@ def player_kinematics(
     peak = int(round(peak_window_s * fps))
     out = {}
     for j, pid in enumerate(track.player_ids):
+        if track.team[j] < 0:
+            continue
         xy = track.pos[:, j].astype(float)
         ok = ~np.isnan(xy[:, 0]) & (track.period > 0)
         if ok.sum() / fps / 60 < min_minutes:
