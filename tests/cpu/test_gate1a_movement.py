@@ -500,7 +500,7 @@ def test_scoreboard_verdicts_judge_the_model_against_the_baselines_of_the_same_t
         "scope": "inner",
         "matches": ["a"],
         "events": 3,
-        "throw_in_passes_excluded": 7,
+        "oracle_exclusions": {"pass after a throw-in": 7, "reception by a teammate other than the target": 1},
         "model": "learned",
         "futures": table,
         "verdicts": bad,
@@ -509,20 +509,27 @@ def test_scoreboard_verdicts_judge_the_model_against_the_baselines_of_the_same_t
     text = g.scoreboard_markdown(board)
     assert "| FDE 1–3 s (m) | 4.000 | 2.000 | 1.600 | 1.500 |" in text
     assert "Check 2 movement_accuracy: **fail**" in text
-    assert "Not scored: 7 possessions that end in a pass after a throw-in" in text
+    assert "7 pass after a throw-in; 1 reception by a teammate other than the target." in text
 
 
-def test_throw_in_passes_counts_only_passes_after_a_throw_in(monkeypatch):
+def test_oracle_exclusions_count_throw_ins_and_other_receivers(monkeypatch):
+    def row(end="pass", before="", outcome="successful", start="pass_reception", player="p", target="p"):
+        return {"end_type": end, "game_interruption_before": before, "pass_outcome": outcome,
+                "start_type": start, "player_id": player, "player_targeted_id": target}  # fmt: skip
+
     rows = [
-        {"end_type": "pass", "game_interruption_before": "throw_in_for"},
-        {"end_type": "pass", "game_interruption_before": "throw_in_against"},
-        {"end_type": "shot", "game_interruption_before": "throw_in_for"},
-        {"end_type": "pass", "game_interruption_before": "corner_for"},
-        {"end_type": "pass", "game_interruption_before": ""},
+        row(before="throw_in_for", target="b"),
+        row(player="a", target="b"),  # its next row is received by c, not b
+        row(player="c", target="d"),  # received by d: kept
+        row(player="d", outcome="unsuccessful", target="e"),
+        row(end="shot", before="throw_in_for", start="pass_interception", player="x"),
+        row(before="throw_in_against", player="f"),
     ]
+    rows[2]["player_id"] = "c"
     monkeypatch.setattr(td, "skillcorner_possessions", lambda match_id: rows)
-    assert g.throw_in_passes(["a", "b"]) == 4
-    assert g.throw_in_passes([td.IDSSE_MATCHES[0]]) == 0
+    got = g.oracle_exclusions(["m1", "m2"])
+    assert got == {"pass after a throw-in": 4, "reception by a teammate other than the target": 2}
+    assert set(g.oracle_exclusions([td.IDSSE_MATCHES[0]]).values()) == {0}
 
 
 def test_label_engine_uses_the_fitted_tree_constants(monkeypatch):

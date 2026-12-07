@@ -177,15 +177,28 @@ def movement_events(match_id: str, max_horizon: float = bars.MAX_HORIZON_S) -> l
     return out
 
 
-def throw_in_passes(matches: Sequence[str]) -> int:
-    """SkillCorner possessions that end in a pass after a throw-in: outside the oracle samples, so outside every
-    movement event (IDSSE samples come from tracked kicks and have no such rule)."""
-    return sum(
-        r["end_type"] == "pass" and r["game_interruption_before"].startswith("throw_in")
-        for m in matches
-        if m not in td.IDSSE_MATCHES
-        for r in td.skillcorner_possessions(m)
-    )
+def oracle_exclusions(matches: Sequence[str]) -> dict[str, int]:
+    """SkillCorner passes the oracle samples leave out, so outside every movement event, whatever their flight time:
+    passes after a throw-in, and completed passes received by a teammate other than the target. IDSSE samples come
+    from tracked kicks and have no such rule."""
+    out = {"pass after a throw-in": 0, "reception by a teammate other than the target": 0}
+    for m in matches:
+        if m in td.IDSSE_MATCHES:
+            continue
+        rows = td.skillcorner_possessions(m)
+        for cur, nxt in zip(rows, [*rows[1:], None], strict=True):
+            if cur["end_type"] != "pass":
+                continue
+            if cur["game_interruption_before"].startswith("throw_in"):
+                out["pass after a throw-in"] += 1
+            elif (
+                nxt is not None
+                and cur["pass_outcome"] == "successful"
+                and nxt["start_type"] == "pass_reception"
+                and nxt["player_id"] != cur["player_targeted_id"]
+            ):
+                out["reception by a teammate other than the target"] += 1
+    return out
 
 
 def load_events(matches: Sequence[str]) -> list[MovementEvent]:
@@ -1394,8 +1407,9 @@ def scoreboard_markdown(board: dict) -> str:
         "",
         f"{board['events']} passes and interceptions within 4 s; detected players only. Bars: `halo_sport/gate1a_bars.py`.",
         "",
-        f"Not scored: {board['throw_in_passes_excluded']} possessions that end in a pass after a throw-in (outside the "
-        "oracle samples, whatever their outcome or flight time).",
+        "Not scored (outside the oracle samples, whatever their flight time): "
+        + "; ".join(f"{n} {why}" for why, n in board["oracle_exclusions"].items())
+        + ".",
         "",
         "| Metric | " + " | ".join(futures) + " | Bar (model) |",
         "|---|" + "---|" * len(futures) + "---|",
@@ -1459,7 +1473,7 @@ def run_scoreboard(scope: str, model: str, workers: int, out: Path, limit: int |
         "scope": scope,
         "matches": list(matches),
         "events": len(events),
-        "throw_in_passes_excluded": throw_in_passes(matches),
+        "oracle_exclusions": oracle_exclusions(matches),
         "model": model,
         "futures": table,
         "verdicts": scoreboard_verdicts(table, model) if model not in SCOREBOARD_BASELINES else {},
