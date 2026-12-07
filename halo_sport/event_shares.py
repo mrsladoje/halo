@@ -71,6 +71,9 @@ CONTACT_ACTION_S = 1.0
 REBOUND_GOAL_S = 10.0
 # A real shot leaves at this speed or faster: the power shot type.
 POWER_SPEED = 25.0
+# A step whose horizontal velocity differs from the first step's by more than this share of its speed is a contact:
+# a shot's launch is read before it.
+LAUNCH_TURN = 0.5
 OUT_OF_PLAY = frozenset(
     ("throw_in_for", "throw_in_against", "corner_for", "corner_against", "goal_kick_for", "goal_kick_against")
 )
@@ -252,9 +255,17 @@ class FailedShot:
 
 
 def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[float, float]] | None:
-    """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its first 0.3 s of flight under
-    gravity. ``None`` when the ball does not move towards the goal."""
-    later = min(frame + max(1, round(0.3 * track.fps)), len(track.ball) - 1)
+    """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its flight under gravity over at most
+    its first 0.3 s, read before the first step that turns the ball (``LAUNCH_TURN``): a block 0.08 s after the kick
+    leaves the launch, not the rebound. ``None`` when the ball does not move towards the goal."""
+    end = min(frame + max(1, round(0.3 * track.fps)), len(track.ball) - 1)
+    step = np.diff(track.ball[frame : end + 1, :2].astype(float), axis=0)
+    if not len(step) or not np.isfinite(step[0]).all():
+        return None
+    turned = ~np.isfinite(step).all(axis=1) | (
+        np.linalg.norm(step - step[0], axis=1) > LAUNCH_TURN * np.linalg.norm(step[0])
+    )
+    later = frame + (int(np.argmax(turned)) if turned.any() else len(step))
     if track.period[later] != track.period[frame] or np.isnan(track.ball[[frame, later]]).any():
         return None
     a, b = track.ball[frame].astype(float), track.ball[later].astype(float)

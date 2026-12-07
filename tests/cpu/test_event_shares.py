@@ -89,6 +89,24 @@ def test_the_blocker_counts_only_after_his_own_contact_and_a_dead_ball_ends_the_
     assert es._recovery(tr, alive, 0, 2, 1, 1, EngineConstants()) is None
 
 
+def test_shot_aim_reads_the_launch_before_a_block():
+    """A shot from (85, 30) at 20 m/s along +x and 2 m/s along +y, blocked 0.08 s later: the ball comes back at 10
+    m/s. The launch comes from the flight before the block, so the shot keeps its aim."""
+    n = 40
+    t = np.arange(n) / FPS
+    ball = np.stack([85.0 + 20.0 * t, 30.0 + 2.0 * t, np.full(n, 0.3)], -1)
+    hit = 2
+    back = t[hit:] - t[hit]
+    ball[hit:, 0] = ball[hit, 0] - 10.0 * back
+    ball[hit:, 1] = ball[hit, 1] - 1.0 * back
+    tr = _track(ball, np.full((n, 3, 2), 50.0))
+    aim = es.shot_aim(tr, 0, 1)
+    assert aim is not None
+    speed, (y, _) = aim
+    assert y == pytest.approx(32.0, abs=0.05)
+    assert speed == pytest.approx(np.hypot(20.0, 2.0), rel=0.05)
+
+
 def test_a_ball_above_the_playable_height_is_not_reached_except_by_the_keeper_in_his_box():
     """The engine's height rule on the measured side: at 2.4 m only the defending keeper inside his own box reaches
     the ball; the same ball outside the box, or at an outfield player, passes over."""
