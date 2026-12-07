@@ -321,10 +321,6 @@ def test_one_decision_with_eight_options_and_event_trees(engine):
 TREE_COST_RATIO = 1.75
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 def test_a_pass_cost_stays_within_the_value_cap(monkeypatch):
     """A loose ball raced into our own net costs 100; the conditional pass cost is still at most ``value_cap``."""
     scene = _scene(
@@ -337,3 +333,14 @@ def test_a_pass_cost_stays_within_the_value_cap(monkeypatch):
     monkeypatch.setattr(event_trees.branch_costs, "cost_opp", lambda f, pts, *a, **k: np.full(len(pts), 100.0))
     label = tree_engine().label_option(scene, Option("ground", (45.0, 34.0)))
     assert label.c == pytest.approx(EngineConstants().value_cap)
+
+
+def test_a_pass_with_no_defender_in_view_is_labelled():
+    """Perception can hide every defender: the touched branch has no mass and the race has an empty team."""
+    scene = Scene(Team.build([(20.0, 34.0), (45.0, 34.0), (1.0, GOAL_Y)], gk=2), Team.build([]), 0)
+    label = tree_engine().label_option(scene, Option("ground", (45.0, 34.0)))
+    assert label.feasible and 0.9 < label.p <= 1.0 and label.c == 0.0
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

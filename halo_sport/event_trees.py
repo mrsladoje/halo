@@ -472,8 +472,8 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
     has_def = 1 - np.prod(1 - np.maximum.accumulate(pi_def, axis=2), axis=0)
     claimed = 1 - (1 - has_att) * (1 - has_def)
     new = np.diff(np.concatenate([np.zeros((m, 1)), claimed], axis=1), axis=1).clip(0, None)
-    best_att = np.where(att_ok, t_att, _NEVER).min(axis=0)
-    best_def = np.where(def_ok, t_def, _NEVER).min(axis=0)
+    best_att = np.where(att_ok, t_att, _NEVER).min(axis=0, initial=_NEVER)  # a team with nobody never arrives
+    best_def = np.where(def_ok, t_def, _NEVER).min(axis=0, initial=_NEVER)
     share = _logistic(best_def - best_att, consts.timing_scale)
 
     rest = 1 - claimed[np.arange(m), np.where(leaves, np.maximum(k_exit - 1, 0), r - 1)]
@@ -725,18 +725,20 @@ class EventTrees:
             masses = (float(touched.sum()), miscontrol, unclaimed)
             branch_mass.append(masses)
             parts = []
-            # Touched, not controlled: a leg deflection at stratified points of the touched mass.
-            ks = k_full[stratified_rows(touched, n_def)]
-            t_k = SAMPLE_TIMES[ks]
-            legs = np.stack(
-                [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
-            )
-            v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
-            parts.append(
-                LooseBalls.from_deflection(
-                    deflected_paths(path[ks], v_out, consts), t_k, np.full(n_def, masses[0] / n_def), False
+            # Touched, not controlled: a leg deflection at stratified points of the touched mass. Without touched mass
+            # (no defender in reach) the branch keeps its rows with no mass, and the race skips them.
+            if masses[0] > 1e-12:
+                ks = k_full[stratified_rows(touched, n_def)]
+                t_k = SAMPLE_TIMES[ks]
+                legs = np.stack(
+                    [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
                 )
-            )
+                v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
+                deflected, t_touch = deflected_paths(path[ks], v_out, consts), t_k
+            else:
+                deflected = deflected_paths(np.repeat(path[:1], n_def, 0), np.zeros((n_def, 3)), consts)
+                t_touch = np.zeros(n_def)
+            parts.append(LooseBalls.from_deflection(deflected, t_touch, np.full(n_def, masses[0] / n_def), False))
             # Receiver miscontrols: a heavy touch at the arrival point.
             v_heavy = heavy_touch(np.repeat(_velocity(path, arrival)[None], n_def, 0), cc, nodes)
             at = np.repeat(path[arrival][None], n_def, 0)
