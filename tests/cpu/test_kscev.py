@@ -50,9 +50,11 @@ from halo_sport.kscev import (
     pitch_control_disc,
     place_paths,
     reach_time,
+    reach_time_lower_bound,
     reach_time_pairs,
     shot_node_paths,
     simulate_reach_time,
+    simulate_steps,
     truncated_nodes,
     turnover_cost,
     turnover_costs,
@@ -137,6 +139,76 @@ def test_reach_time_of_a_pair_does_not_depend_on_its_batch():
     batch = reach_time_pairs(team, who, targets, 0.2)
     alone = np.array([reach_time_pairs(team, who[i : i + 1], targets[i : i + 1], 0.2)[0] for i in range(300)])
     np.testing.assert_array_equal(batch, alone)
+
+
+def _step_one_row(pos, vel, top, acc, dec, t_max, handoff, dt=0.05, radius=0.005):
+    """Scalar reference of ``simulate_steps`` for one row aimed at the origin: (time, x, y, vx, vy, hand-off time)."""
+    x, y, vx, vy, t = *pos, *vel, 0.0
+    while t < t_max:
+        dist = math.hypot(x, y)
+        if dist <= radius:
+            return t, x, y, vx, vy, math.nan
+        speed = math.hypot(vx, vy)
+        if handoff is not None and t > 0.0 and speed * speed / (2 * dec) + speed * handoff < dist:
+            return math.nan, x, y, vx, vy, t
+        ux, uy = -x / dist, -y / dist
+        good = max(vx * ux + vy * uy, 0.0)
+        bx, by = vx - good * ux, vy - good * uy
+        bad = math.hypot(bx, by)
+        if bad > 1e-9:
+            cut = min(bad, dec * dt)
+            vx, vy = vx - bx / bad * cut, vy - by / bad * cut
+        else:
+            run = min(top, min(good, top) + acc * dt)
+            vx, vy = ux * run, uy * run
+        mx, my = vx * dt, vy * dt
+        frac = min(max((-x * mx - y * my) / max(mx * mx + my * my, 1e-24), 0.0), 1.0)
+        arrived = math.hypot(x + mx * frac, y + my * frac) <= radius
+        x, y = x + mx, y + my
+        if arrived:
+            return t + frac * dt, x, y, vx, vy, math.nan
+        t += dt
+    return math.inf, x, y, vx, vy, math.nan
+
+
+def test_each_stepped_row_ends_with_the_state_it_gets_alone():
+    """Rows leave the stepped batch at different steps (arrived at the start, arrived in a step, handed off, still
+    running at the horizon); each one's time, position and velocity are the bits it gets alone, which the hand-off to
+    the closed form relies on."""
+    rng = np.random.default_rng(4)
+    n = 400
+    here = rng.uniform(-3, 3, (n, 2)) * rng.choice([0.001, 1, 5], (n, 1))
+    heading = rng.uniform(0, 2 * math.pi, n)
+    vel = np.c_[np.cos(heading), np.sin(heading)] * rng.uniform(0, 9, n)[:, None]
+    top, acc, dec = rng.uniform(6, 9, n), rng.uniform(2, 7, n), rng.uniform(3, 9, n)
+    for handoff, t_max in ((0.5, 60.0), (None, 0.4)):
+        batch = simulate_steps(here, vel, np.zeros(2), top, acc, dec, 0.05, 0.005, t_max, handoff)
+        alone = [
+            simulate_steps(here[i : i + 1], vel[i : i + 1], np.zeros(2), top[i], acc[i], dec[i], 0.05, 0.005, t_max,
+                           handoff)
+            for i in range(n)
+        ]  # fmt: skip
+        for got, want in zip(batch, (np.concatenate([a[k] for a in alone]) for k in range(4)), strict=True):
+            np.testing.assert_array_equal(got, want)
+        for i in range(0, n, 7):
+            want = _step_one_row(here[i], vel[i], top[i], acc[i], dec[i], t_max, handoff)
+            got = (batch[0][i], *batch[1][i], *batch[2][i], batch[3][i])
+            np.testing.assert_allclose(got, want, rtol=0, atol=1e-9)
+        assert np.isnan(batch[0]).any() if handoff else np.isinf(batch[0]).any()
+        assert (batch[0] == 0.0).any()
+
+
+def test_the_reach_time_lower_bound_never_exceeds_the_reach_time_on_a_grid_of_points():
+    """``_reach_where_relevant`` skips the exact reach time where this bound already rules a player out, so a bound
+    above the true time (a wrong axis or shape) would change labels."""
+    rng = np.random.default_rng(5)
+    team = Team.build(rng.uniform(0, 100, (11, 2)), rng.uniform(-9, 9, (11, 2)))
+    points = rng.uniform(0, 100, (6, 9, 2))
+    bound = reach_time_lower_bound(team, points, 0.3)
+    exact = reach_time(team, points, 0.3)
+    assert bound.shape == exact.shape == (11, 6, 9)
+    assert (bound <= exact + 1e-9).all()
+    assert (bound > 0.3).all()
 
 
 def test_closed_form_reach_time_matches_the_step_simulation():

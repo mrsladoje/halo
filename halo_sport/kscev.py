@@ -415,45 +415,58 @@ def simulate_steps(
     v = np.array(v, float)
     n = len(here)
     target = np.broadcast_to(np.asarray(target, float), here.shape)
-    top, acc, dec = (np.broadcast_to(np.asarray(x, float), (n,)) for x in (top_speed, max_acc, max_dec))
     out = np.full(n, np.inf)
     left_at = np.full(n, np.nan)
+    # The rows still stepping, kept compact as x and y columns; a row is written back to ``here``/``v`` when it stops.
     active = np.arange(n)
+    px, py, vx, vy = here[:, 0].copy(), here[:, 1].copy(), v[:, 0].copy(), v[:, 1].copy()
+    tx, ty = target[:, 0].copy(), target[:, 1].copy()
+    top, acc, dec = (np.broadcast_to(np.asarray(x, float), (n,)).copy() for x in (top_speed, max_acc, max_dec))
     t = 0.0
     while len(active) and t < t_max:
-        p, vel, tgt = here[active], v[active], target[active]
-        delta = tgt - p
-        dist = _norm(delta)
-        done = dist <= radius
-        out[active[done]] = t
-        keep = ~done
+        dx, dy = tx - px, ty - py
+        dist = np.sqrt(dx * dx + dy * dy)
+        stop = dist <= radius
+        out[active[stop]] = t
         if handoff is not None and t > 0.0:
-            speed = _norm(vel)
-            leave = keep & (speed * speed / (2 * dec[active]) + speed * handoff < dist)
+            speed = np.sqrt(vx * vx + vy * vy)
+            leave = ~stop & (speed * speed / (2 * dec) + speed * handoff < dist)
             out[active[leave]] = np.nan
             left_at[active[leave]] = t
-            keep &= ~leave
-        active, p, vel, delta, dist = active[keep], p[keep], vel[keep], delta[keep], dist[keep]
-        dhat = delta / dist[:, None]
-        good = np.maximum(np.sum(vel * dhat, axis=1), 0.0)
-        bad = vel - good[:, None] * dhat
-        bad_speed = _norm(bad)
+            stop |= leave
+        if np.count_nonzero(stop):
+            gone = active[stop]
+            here[gone, 0], here[gone, 1], v[gone, 0], v[gone, 1] = px[stop], py[stop], vx[stop], vy[stop]
+            keep = ~stop
+            active, px, py, vx, vy, tx, ty, top, acc, dec, dx, dy, dist = (
+                x[keep] for x in (active, px, py, vx, vy, tx, ty, top, acc, dec, dx, dy, dist)
+            )
+        ux, uy = dx / dist, dy / dist
+        good = np.maximum(vx * ux + vy * uy, 0.0)
+        bx, by = vx - good * ux, vy - good * uy
+        bad_speed = np.sqrt(bx * bx + by * by)
         braking = bad_speed > 1e-9
-        cut = np.minimum(bad_speed, dec[active] * dt)
-        new_v = np.where(
-            braking[:, None],
-            vel - bad / np.maximum(bad_speed, 1e-12)[:, None] * cut[:, None],
-            dhat * np.minimum(top[active], np.minimum(good, top[active]) + acc[active] * dt)[:, None],
-        )
+        cut = np.minimum(bad_speed, dec * dt)
+        bad_floor = np.maximum(bad_speed, 1e-12)
+        run = np.minimum(top, np.minimum(good, top) + acc * dt)
+        vx = np.where(braking, vx - bx / bad_floor * cut, ux * run)
+        vy = np.where(braking, vy - by / bad_floor * cut, uy * run)
         # Closest approach to the target along this step's segment.
-        move = new_v * dt
-        frac = np.clip(np.sum(delta * move, axis=1) / np.maximum(np.sum(move * move, axis=1), 1e-24), 0.0, 1.0)
-        arrive = _norm(delta - move * frac[:, None]) <= radius
+        mx, my = vx * dt, vy * dt
+        frac = np.minimum(np.maximum((dx * mx + dy * my) / np.maximum(mx * mx + my * my, 1e-24), 0.0), 1.0)
+        ex, ey = dx - mx * frac, dy - my * frac
+        arrive = np.sqrt(ex * ex + ey * ey) <= radius
         out[active[arrive]] = t + frac[arrive] * dt
-        here[active] = p + move
-        v[active] = new_v
-        active = active[~arrive]
+        px, py = px + mx, py + my
+        if np.count_nonzero(arrive):
+            gone = active[arrive]
+            here[gone, 0], here[gone, 1], v[gone, 0], v[gone, 1] = px[arrive], py[arrive], vx[arrive], vy[arrive]
+            keep = ~arrive
+            active, px, py, vx, vy, tx, ty, top, acc, dec = (
+                x[keep] for x in (active, px, py, vx, vy, tx, ty, top, acc, dec)
+            )
         t += dt
+    here[active, 0], here[active, 1], v[active, 0], v[active, 1] = px, py, vx, vy
     return out, here, v, left_at
 
 
@@ -474,40 +487,48 @@ def reach_time(team: Team, points: np.ndarray, reaction: float) -> np.ndarray:
 
 def _closed_form_reach(goal, here, v, vmax, acc, dec, start) -> np.ndarray:
     """The turning slices, then the straight run, of ``reach_time_pairs`` for rows whose clock reads ``start``."""
-    elapsed = np.broadcast_to(np.asarray(start, float), (len(goal),)).copy()
-    # The rows still turning, kept compact (goal, position, velocity, deceleration, time); a row is written back to
-    # the full arrays when it stops turning.
-    active = np.arange(len(goal))
-    g, h, vel, d, el = goal, here.copy(), v.copy(), dec, elapsed.copy()
+    n = len(goal)
+    elapsed = np.broadcast_to(np.asarray(start, float), (n,)).copy()
+    gx, gy = goal[:, 0].copy(), goal[:, 1].copy()
+    hx, hy, vx, vy = here[:, 0].copy(), here[:, 1].copy(), v[:, 0].copy(), v[:, 1].copy()
+    # The rows still turning, kept compact as x and y columns; a row is written back to the full columns (``px``, ...)
+    # when it stops turning.
+    px, py, qx, qy = hx.copy(), hy.copy(), vx.copy(), vy.copy()
+    active = np.arange(n)
+    d, el = dec, elapsed.copy()
     for _ in range(_TURN_ROUNDS):
-        delta = g - h
-        dist = _norm(delta)
-        dhat = delta / np.maximum(dist, 1e-9)[:, None]
-        good = np.maximum(np.sum(vel * dhat, axis=-1), 0.0)
-        bad = vel - good[:, None] * dhat
-        bad_speed = _norm(bad)
+        dx, dy = gx - hx, gy - hy
+        dist = np.sqrt(dx * dx + dy * dy)
+        floor = np.maximum(dist, 1e-9)
+        ux, uy = dx / floor, dy / floor
+        good = np.maximum(vx * ux + vy * uy, 0.0)
+        bx, by = vx - good * ux, vy - good * uy
+        bad_speed = np.sqrt(bx * bx + by * by)
         turning = bad_speed > 1e-6
         if not turning.all():
             done = ~turning
-            here[active[done]], v[active[done]], elapsed[active[done]] = h[done], vel[done], el[done]
+            rows = active[done]
+            px[rows], py[rows], qx[rows], qy[rows], elapsed[rows] = hx[done], hy[done], vx[done], vy[done], el[done]
             if not turning.any():
                 break
-            active, g, h, vel, d, el = (x[turning] for x in (active, g, h, vel, d, el))
-            dist, dhat, good, bad, bad_speed = (x[turning] for x in (dist, dhat, good, bad, bad_speed))
+            active, gx, gy, hx, hy, vx, vy, d, el, dist, ux, uy, good, bx, by, bad_speed = (
+                x[turning] for x in (active, gx, gy, hx, hy, vx, vy, d, el, dist, ux, uy, good, bx, by, bad_speed)
+            )
         full = bad_speed / d
         # Brake fully in one step when the drift it causes is small next to the distance left: the aim barely turns.
         far = (good + bad_speed / 2) * full <= _FAR_DRIFT * dist
         t_brake = np.where(far, full, np.minimum(full, _TURN_SLICE))
         kept = 1 - t_brake * d / bad_speed
-        h = h + (bad * ((1 + kept) * t_brake / 2)[:, None] + (good * t_brake)[:, None] * dhat)
-        vel = good[:, None] * dhat + bad * kept[:, None]
+        side, ahead = (1 + kept) * t_brake / 2, good * t_brake
+        hx, hy = hx + (bx * side + ahead * ux), hy + (by * side + ahead * uy)
+        vx, vy = good * ux + bx * kept, good * uy + by * kept
         el = el + t_brake
     else:
-        here[active], v[active], elapsed[active] = h, vel, el
-    delta = goal - here
-    remaining = _norm(delta)
-    dhat = delta / np.maximum(remaining, 1e-9)[:, None]
-    s0 = np.minimum(np.maximum(np.sum(v * dhat, axis=-1), 0.0), vmax)
+        px[active], py[active], qx[active], qy[active], elapsed[active] = hx, hy, vx, vy, el
+    dx, dy = goal[:, 0] - px, goal[:, 1] - py
+    remaining = np.sqrt(dx * dx + dy * dy)
+    floor = np.maximum(remaining, 1e-9)
+    s0 = np.minimum(np.maximum(qx * (dx / floor) + qy * (dy / floor), 0.0), vmax)
     t_acc = (vmax - s0) / acc
     d_acc = (vmax**2 - s0**2) / (2 * acc)
     t_short = (-s0 + np.sqrt(s0**2 + 2 * acc * remaining)) / acc
@@ -553,10 +574,8 @@ def reach_time_lower_bound(team: Team, points: np.ndarray, reaction: float) -> n
     """A cheap lower bound of ``reach_time``: straight-line distance after the reaction drift at the faster of the
     player's top speed and his current speed."""
     start = team.pos + team.vel * reaction
-    dist = np.linalg.norm(
-        np.asarray(points)[None] - start.reshape((len(team),) + (1,) * (points.ndim - 1) + (2,)), axis=-1
-    )
-    fastest = np.maximum(team.top_speed, np.linalg.norm(team.vel, axis=1))
+    dist = _norm(np.asarray(points)[None] - start.reshape((len(team),) + (1,) * (points.ndim - 1) + (2,)))
+    fastest = np.maximum(team.top_speed, _norm(team.vel))
     return reaction + dist / fastest.reshape((len(team),) + (1,) * (points.ndim - 1))
 
 
