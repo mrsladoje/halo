@@ -173,6 +173,17 @@ def movement_events(match_id: str, max_horizon: float = bars.MAX_HORIZON_S) -> l
     return out
 
 
+def throw_in_passes(matches: Sequence[str]) -> int:
+    """SkillCorner possessions that end in a pass after a throw-in: outside the oracle samples, so outside every
+    movement event (IDSSE samples come from tracked kicks and have no such rule)."""
+    return sum(
+        r["end_type"] == "pass" and r["game_interruption_before"].startswith("throw_in")
+        for m in matches
+        if m not in td.IDSSE_MATCHES
+        for r in td.skillcorner_possessions(m)
+    )
+
+
 def load_events(matches: Sequence[str]) -> list[MovementEvent]:
     return [e for m in matches for e in movement_events(m)]
 
@@ -1364,6 +1375,9 @@ def scoreboard_markdown(board: dict) -> str:
         "",
         f"{board['events']} passes and interceptions within 4 s; detected players only. Bars: `halo_sport/gate1a_bars.py`.",
         "",
+        f"Not scored: {board['throw_in_passes_excluded']} possessions that end in a pass after a throw-in (outside the "
+        "oracle samples, whatever their outcome or flight time).",
+        "",
         "| Metric | " + " | ".join(futures) + " | Bar (model) |",
         "|---|" + "---|" * len(futures) + "---|",
     ]
@@ -1426,6 +1440,7 @@ def run_scoreboard(scope: str, model: str, workers: int, out: Path, limit: int |
         "scope": scope,
         "matches": list(matches),
         "events": len(events),
+        "throw_in_passes_excluded": throw_in_passes(matches),
         "model": model,
         "futures": table,
         "verdicts": scoreboard_verdicts(table, model) if model not in SCOREBOARD_BASELINES else {},

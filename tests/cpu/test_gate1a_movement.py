@@ -500,6 +500,7 @@ def test_scoreboard_verdicts_judge_the_model_against_the_baselines_of_the_same_t
         "scope": "inner",
         "matches": ["a"],
         "events": 3,
+        "throw_in_passes_excluded": 7,
         "model": "learned",
         "futures": table,
         "verdicts": bad,
@@ -508,6 +509,20 @@ def test_scoreboard_verdicts_judge_the_model_against_the_baselines_of_the_same_t
     text = g.scoreboard_markdown(board)
     assert "| FDE 1–3 s (m) | 4.000 | 2.000 | 1.600 | 1.500 |" in text
     assert "Check 2 movement_accuracy: **fail**" in text
+    assert "Not scored: 7 possessions that end in a pass after a throw-in" in text
+
+
+def test_throw_in_passes_counts_only_passes_after_a_throw_in(monkeypatch):
+    rows = [
+        {"end_type": "pass", "game_interruption_before": "throw_in_for"},
+        {"end_type": "pass", "game_interruption_before": "throw_in_against"},
+        {"end_type": "shot", "game_interruption_before": "throw_in_for"},
+        {"end_type": "pass", "game_interruption_before": "corner_for"},
+        {"end_type": "pass", "game_interruption_before": ""},
+    ]
+    monkeypatch.setattr(td, "skillcorner_possessions", lambda match_id: rows)
+    assert g.throw_in_passes(["a", "b"]) == 4
+    assert g.throw_in_passes([td.IDSSE_MATCHES[0]]) == 0
 
 
 def test_inner_matches_are_calibration_matches_and_scopes_never_hold_held_out_ones():
