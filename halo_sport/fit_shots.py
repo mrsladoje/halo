@@ -357,7 +357,7 @@ def sanity_curve(consts: EngineConstants) -> list[dict]:
         row = {"distance": d}
         for t in SHOT_TYPES:
             lab = engine.label_option(scene, Option(t))
-            row[t] = {"p": lab.p, **(lab.fail_modes or {})}
+            row[t] = {"p": lab.p, "spread_off_target": lab.spread_off_target, **(lab.fail_modes or {})}
         rows.append(row)
     return rows
 

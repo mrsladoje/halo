@@ -355,7 +355,9 @@ class Option:
 
 @dataclass(frozen=True)
 class OptionLabel:
-    """Engine labels of one option; ``launch`` is ``(speed, angle)`` of the chosen launch values."""
+    """Engine labels of one option; ``launch`` is ``(speed, angle)`` of the chosen launch values. A shot's
+    ``spread_off_target`` is the share of its execution spread outside the goal mouth, touched or not; its
+    ``fail_modes["off_target"]`` is only the miss nobody touches."""
 
     p: float
     v: float
@@ -369,6 +371,7 @@ class OptionLabel:
     offside: bool = False
     launch: tuple[float, float] | None = None
     fail_modes: dict[str, float] | None = None
+    spread_off_target: float | None = None
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1819,6 +1822,7 @@ class Engine:
             True,
             launch=(float(launch[0]), float(launch[1])),
             fail_modes=modes,
+            spread_off_target=1.0 - float(on_target),
         )
 
 
