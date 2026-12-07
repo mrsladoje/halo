@@ -82,17 +82,20 @@ def test_shot_aim_projects_the_first_flight_to_the_goal_line():
 
 def test_summarize_counts_each_share_inside_its_branch():
     passes = [
-        ({"intercepted": True, "clean": True, "loose": False, "recovered_own": None, "out_of_play": False},
+        ({"match_id": "a", "intercepted": True, "clean": True, "loose": False, "recovered_own": None,
+          "out_of_play": False},
          {"clean_interception": 0.8, "loose_recovery_own": 0.3, "out_of_play_pass": 0.1}),
-        ({"intercepted": True, "clean": False, "loose": True, "recovered_own": True, "out_of_play": False},
+        ({"match_id": "b", "intercepted": True, "clean": False, "loose": True, "recovered_own": True,
+          "out_of_play": False},
          {"clean_interception": 0.6, "loose_recovery_own": 0.5, "out_of_play_pass": 0.2}),
-        ({"intercepted": False, "clean": None, "loose": False, "recovered_own": None, "out_of_play": True},
+        ({"match_id": "b", "intercepted": False, "clean": None, "loose": False, "recovered_own": None,
+          "out_of_play": True},
          {"clean_interception": None, "loose_recovery_own": 0.4, "out_of_play_pass": 0.3}),
     ]  # fmt: skip
     shots = [
-        ({"branch": "blocked", "near": True, "corner": False, "attacker_recovery": True, "rebound_goal": True},
+        ({"match_id": "a", "branch": "blocked", "near": True, "corner": False, "attacker_recovery": True, "rebound_goal": True},
          {"corner_after_shot": 0.1, "recovery_blocked": 0.4, "rebound_goal_blocked": 0.2}),
-        ({"branch": "saved", "near": False, "corner": True, "attacker_recovery": None, "rebound_goal": None},
+        ({"match_id": "b", "branch": "saved", "near": False, "corner": True, "attacker_recovery": None, "rebound_goal": None},
          {"corner_after_shot": 0.3, "recovery_parried": 0.2, "rebound_goal_parried": 0.1}),
     ]  # fmt: skip
     s = es.summarize(passes, shots)
@@ -105,9 +108,19 @@ def test_summarize_counts_each_share_inside_its_branch():
     assert s["attacker_recovery_block_near"]["measured_n"] == 1
     assert s["attacker_recovery_save_far"]["measured_n"] == 0  # a held or dead-ball save has no recovery
     assert (s["rebound_goal"]["measured_k"], s["rebound_goal"]["simulated"]) == (1, pytest.approx(0.2))
-    lo, hi = wilson(1, 2)
-    assert s["clean_interception"]["ci"] == [lo, hi]
-    assert s["clean_interception"]["inside"] == (lo <= 0.7 <= hi)
+    assert s["clean_interception"]["ci_wilson"] == list(wilson(1, 2))
+    # Two matches, one clean (a) and one not (b): resampling whole matches gives shares 0, 0.5 or 1 only.
+    assert s["clean_interception"]["ci"] == [0.0, 1.0]
+    assert s["clean_interception"]["by_match"] == {"a": [1, 1], "b": [0, 1]}
+    assert s["clean_interception"]["inside"]
+
+
+def test_share_ci_resamples_whole_matches():
+    rows = [(True, 0.5, "a")] * 50 + [(False, 0.5, "b")] * 50
+    one_match_each = es._share(rows)
+    assert one_match_each["ci"] == [0.0, 1.0]  # the matches disagree completely
+    lo, hi = one_match_each["ci_wilson"]
+    assert hi - lo < 0.25  # the event-level interval ignores that
 
 
 def test_the_refit_score_prefers_the_measured_share():

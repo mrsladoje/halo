@@ -175,8 +175,18 @@ def test_movement_p_replaces_pass_p_only_when_it_wins_on_both():
     rng, y = _outcomes()
     sharp = np.clip(np.where(y, 0.85, 0.35) + rng.normal(0, 0.1, len(y)), 0.01, 0.99)
     vague = np.clip(0.7 + rng.normal(0, 0.15, len(y)), 0.01, 0.99)
-    assert g.decide_movement_p(vague, sharp, y)[0] == "pass"
-    assert g.decide_movement_p(sharp, vague, y)[0] == "fail"
+    groups = np.arange(len(y)) % 6
+    assert g.decide_movement_p(vague, sharp, y, groups)[0] == "pass"
+    assert g.decide_movement_p(sharp, vague, y, groups)[0] == "fail"
+
+
+def test_match_clusters_widen_the_ci_when_matches_differ():
+    rng = np.random.default_rng(12)
+    groups = np.repeat(np.arange(3), 400)
+    gaps = np.array([-0.3, 0.0, 0.3])[groups] + rng.normal(0, 0.05, len(groups))
+    rows = paired_bootstrap(lambda i: float(gaps[i].mean()), len(gaps))
+    clusters = paired_bootstrap(lambda i: float(gaps[i].mean()), len(gaps), groups)
+    assert clusters.high - clusters.low > 5 * (rows.high - rows.low)
 
 
 def test_value_gain_needs_half_the_oracle_gain():
@@ -192,8 +202,9 @@ def test_value_gain_needs_half_the_oracle_gain():
 def test_lookahead_goes_only_with_a_ci_above_zero():
     rng, y = _outcomes(seed=4)
     v = rng.random(len(y))
-    assert g.decide_lookahead(v, v + y * 0.5, y)[0] == "pass"
-    assert g.decide_lookahead(v, v + rng.normal(0, 0.01, len(y)), y)[0] == "fail"
+    groups = np.arange(len(y)) % 6
+    assert g.decide_lookahead(v, v + y * 0.5, y, groups)[0] == "pass"
+    assert g.decide_lookahead(v, v + rng.normal(0, 0.01, len(y)), y, groups)[0] == "fail"
 
 
 def test_check_files_from_other_sessions_are_read(tmp_path):
@@ -218,8 +229,8 @@ def test_check_files_from_other_sessions_are_read(tmp_path):
 
 
 def test_event_shares_must_lie_inside_the_measured_ci(tmp_path):
-    good = {"clean_interception": {"simulated": 0.62, "measured_k": 60, "measured_n": 100}}
-    bad = {**good, "corner_after_shot": {"simulated": 0.30, "measured_k": 10, "measured_n": 100}}
+    good = {"clean_interception": {"simulated": 0.62, "measured_k": 60, "measured_n": 100, "ci": [0.5, 0.7]}}
+    bad = {**good, "corner_after_shot": {"simulated": 0.30, "measured_k": 10, "measured_n": 100, "ci": [0.04, 0.2]}}
     assert g.decide_event_shares(good)[0] == "pass"
     assert g.decide_event_shares(bad)[0] == "fail"
     assert g.decide_event_shares({})[0] == "fail"
@@ -240,14 +251,15 @@ def test_realism_passes_a_classifier_at_chance_and_fails_a_separating_one():
     assert g.decide_realism(y + rng.normal(0, 0.3, 600), y, cv_auc=0.99)[0] == "fail"  # above 0.65
 
 
-def test_realism_must_also_beat_constant_velocity_by_the_margin():
+def test_realism_decides_on_the_prd_bar_alone_and_reports_the_margin():
     rng = np.random.default_rng(10)
     y = np.repeat([1, 0], 2000)
     scores = y * 0.5 + rng.normal(0, 1, 4000)  # AUC about 0.64
     state, numbers, _ = g.decide_realism(scores, y, cv_auc=0.66)
-    assert numbers["auc"] < bars.REALISM_MAX_AUC and state == "fail"  # only about 0.02 below constant velocity
-    assert g.decide_realism(scores, y, cv_auc=0.72)[0] == "pass"
-    assert g.decide_realism(scores, y, cv_auc=None)[0] == "waits"
+    assert numbers["auc"] < bars.REALISM_MAX_AUC and state == "pass"  # only 0.02 below constant velocity
+    assert numbers["exploratory_margin_vs_constant_velocity"] == pytest.approx(0.66 - numbers["auc"])
+    assert g.decide_realism(scores, y, cv_auc=None)[0] == "pass"
+    assert g.decide_realism(y * 1.5 + rng.normal(0, 1, 4000), y, cv_auc=0.99)[0] == "fail"
 
 
 def test_run_realism_reads_the_model_and_constant_velocity_probes(tmp_path):
@@ -327,14 +339,19 @@ class _ReactingFuture:
 
 
 def test_anticipation_probe_flags_a_model_that_reacts_more_to_the_played_pass(event):
-    # Everything both options share cancels: the frame velocities and the baselines give exactly 0.
-    assert g.anticipation_gap(event, g.static_factory) == 0.0
-    assert g.anticipation_gap(event, g.constant_velocity_factory) == 0.0
-    assert g.anticipation_gap(event, lambda q: _ReactingFuture(q, 1.0, 1.0)) == pytest.approx(0.0, abs=1e-12)
-    assert g.anticipation_gap(event, lambda q: _ReactingFuture(q, 2.0, 0.5)) > 0.3
+    assert g.anticipation_gaps(event, g.static_factory) == (0.0, 0.0)
+    # The centred variant cancels what both options share; the PRD statistic keeps the frame velocities.
+    prd_cv, centred_cv = g.anticipation_gaps(event, g.constant_velocity_factory)
+    assert centred_cv == 0.0 and prd_cv != 0.0
+    assert g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 1.0, 1.0))[1] == pytest.approx(0.0, abs=1e-12)
+    prd, centred = g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 2.0, 0.5))
+    assert prd - prd_cv > 0.3 and centred > 0.3
     rng = np.random.default_rng(8)
-    assert g.decide_anticipation(rng.normal(0, 0.3, 400))[0] == "pass"
-    assert g.decide_anticipation(rng.normal(0.3, 0.3, 400))[0] == "fail"
+    groups = np.arange(400) % 4
+    state, numbers, _ = g.decide_anticipation(rng.normal(0, 0.3, 400), groups, rng.normal(0.3, 0.3, 400))
+    assert state == "pass" and numbers["exploratory_centred_gap_m"].low > 0  # the variant never decides
+    assert set(numbers["by_match"]) == {"0", "1", "2", "3"}
+    assert g.decide_anticipation(rng.normal(0.3, 0.3, 400), groups)[0] == "fail"
 
 
 def test_mirrored_query_mirrors_the_ball_across_the_passer_line(event):
@@ -420,6 +437,7 @@ def _row(fde, coverage=None, realism=None, gap=(0.0, -0.1, 0.1)):
         "coverage_2_sigma": coverage,
         "realism_auc": realism,
         "anticipation_gap_m": list(gap),
+        "exploratory_centred_gap_m": [0.0, -0.1, 0.1],
     }
 
 
@@ -432,7 +450,7 @@ def test_scoreboard_verdicts_judge_the_model_against_the_baselines_of_the_same_t
     }
     good = g.scoreboard_verdicts(table, "learned")
     assert {v["state"] for v in good.values()} == {"pass"} and len(good) == 3
-    table["learned"] = _row(1.5, coverage=0.87, realism=0.60, gap=(0.2, 0.1, 0.3))
+    table["learned"] = _row(1.5, coverage=0.87, realism=0.70, gap=(0.2, 0.1, 0.3))
     bad = g.scoreboard_verdicts(table, "learned")
     assert {v["state"] for v in bad.values()} == {"fail"}
     board = {
@@ -469,3 +487,20 @@ def test_chase_scene_starts_each_defender_from_his_predicted_state():
     np.testing.assert_allclose(d.vel[0], [4.0, 0.0])
     assert np.hypot(*d.vel[1]) <= 11.5 + 1e-9
     np.testing.assert_allclose(moved.attackers.pos, frame.attackers.pos)
+
+
+def test_decompose_noise_splits_variance_and_counts_flips():
+    rng = np.random.default_rng(0)
+    rows = []
+    for flip in (True, False, False, False):
+        base = np.array([1.0, 0.5, 0.0])
+        movement = base + np.column_stack([rng.normal(0, 0.3, 12), np.zeros(12), np.zeros(12)])
+        scene = base + np.column_stack([rng.normal(0, 0.1, 12), np.zeros(12), np.zeros(12)])
+        both_1 = base + np.column_stack([rng.normal(0, 0.3, 12), np.zeros(12), np.zeros(12)])
+        both_2 = both_1[:, [1, 0, 2]] if flip else both_1.copy()
+        rows.append({"sets": {"movement": movement, "scene": scene, "both_1": both_1, "both_2": both_2},
+                     "seconds_per_label": 0.1})  # fmt: skip
+    got = g.decompose_noise(rows)
+    assert got["share_movement_draw"] > 0.8
+    assert got["best_option_flip_share"] == 0.25
+    assert got["share_event_tree_draws"] == 0.0

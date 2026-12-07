@@ -33,7 +33,7 @@ from halo_sport.event_trees import FITTED, EventTrees, LooseBallRace, PassTrees,
 from halo_sport.fit_event_trees import idsse_shots, kick_row
 from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, Option
 from halo_sport.scene_future import FrameFuture, SceneFuture
-from halo_sport.validation_stats import wilson
+from halo_sport.validation_stats import paired_bootstrap, wilson
 
 # A defender this close to a playable ball (at most this high) has reached it; the q_ctrl fit uses the same rule.
 REACH_RADIUS = 1.5
@@ -489,28 +489,41 @@ def _shot_job(args) -> list[tuple[dict, list[dict]]]:
     return rows
 
 
-def _share(rows: list[tuple[bool, float]]) -> dict:
-    k = sum(r for r, _ in rows)
+def _share(rows: list[tuple[bool, float, str]]) -> dict:
+    """The measured share with a match-cluster bootstrap 95% CI (the Wilson interval, which treats events as
+    independent, is reported beside it), the simulated mean, and each match's count."""
     n = len(rows)
-    sim = float(np.mean([s for _, s in rows])) if rows else None
-    lo, hi = wilson(k, n) if n else (None, None)
-    inside = sim is not None and lo <= sim <= hi
-    return {"simulated": sim, "measured_k": k, "measured_n": n, "ci": [lo, hi], "inside": inside}
+    if not n:
+        return {"simulated": None, "measured_k": 0, "measured_n": 0, "ci": [None, None], "inside": False}
+    real = np.array([r for r, _, _ in rows], float)
+    matches = np.array([m for _, _, m in rows])
+    k = int(real.sum())
+    sim = float(np.mean([s for _, s, _ in rows]))
+    ci = paired_bootstrap(lambda i: float(real[i].mean()), n, matches)
+    return {
+        "simulated": sim,
+        "measured_k": k,
+        "measured_n": n,
+        "ci": [ci.low, ci.high],
+        "ci_wilson": list(wilson(k, n)),
+        "by_match": {str(m): [int(real[matches == m].sum()), int((matches == m).sum())] for m in np.unique(matches)},
+        "inside": ci.low <= sim <= ci.high,
+    }
 
 
 def summarize(passes: list[tuple[dict, dict]], shots: list[tuple[dict, dict]]) -> dict[str, dict]:
     """Each named share over the real events in its branch that also have a simulated value."""
-    pick: dict[str, list[tuple[bool, float]]] = {name: [] for name in PASS_SHARES + SHOT_SHARES}
+    pick: dict[str, list[tuple[bool, float, str]]] = {name: [] for name in PASS_SHARES + SHOT_SHARES}
     for real, sim in passes:
         if real["intercepted"] and sim["clean_interception"] is not None:
-            pick["clean_interception"].append((real["clean"], sim["clean_interception"]))
+            pick["clean_interception"].append((real["clean"], sim["clean_interception"], real["match_id"]))
         if real["loose"] and real["recovered_own"] is not None and sim["loose_recovery_own"] is not None:
-            pick["loose_recovery_own"].append((real["recovered_own"], sim["loose_recovery_own"]))
+            pick["loose_recovery_own"].append((real["recovered_own"], sim["loose_recovery_own"], real["match_id"]))
         if sim["out_of_play_pass"] is not None:
-            pick["out_of_play_pass"].append((real["out_of_play"], sim["out_of_play_pass"]))
+            pick["out_of_play_pass"].append((real["out_of_play"], sim["out_of_play_pass"], real["match_id"]))
     for real, sim in shots:
         if sim.get("corner_after_shot") is not None:
-            pick["corner_after_shot"].append((real["corner"], sim["corner_after_shot"]))
+            pick["corner_after_shot"].append((real["corner"], sim["corner_after_shot"], real["match_id"]))
         if real["attacker_recovery"] is None:
             continue
         tree_branch = "blocked" if real["branch"] == "blocked" else "parried"
@@ -518,10 +531,10 @@ def summarize(passes: list[tuple[dict, dict]], shots: list[tuple[dict, dict]]) -
         side = "near" if real["near"] else "far"
         if f"recovery_{tree_branch}" in sim:
             pick[f"attacker_recovery_{name}_{side}"].append(
-                (real["attacker_recovery"], sim[f"recovery_{tree_branch}"])
+                (real["attacker_recovery"], sim[f"recovery_{tree_branch}"], real["match_id"])
             )
         if real["attacker_recovery"] and sim.get(f"rebound_goal_{tree_branch}") is not None:
-            pick["rebound_goal"].append((real["rebound_goal"], sim[f"rebound_goal_{tree_branch}"]))
+            pick["rebound_goal"].append((real["rebound_goal"], sim[f"rebound_goal_{tree_branch}"], real["match_id"]))
     return {name: _share(rows) for name, rows in pick.items()}
 
 
