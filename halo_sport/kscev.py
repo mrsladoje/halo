@@ -880,34 +880,70 @@ def node_table(ball_name: str, angle: float, consts: EngineConstants) -> Traject
     return integrate_flight(NODE_SPEEDS, np.full(len(NODE_SPEEDS), angle), spin, ball, consts)
 
 
+def _bracket_out(reach: np.ndarray, here: int, ratio: np.ndarray) -> np.ndarray:
+    """Fractional node index whose reach is ``ratio * reach[here]``, searched outward from ``here``: the first node
+    pair past ``here`` (``ratio >= 1``) or below it (``ratio < 1``) that brackets it, clamped to the end nodes.
+    ``ratio == 1`` gives ``here`` exactly."""
+    want = reach[here] * np.asarray(ratio, float)
+    n = len(reach)
+    out = np.empty(len(want))
+    for j, w in enumerate(want):
+        if w == reach[here]:
+            out[j] = here
+        elif w > reach[here]:
+            up = here + 1 + np.flatnonzero(reach[here + 1 :] >= w)
+            i = int(up[0]) if len(up) else n
+            out[j] = n - 1 if i == n else i - (reach[i] - w) / max(reach[i] - reach[i - 1], 1e-12)
+        else:
+            down = np.flatnonzero(reach[:here] <= w)
+            i = int(down[-1]) if len(down) else -1
+            out[j] = 0.0 if i < 0 else i + (w - reach[i]) / max(reach[i + 1] - reach[i], 1e-12)
+    return np.clip(out, 0.0, n - 1)
+
+
+def solved_launches(
+    ball_name: str, idx: np.ndarray, origin: np.ndarray, aim: np.ndarray, consts: EngineConstants
+) -> tuple[np.ndarray, PlacedPaths, np.ndarray]:
+    """The launches ``idx`` as they are kicked at ``aim``: the rows kept, their placed paths and launch speeds. A
+    landing-aimed launch is solved again at its angle to land at the aim (``perturbed_launch_paths``), so launches of
+    one angle give one path and the first of them is kept; any other launch is its own path at its own speed."""
+    grid, _ = launch_table(ball_name, consts)
+    if not BALL_TYPES[ball_name].aim_is_landing:
+        return idx, place_paths(ball_name, idx, origin, aim, consts), grid[idx, 0].astype(float)
+    _, first = np.unique(grid[idx, 1], return_index=True)
+    kept = idx[np.sort(first)]
+    target = np.asarray(aim, float)[None]
+    placed = _concat_paths([perturbed_launch_paths(ball_name, int(i), origin, aim, target, consts) for i in kept])
+    return kept, placed, placed.speed[:, 0].copy()
+
+
 def perturbed_launch_paths(
     ball_name: str, launch: int, origin: np.ndarray, aim: np.ndarray, targets: np.ndarray, consts: EngineConstants
 ) -> PlacedPaths:
     """Launch ``launch`` (aimed at ``aim``) solved again for each of ``targets`` at the same launch angle, and placed.
 
     The launch speed is solved so that a landing-aimed ball lands at the target, and any other ball is at the target
-    when the chosen launch is at ``aim`` (a target at the aim gives the launch itself): a longer target takes a faster
-    ball. The path blends the two integrated launches of ``node_table`` that bracket that speed; a target past the
-    hardest kick gets the hardest kick, which falls short. No node path is stretched, so a landing-aimed launch that
-    the nominal choice stretched to its aim (``candidate_launches`` tolerance) is kicked at its own speed here.
+    when the chosen launch is at ``aim``: a longer target takes a faster ball. The path blends the two integrated
+    launches of ``node_table`` that bracket that speed; a target past the hardest kick gets the hardest kick, which
+    falls short. No node path is stretched. A ball that is not landing-aimed is bracketed outward from the chosen
+    launch's own speed (its reach at the aim time can fall with speed once it bounces), so a target at the aim gives
+    the launch itself; a landing-aimed ball at the aim gives ``solved_launches``.
     """
     ball = BALL_TYPES[ball_name]
     grid, traj = launch_table(ball_name, consts)
     table = node_table(ball_name, float(grid[launch, 1]), consts)
     dist = float(np.hypot(*(np.asarray(aim, float) - origin)))
+    span = np.asarray(targets, float) - origin
     if ball.aim_is_landing:
-        reach = np.nan_to_num(table.landing, nan=0.0)
+        reach = np.maximum.accumulate(np.nan_to_num(table.landing, nan=0.0))
+        at = np.interp(np.hypot(*span.T), reach, np.arange(len(NODE_SPEEDS), dtype=float))
     else:
         t_aim = float(np.interp(dist, _distance_along(traj.pos[launch]), SAMPLE_TIMES))
         k = min(int(t_aim / DT_SAMPLE), N_SAMPLES - 2)
         frac = t_aim / DT_SAMPLE - k
         along = _distance_along(table.pos)
-        reach = (1 - frac) * along[:, k] + frac * along[:, k + 1]
-    reach = np.maximum.accumulate(reach)
-    here = int(np.flatnonzero(grid[launch, 0] == NODE_SPEEDS)[0])
-    span = np.asarray(targets, float) - origin
-    want = np.hypot(*span.T) if ball.aim_is_landing else reach[here] * np.hypot(*span.T) / max(dist, 1e-9)
-    at = np.interp(want, reach, np.arange(len(NODE_SPEEDS), dtype=float))
+        here = int(np.flatnonzero(grid[launch, 0] == NODE_SPEEDS)[0])
+        at = _bracket_out((1 - frac) * along[:, k] + frac * along[:, k + 1], here, np.hypot(*span.T) / max(dist, 1e-9))
     lo = np.minimum(np.floor(at).astype(int), len(NODE_SPEEDS) - 2)
     w = (at - lo)[:, None]
     a, b = lo, lo + 1
@@ -1003,9 +1039,7 @@ def truncated_nodes(centre, sigma, lo: float, hi: float) -> tuple[np.ndarray, np
 
 
 # Samples a pass is read at: every 0.05 s for the first 2 s of flight, every 0.1 s after (the ball is slower then).
-# The launch choice reads half as many.
 PASS_SAMPLES = np.concatenate([np.arange(0, 41), np.arange(42, N_SAMPLES, 2)])
-CHOICE_SAMPLES = np.concatenate([np.arange(0, 41, 2), np.arange(44, N_SAMPLES, 4)])
 
 
 def execution_spread(
@@ -1130,8 +1164,10 @@ def evaluate_passes(
     ``P = P(no interception before the arrival point) x P(receiver first at the arrival point) x P(control)``. The
     receiver and arrival point are the attacker and playable point where the product of the first two terms is
     highest, or the point for the given ``receivers`` (one per path); a receiver in an offside position gives
-    ``P = 0``.
+    ``P = 0``. Raises ``ValueError`` when no receiver is given and the passer has no teammate in the scene.
     """
+    if receivers is None and len(scene.attackers) < 2:
+        raise ValueError("the passer has no teammate in the scene to receive the pass")
     samples = np.arange(placed.pos.shape[1]) if samples is None else samples
     placed = PlacedPaths(placed.pos[:, samples], placed.speed[:, samples], placed.bouncing[:, samples])
     paths = placed.pos
@@ -1796,9 +1832,13 @@ class Engine:
         return perturbed_launch_paths(ball_name, launch_idx, origin, aim, targets, self.consts)
 
     def _label_passes(self, scene: Scene, options: list[Option], future: SceneFuture | None) -> list[OptionLabel]:
-        """Pass labels: choose each option's launch on its nominal paths, then average ``P`` over execution error."""
+        """Pass labels: choose each option's launch among the paths it is kicked on (``solved_launches``) on the final
+        sample grid, then average ``P`` over execution error."""
         consts = self.consts
         origin = scene.ball.astype(float)
+        if len(scene.attackers) < 2:
+            # The passer alone: no pass has a receiver.
+            return [OptionLabel(0.0, 0.0, 0.0, 0.0, False, feasible=False) for _ in options]
         labels: list[OptionLabel | None] = [None] * len(options)
         live, parts, bases, spans = [], [], [], []
         for i, option in enumerate(options):
@@ -1809,33 +1849,32 @@ class Engine:
             if len(idx) == 0:
                 labels[i] = OptionLabel(0.0, 0.0, 0.0, 0.0, False, feasible=False)
                 continue
+            idx, solved, speeds = solved_launches(ball.name, idx, origin, aim, consts)
             start = sum(len(p) for p in parts)
-            parts.append(place_paths(ball.name, idx, origin, aim, consts))
+            parts.append(solved)
             bases.append(np.full(len(idx), ball.control))
             spans.append((start, start + len(idx)))
-            live.append((i, ball, aim, dist, idx))
+            live.append((i, ball, aim, dist, idx, speeds))
         if not live:
             return labels
         placed = _concat_paths(parts)
-        nominal = evaluate_passes(scene, placed, np.concatenate(bases), consts, CHOICE_SAMPLES)
+        nominal = evaluate_passes(scene, placed, np.concatenate(bases), consts, PASS_SAMPLES)
 
         picks, q_parts, q_bases = [], [], []
         pressure = under_pressure(scene, consts)
-        for (_, ball, aim, dist, idx), (lo, hi) in zip(live, spans, strict=True):
+        for (_, ball, aim, dist, idx, speeds), (lo, hi) in zip(live, spans, strict=True):
             pick = lo + pick_launch(placed.pos[lo:hi], nominal.p[lo:hi], origin, dist)
-            launch = launch_table(ball.name, consts)[0][idx[pick - lo]]
-            sigma = execution_spread(ball.name, dist, float(launch[0]), pressure, consts)
+            launch = (float(speeds[pick - lo]), float(launch_table(ball.name, consts)[0][idx[pick - lo], 1]))
+            sigma = execution_spread(ball.name, dist, launch[0], pressure, consts)
             q_parts.append(self._quadrature_paths(ball.name, int(idx[pick - lo]), origin, aim, sigma))
             q_bases.append(np.full(len(QUAD_WEIGHTS), ball.control))
             picks.append((pick, launch))
         q_placed = _concat_paths(q_parts)
         q_base = np.concatenate(q_bases)
-        # The centre quadrature node is the nominal path: its arrival and loss points give V and C. Its receiver comes
-        # from the final sample grid (the coarse choice grid can miss every playable point of a short pass), and
-        # every execution node keeps him, so P, V, C and the offside call are about one player.
+        # The centre quadrature node is the chosen launch itself: its arrival and loss points give V and C, and every
+        # execution node keeps its receiver, so P, V, C and the offside call are about one player.
         centre = np.arange(len(live)) * len(QUAD_WEIGHTS) + _QUAD_CENTRE
-        centre_paths = PlacedPaths(q_placed.pos[centre], q_placed.speed[centre], q_placed.bouncing[centre])
-        receivers = evaluate_passes(scene, centre_paths, q_base[centre], consts, PASS_SAMPLES).receiver
+        receivers = nominal.receiver[[pick for pick, _ in picks]]
         quad = evaluate_passes(scene, q_placed, q_base, consts, PASS_SAMPLES, np.repeat(receivers, len(QUAD_WEIGHTS)))
         q_p = quad.p.reshape(len(live), len(QUAD_WEIGHTS)) @ QUAD_WEIGHTS
         futures = [future] * len(live)

@@ -25,8 +25,8 @@ from halo_sport import tracking_data as td
 from halo_sport.fit_value_shape import engine_constants, scene_context
 from halo_sport.kscev import (
     BALL_TYPES,
-    CHOICE_SAMPLES,
     DT_SAMPLE,
+    PASS_SAMPLES,
     PITCH_X,
     PITCH_Y,
     POINT_FEATURES,
@@ -39,10 +39,10 @@ from halo_sport.kscev import (
     evaluate_passes,
     handed_over,
     pick_launch,
-    place_paths,
     point_features,
     reach_time,
     scene_features,
+    solved_launches,
     xt_at,
     xt_opp_at,
 )
@@ -170,11 +170,11 @@ def release_path(
         if len(idx) == 0:
             continue
         control = BALL_TYPES[name].control
-        placed = place_paths(name, idx, origin, aim, consts)
-        p = evaluate_passes(scene, placed, np.full(len(idx), control), consts, CHOICE_SAMPLES).p
+        idx, placed, _ = solved_launches(name, idx, origin, aim, consts)
+        p = evaluate_passes(scene, placed, np.full(len(idx), control), consts, PASS_SAMPLES).p
         k = pick_launch(placed.pos, p, origin, dist)
         if p[k] > best[0]:
-            best = (float(p[k]), place_paths(name, idx[k : k + 1], origin, aim, consts), control)
+            best = (float(p[k]), solved_launches(name, idx[k : k + 1], origin, aim, consts)[1], control)
     if best[1] is None:
         raise ValueError("no launch of any release type reaches the aim")
     return best[1], best[2]
