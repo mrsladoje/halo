@@ -690,9 +690,9 @@ def reach_time(team: Team, points: np.ndarray, reaction: float) -> np.ndarray:
     return reach_time_pairs(team, who, targets, reaction).reshape((len(team),) + shape)
 
 
-def _closed_form_reach_scalar(goal, here, v, vmax, acc, dec, start) -> np.ndarray:
-    """Scalar fast path of ``_closed_form_reach`` for tiny batches."""
-    n = len(goal)
+def _closed_form_reach_scalar_dxy(dx, dy, vx, vy, vmax, acc, dec, start) -> np.ndarray:
+    """Scalar fast path of 3-scalar rotationally-invariant ``_closed_form_reach`` (bit-identical to vector path)."""
+    n = len(dx)
     out = np.empty(n, float)
     is_scalar_start = np.ndim(start) == 0
     s_val = float(start) if is_scalar_start else 0.0
@@ -702,12 +702,10 @@ def _closed_form_reach_scalar(goal, here, v, vmax, acc, dec, start) -> np.ndarra
     d_s = float(dec) if is_scalar_kin else 0.0
     sqrt = math.sqrt
     for i in range(n):
-        gx = float(goal[i, 0])
-        gy = float(goal[i, 1])
-        hx = float(here[i, 0])
-        hy = float(here[i, 1])
-        vx = float(v[i, 0])
-        vy = float(v[i, 1])
+        dxi = float(dx[i])
+        dyi = float(dy[i])
+        vxi = float(vx[i])
+        vyi = float(vy[i])
         if is_scalar_kin:
             vm, a, d = vm_s, a_s, d_s
         else:
@@ -715,82 +713,66 @@ def _closed_form_reach_scalar(goal, here, v, vmax, acc, dec, start) -> np.ndarra
             a = float(acc[i])
             d = float(dec[i])
         el = s_val if is_scalar_start else float(start[i])
+        dist = sqrt(dxi * dxi + dyi * dyi)
+        inv = 1.0 / (dist if dist > 1e-9 else 1e-9)
+        ux = dxi * inv
+        uy = dyi * inv
+        v_par = vxi * ux + vyi * uy
+        v_perp = abs(vxi * uy - vyi * ux)
+        good = v_par if v_par > 0.0 else 0.0
+        b_par = v_par if v_par < 0.0 else 0.0
+        bad = sqrt(b_par * b_par + v_perp * v_perp)
         for _ in range(_TURN_ROUNDS):
-            dx = gx - hx
-            dy = gy - hy
-            dist = sqrt(dx * dx + dy * dy)
-            inv = 1.0 / (dist if dist > 1e-9 else 1e-9)
-            ux = dx * inv
-            uy = dy * inv
-            good = vx * ux + vy * uy
-            if good < 0.0:
-                good = 0.0
-            bx = vx - good * ux
-            by = vy - good * uy
-            bad2 = bx * bx + by * by
-            if bad2 <= 1e-12:
+            if bad <= 1e-6:
                 break
-            bs = sqrt(bad2)
-            full = bs / d
-            if (good + 0.5 * bs) * full <= _FAR_DRIFT * dist:
-                t_brake = full
+            full = bad / d
+            if (good + 0.5 * bad) * full <= _FAR_DRIFT * dist:
+                tb = full
             else:
-                t_brake = full if full < _TURN_SLICE else _TURN_SLICE
-            kept = 1.0 - t_brake * d / bs
-            side = 0.5 * (1.0 + kept) * t_brake
-            ahead = good * t_brake
-            hx += bx * side + ahead * ux
-            hy += by * side + ahead * uy
-            vx = good * ux + bx * kept
-            vy = good * uy + by * kept
-            el += t_brake
-            if kept <= 1e-12 and good <= 1e-12:
-                break
-        dx = gx - hx
-        dy = gy - hy
-        rem = sqrt(dx * dx + dy * dy)
-        inv = 1.0 / (rem if rem > 1e-9 else 1e-9)
-        s0 = vx * (dx * inv) + vy * (dy * inv)
-        if s0 < 0.0:
-            s0 = 0.0
-        elif s0 > vm:
-            s0 = vm
+                tb = full if full < _TURN_SLICE else _TURN_SLICE
+            kept = 1.0 - tb * d / bad
+            side = 0.5 * (1.0 + kept) * tb
+            d_par = dist - (good * tb + side * b_par)
+            d_perp = -side * v_perp
+            dist = sqrt(d_par * d_par + d_perp * d_perp)
+            inv_n = 1.0 / (dist if dist > 1e-9 else 1e-9)
+            nvp = good + kept * b_par
+            nvq = kept * v_perp
+            v_par = (nvp * d_par + nvq * d_perp) * inv_n
+            v_perp = abs(nvq * d_par - nvp * d_perp) * inv_n
+            el += tb
+            good = v_par if v_par > 0.0 else 0.0
+            b_par = v_par if v_par < 0.0 else 0.0
+            bad = sqrt(b_par * b_par + v_perp * v_perp)
+        s0 = good if good < vm else vm
         d_acc = (vm * vm - s0 * s0) / (2.0 * a)
-        if rem <= d_acc:
-            out[i] = el + (-s0 + sqrt(s0 * s0 + 2.0 * a * rem)) / a
+        if dist <= d_acc:
+            out[i] = el + (-s0 + sqrt(s0 * s0 + 2.0 * a * dist)) / a
         else:
-            out[i] = el + ((vm - s0) / a + (rem - d_acc) / vm)
+            out[i] = el + ((vm - s0) / a + (dist - d_acc) / vm)
     return out
 
 
-def _closed_form_reach(goal, here, v, vmax, acc, dec, start) -> np.ndarray:
-    """The turning slices, then the straight run, of ``reach_time_pairs`` for rows whose clock reads ``start``."""
-    n = len(goal)
+def _closed_form_reach_dxy(dx, dy, vx, vy, vmax, acc, dec, start) -> np.ndarray:
+    """3-scalar rotationally-invariant turning slices + straight run from precomputed ``dx, dy, vx, vy``."""
+    n = len(dx)
     if n == 0:
         return np.empty(0, float)
     if n <= 32:
-        return _closed_form_reach_scalar(goal, here, v, vmax, acc, dec, start)
+        return _closed_form_reach_scalar_dxy(dx, dy, vx, vy, vmax, acc, dec, start)
     scalar_kin = np.ndim(vmax) == 0
-    gx_all, gy_all = goal[:, 0], goal[:, 1]
-    px = here[:, 0].copy()
-    py = here[:, 1].copy()
-    qx = v[:, 0].copy()
-    qy = v[:, 1].copy()
-
-    # Round 0 in-place on full arrays (eliminates 12+ full-array fancy-indexed copies on round 0!).
-    dx = gx_all - px
-    dy = gy_all - py
     dist = np.sqrt(dx * dx + dy * dy)
     inv = 1.0 / np.maximum(dist, 1e-9)
     ux = dx * inv
     uy = dy * inv
-    good = np.maximum(qx * ux + qy * uy, 0.0)
-    bx = qx - good * ux
-    by = qy - good * uy
-    bad2 = bx * bx + by * by
-    turning = bad2 > 1e-12
+    v_par = vx * ux + vy * uy
+    v_perp = np.abs(vx * uy - vy * ux)
+    good = np.maximum(v_par, 0.0)
+    b_par = np.minimum(v_par, 0.0)
+    bad = np.sqrt(b_par * b_par + v_perp * v_perp)
+    turn0 = bad > 1e-6
 
-    if not turning.any():
+    if not turn0.any():
         s0 = np.minimum(good, vmax)
         t_acc = (vmax - s0) / acc
         d_acc = (vmax * vmax - s0 * s0) / (2.0 * acc)
@@ -798,121 +780,97 @@ def _closed_form_reach(goal, here, v, vmax, acc, dec, start) -> np.ndarray:
         t_long = t_acc + (dist - d_acc) / vmax
         return np.asarray(start, float) + np.where(dist <= d_acc, t_short, t_long)
 
-    elapsed = np.broadcast_to(np.asarray(start, float), (n,)).copy()
-    bad_speed = np.sqrt(bad2)
-    full = bad_speed / dec
-    far = (good + 0.5 * bad_speed) * full <= _FAR_DRIFT * dist
-    t_brake = np.where(turning, np.where(far, full, np.minimum(full, _TURN_SLICE)), 0.0)
-    safe_bs = np.where(turning, bad_speed, 1.0)
-    kept = np.where(turning, 1.0 - t_brake * dec / safe_bs, 1.0)
-    side = 0.5 * (1.0 + kept) * t_brake
-    ahead = good * t_brake
-    px += bx * side + ahead * ux
-    py += by * side + ahead * uy
-    qx = np.where(turning, good * ux + bx * kept, qx)
-    qy = np.where(turning, good * uy + by * kept, qy)
-    elapsed += t_brake
+    el = np.broadcast_to(np.asarray(start, float), (n,)).copy()
+    # Round 0 in-place in 3 scalars (dist, v_par, v_perp) — zero 2D vector arrays!
+    full = bad / dec
+    far = (good + 0.5 * bad) * full <= _FAR_DRIFT * dist
+    tb = np.where(turn0, np.where(far, full, np.minimum(full, _TURN_SLICE)), 0.0)
+    safe_b = np.where(turn0, bad, 1.0)
+    kept = np.where(turn0, 1.0 - tb * dec / safe_b, 0.0)
+    side = 0.5 * (1.0 + kept) * tb
+    d_par = dist - (good * tb + side * b_par)
+    d_perp = -side * v_perp
+    nd = np.sqrt(d_par * d_par + d_perp * d_perp)
+    inv_n = 1.0 / np.maximum(nd, 1e-9)
+    nvp = good + kept * b_par
+    nvq = kept * v_perp
+    vp2 = (nvp * d_par + nvq * d_perp) * inv_n
+    vq2 = np.abs(nvq * d_par - nvp * d_perp) * inv_n
+    dist = np.where(turn0, nd, dist)
+    v_par = np.where(turn0, vp2, v_par)
+    v_perp = np.where(turn0, vq2, v_perp)
+    el += tb
+    good = np.maximum(v_par, 0.0)
+    b_par = np.minimum(v_par, 0.0)
+    bad = np.sqrt(b_par * b_par + v_perp * v_perp)
 
-    need1 = turning & ~((kept <= 1e-12) & (good <= 1e-12))
+    need1 = turn0 & (bad > 1e-6)
     if need1.any():
         active = np.flatnonzero(need1)
-        gx, gy = gx_all[active], gy_all[active]
-        hx, hy = px[active], py[active]
-        vx, vy = qx[active], qy[active]
+        da = dist[active]
+        ga = good[active]
+        bpa = b_par[active]
+        vqa = v_perp[active]
+        ba = bad[active]
+        ea = el[active]
         d = dec if scalar_kin else dec[active]
-        el = elapsed[active]
         for _ in range(1, _TURN_ROUNDS):
-            dx = gx - hx
-            dy = gy - hy
-            dist = np.sqrt(dx * dx + dy * dy)
-            inv = 1.0 / np.maximum(dist, 1e-9)
-            ux = dx * inv
-            uy = dy * inv
-            good = np.maximum(vx * ux + vy * uy, 0.0)
-            bx = vx - good * ux
-            by = vy - good * uy
-            bad2 = bx * bx + by * by
-            still = bad2 > 1e-12
+            full = ba / d
+            far = (ga + 0.5 * ba) * full <= _FAR_DRIFT * da
+            tb = np.where(far, full, np.minimum(full, _TURN_SLICE))
+            kept = 1.0 - tb * d / ba
+            side = 0.5 * (1.0 + kept) * tb
+            d_par = da - (ga * tb + side * bpa)
+            d_perp = -side * vqa
+            nd = np.sqrt(d_par * d_par + d_perp * d_perp)
+            inv_n = 1.0 / np.maximum(nd, 1e-9)
+            nvp = ga + kept * bpa
+            nvq = kept * vqa
+            vp2 = (nvp * d_par + nvq * d_perp) * inv_n
+            vq2 = np.abs(nvq * d_par - nvp * d_perp) * inv_n
+            da = nd
+            ea += tb
+            ga = np.maximum(vp2, 0.0)
+            bpa = np.minimum(vp2, 0.0)
+            vqa = vq2
+            ba = np.sqrt(bpa * bpa + vqa * vqa)
+            still = ba > 1e-6
             if not still.all():
                 done = ~still
                 rows = active[done]
-                px[rows] = hx[done]
-                py[rows] = hy[done]
-                qx[rows] = vx[done]
-                qy[rows] = vy[done]
-                elapsed[rows] = el[done]
+                dist[rows] = da[done]
+                good[rows] = ga[done]
+                el[rows] = ea[done]
                 if not still.any():
                     active = active[:0]
                     break
                 active = active[still]
-                gx = gx[still]
-                gy = gy[still]
-                hx = hx[still]
-                hy = hy[still]
-                vx = vx[still]
-                vy = vy[still]
+                da = da[still]
+                ga = ga[still]
+                bpa = bpa[still]
+                vqa = vqa[still]
+                ba = ba[still]
+                ea = ea[still]
                 if not scalar_kin:
                     d = d[still]
-                el = el[still]
-                dist = dist[still]
-                ux = ux[still]
-                uy = uy[still]
-                good = good[still]
-                bx = bx[still]
-                by = by[still]
-                bad_speed = np.sqrt(bad2[still])
-            else:
-                bad_speed = np.sqrt(bad2)
-            full = bad_speed / d
-            far = (good + 0.5 * bad_speed) * full <= _FAR_DRIFT * dist
-            t_brake = np.where(far, full, np.minimum(full, _TURN_SLICE))
-            kept = 1.0 - t_brake * d / bad_speed
-            side = 0.5 * (1.0 + kept) * t_brake
-            ahead = good * t_brake
-            hx += bx * side + ahead * ux
-            hy += by * side + ahead * uy
-            vx = good * ux + bx * kept
-            vy = good * uy + by * kept
-            el += t_brake
-            zero_done = (kept <= 1e-12) & (good <= 1e-12)
-            if zero_done.any():
-                rows = active[zero_done]
-                px[rows] = hx[zero_done]
-                py[rows] = hy[zero_done]
-                qx[rows] = vx[zero_done]
-                qy[rows] = vy[zero_done]
-                elapsed[rows] = el[zero_done]
-                if zero_done.all():
-                    active = active[:0]
-                    break
-                keep = ~zero_done
-                active = active[keep]
-                gx = gx[keep]
-                gy = gy[keep]
-                hx = hx[keep]
-                hy = hy[keep]
-                vx = vx[keep]
-                vy = vy[keep]
-                if not scalar_kin:
-                    d = d[keep]
-                el = el[keep]
         if len(active):
-            px[active] = hx
-            py[active] = hy
-            qx[active] = vx
-            qy[active] = vy
-            elapsed[active] = el
+            dist[active] = da
+            good[active] = ga
+            el[active] = ea
 
-    dx = gx_all - px
-    dy = gy_all - py
-    remaining = np.sqrt(dx * dx + dy * dy)
-    inv = 1.0 / np.maximum(remaining, 1e-9)
-    s0 = np.minimum(np.maximum(qx * (dx * inv) + qy * (dy * inv), 0.0), vmax)
+    s0 = np.minimum(good, vmax)
     t_acc = (vmax - s0) / acc
     d_acc = (vmax * vmax - s0 * s0) / (2.0 * acc)
-    t_short = (-s0 + np.sqrt(s0 * s0 + 2.0 * acc * remaining)) / acc
-    t_long = t_acc + (remaining - d_acc) / vmax
-    return elapsed + np.where(remaining <= d_acc, t_short, t_long)
+    t_short = (-s0 + np.sqrt(s0 * s0 + 2.0 * acc * dist)) / acc
+    t_long = t_acc + (dist - d_acc) / vmax
+    return el + np.where(dist <= d_acc, t_short, t_long)
+
+
+def _closed_form_reach(goal, here, v, vmax, acc, dec, start) -> np.ndarray:
+    """The turning slices, then the straight run, of ``reach_time_pairs`` for rows whose clock reads ``start``."""
+    return _closed_form_reach_dxy(
+        goal[:, 0] - here[:, 0], goal[:, 1] - here[:, 1], v[:, 0], v[:, 1], vmax, acc, dec, start
+    )
 
 
 def _reach_one_capped(
@@ -1077,11 +1035,10 @@ def reach_time_pairs(
     near = p_thr2[who] >= dx * dx + dy * dy
     if not near.any():
         if same_kin:
-            return _closed_form_reach(goal, p_here[who], p_vel[who], vm0, a0, d0, reaction)
-        return _closed_form_reach(
-            goal, p_here[who], p_vel[who], team.top_speed[who], team.max_acc[who], team.max_dec[who], reaction
+            return _closed_form_reach_dxy(dx, dy, p_vel[who, 0], p_vel[who, 1], vm0, a0, d0, reaction)
+        return _closed_form_reach_dxy(
+            dx, dy, p_vel[who, 0], p_vel[who, 1], team.top_speed[who], team.max_acc[who], team.max_dec[who], reaction
         )
-    out = np.full(n, reaction, dtype=float)
     rows = np.flatnonzero(near)
     w_near = who[rows]
     sim_cap = None if t_cap is None else np.maximum(np.asarray(t_cap, float)[rows] - reaction + 1e-9, 0.0)
@@ -1099,6 +1056,30 @@ def reach_time_pairs(
         t_cap=sim_cap,
     )
     left = np.isnan(stepped)
+    # Zero-copy fast path when near is small (< 15% of n): run closed form on full arrays directly
+    # (no rest/concatenate copies of 98% of data!) and overwrite the small near subset.
+    if len(rows) * 7 < n:
+        if same_kin:
+            out = _closed_form_reach_dxy(dx, dy, p_vel[who, 0], p_vel[who, 1], vm0, a0, d0, reaction)
+        else:
+            out = _closed_form_reach_dxy(
+                dx, dy, p_vel[who, 0], p_vel[who, 1], team.top_speed[who], team.max_acc[who], team.max_dec[who], reaction
+            )
+        not_left = ~left
+        if not_left.any():
+            out[rows[not_left]] = reaction + stepped[not_left]
+        if left.any():
+            rl = rows[left]
+            if same_kin:
+                out[rl] = _closed_form_reach(goal[rl], h[left], vel[left], vm0, a0, d0, reaction + left_at[left])
+            else:
+                wl = who[rl]
+                out[rl] = _closed_form_reach(
+                    goal[rl], h[left], vel[left], team.top_speed[wl], team.max_acc[wl], team.max_dec[wl], reaction + left_at[left]
+                )
+        return out
+
+    out = np.full(n, reaction, dtype=float)
     not_left = ~left
     if not_left.any():
         out[rows[not_left]] += stepped[not_left]
@@ -1109,12 +1090,13 @@ def reach_time_pairs(
         if len(rest):
             wr = who[rest]
             if same_kin:
-                out[rest] = _closed_form_reach(goal[rest], p_here[wr], p_vel[wr], vm0, a0, d0, reaction)
+                out[rest] = _closed_form_reach_dxy(dx[rest], dy[rest], p_vel[wr, 0], p_vel[wr, 1], vm0, a0, d0, reaction)
             else:
-                out[rest] = _closed_form_reach(
-                    goal[rest],
-                    p_here[wr],
-                    p_vel[wr],
+                out[rest] = _closed_form_reach_dxy(
+                    dx[rest],
+                    dy[rest],
+                    p_vel[wr, 0],
+                    p_vel[wr, 1],
                     team.top_speed[wr],
                     team.max_acc[wr],
                     team.max_dec[wr],
@@ -1792,26 +1774,27 @@ def evaluate_passes(
 
     t_def = np.full((n_def, n, s), _NEVER)
     pi_def = np.zeros((n_def, n, s))
-    # Two-stage defender evaluation when paths are long: if defenders already intercept with clear_before <= 1e-9
-    # before sample k_split, skip evaluating defenders on the dead tail!
+    # Multi-stage defender evaluation on long paths: once a path's clear_before drops <= 1e-9 at
+    # an early checkpoint (t=0.8s, 1.6s, 2.8s), skip evaluating defenders on its dead tail!
     if s > 28 and n >= 8:
-        k_split = 24
-        d_who1, d_rows1, d_cols1 = np.nonzero(def_rel[:, :, :k_split])
-        if len(d_who1):
-            td1 = reach_time_pairs(dfn, d_who1, xy[d_rows1, d_cols1], consts.reaction)
-            t_def[d_who1, d_rows1, d_cols1] = td1
-            pi_def[d_who1, d_rows1, d_cols1] = _logistic(t_ball[0, d_cols1] - td1, consts.timing_scale)
-            rb1 = np.maximum.accumulate(pi_def[:, :, :k_split], axis=2)
-            clear_split = np.prod(1.0 - rb1[:, :, -1], axis=0)
-            dead_late = clear_split <= 1e-9
-            if dead_late.any():
-                def_rel[:, dead_late, k_split:] = False
-        d_who2, d_rows2, d_cols2 = np.nonzero(def_rel[:, :, k_split:])
-        if len(d_who2):
-            d_cols2_g = d_cols2 + k_split
-            td2 = reach_time_pairs(dfn, d_who2, xy[d_rows2, d_cols2_g], consts.reaction)
-            t_def[d_who2, d_rows2, d_cols2_g] = td2
-            pi_def[d_who2, d_rows2, d_cols2_g] = _logistic(t_ball[0, d_cols2_g] - td2, consts.timing_scale)
+        stages = (0, 16, 32, 48, s)
+        max_pi = np.zeros((n_def, n))
+        for st_i in range(len(stages) - 1):
+            k0, k1 = stages[st_i], stages[st_i + 1]
+            if k0 >= s:
+                break
+            k1 = min(k1, s)
+            dw_s, dr_s, dc_s = np.nonzero(def_rel[:, :, k0:k1])
+            if len(dw_s):
+                dc_g = dc_s + k0
+                td_s = reach_time_pairs(dfn, dw_s, xy[dr_s, dc_g], consts.reaction)
+                t_def[dw_s, dr_s, dc_g] = td_s
+                pi_def[dw_s, dr_s, dc_g] = _logistic(t_ball[0, dc_g] - td_s, consts.timing_scale)
+            if k1 < s:
+                np.maximum(max_pi, pi_def[:, :, k0:k1].max(axis=2), out=max_pi)
+                dead_late = np.prod(1.0 - max_pi, axis=0) <= 1e-9
+                if dead_late.any():
+                    def_rel[:, dead_late, k1:] = False
     else:
         d_who, d_rows, d_cols = np.nonzero(def_rel)
         if len(d_who):

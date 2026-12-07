@@ -1712,44 +1712,58 @@ def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, react
         idx = idx_c[late_sub]
         w_late = who[idx]
         t_late = t[idx]
-        anchor = _drift_point(team, w_late, t_late, reaction)
         # Deduplicate identical late (player, pos, t) across futures (e.g. knot 0 shared by all 8 options!)
-        bisect_cache: dict[tuple[int, float, float, float], tuple[float, float]] = {}
+        uniq_map: dict[tuple[int, float, float, float], int] = {}
+        u_rows: list[int] = []
+        inv_u = np.empty(len(idx), int)
+        pos_late = pos[idx]
         for k in range(len(idx)):
-            j = int(idx[k])
-            w = int(w_late[k])
-            px_j = float(pos[j, 0])
-            py_j = float(pos[j, 1])
-            tk = float(t_late[k])
-            ckey = (w, px_j, py_j, tk)
-            cached = bisect_cache.get(ckey)
-            if cached is not None:
-                pos[j, 0], pos[j, 1] = cached
-                continue
-            hx = float(p_here[w, 0])
-            hy = float(p_here[w, 1])
-            vx = float(p_vel[w, 0])
-            vy = float(p_vel[w, 1])
-            vm = float(p_vmax[w])
-            a = float(p_acc[w])
-            d = float(p_dec[w])
-            ax = float(anchor[k, 0])
-            ay = float(anchor[k, 1])
-            dx = px_j - ax
-            dy = py_j - ay
-            lim = tk + _REACH_SLACK
-            lo = 0.0
-            hi = 1.0
+            ckey = (int(w_late[k]), float(pos_late[k, 0]), float(pos_late[k, 1]), float(t_late[k]))
+            uid = uniq_map.get(ckey)
+            if uid is None:
+                uid = len(u_rows)
+                uniq_map[ckey] = uid
+                u_rows.append(k)
+            inv_u[k] = uid
+        n_u = len(u_rows)
+        u_arr = np.array(u_rows, int)
+        u_w = w_late[u_arr]
+        u_t = t_late[u_arr]
+        u_p = pos_late[u_arr]
+        anchor = _drift_point(team, u_w, u_t, reaction)
+        if n_u <= 16:
+            res = np.empty((n_u, 2), float)
+            for k in range(n_u):
+                w = int(u_w[k])
+                hx, hy = float(p_here[w, 0]), float(p_here[w, 1])
+                vx, vy = float(p_vel[w, 0]), float(p_vel[w, 1])
+                vm, a, d = float(p_vmax[w]), float(p_acc[w]), float(p_dec[w])
+                ax, ay = float(anchor[k, 0]), float(anchor[k, 1])
+                dx, dy = float(u_p[k, 0]) - ax, float(u_p[k, 1]) - ay
+                lim = float(u_t[k]) + _REACH_SLACK
+                lo, hi = 0.0, 1.0
+                for _ in range(_BISECT_ROUNDS):
+                    mid = 0.5 * (lo + hi)
+                    if _reach_one_capped(hx, hy, vx, vy, vm, a, d, ax + mid * dx, ay + mid * dy, reaction, lim):
+                        lo = mid
+                    else:
+                        hi = mid
+                res[k, 0] = ax + lo * dx
+                res[k, 1] = ay + lo * dy
+            pos[idx] = res[inv_u]
+        else:
+            u_lim = u_t + _REACH_SLACK
+            span = u_p - anchor
+            lo_a = np.zeros(n_u, float)
+            hi_a = np.ones(n_u, float)
             for _ in range(_BISECT_ROUNDS):
-                mid = 0.5 * (lo + hi)
-                if _reach_one_capped(hx, hy, vx, vy, vm, a, d, ax + mid * dx, ay + mid * dy, reaction, lim):
-                    lo = mid
-                else:
-                    hi = mid
-            nx, ny = ax + lo * dx, ay + lo * dy
-            pos[j, 0] = nx
-            pos[j, 1] = ny
-            bisect_cache[ckey] = (nx, ny)
+                mid_a = 0.5 * (lo_a + hi_a)
+                cand = anchor + mid_a[:, None] * span
+                ok = reach_time_pairs(team, u_w, cand, reaction, t_cap=u_lim) <= u_lim
+                lo_a = np.where(ok, mid_a, lo_a)
+                hi_a = np.where(ok, hi_a, mid_a)
+            res = anchor + lo_a[:, None] * span
+            pos[idx] = res[inv_u]
     return pos
 
 
