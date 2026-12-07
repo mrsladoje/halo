@@ -62,3 +62,7 @@ eval_strategy: "no"
 logging_steps: 1
 logging_first_step: true
 report_to: none
+
+# HF Jobs containers cap threads: 256 Ray actors crashed the pool (pthread_create failed). 16 rows per round.
+rollout_actor_budget: 16
+max_concurrent_rollouts: 16

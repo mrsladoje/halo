@@ -47,6 +47,10 @@ case "$CAND" in
   *) echo "unknown candidate $CAND" >&2; exit 2 ;;
 esac
 OUT=/outputs/gate1c/$CAND
+# Qwen3.6's gated delta rule: the image's Triton (< 3.7.1) gives wrong chunk_bwd gradients on Hopper, and fla refuses
+# to run; tilelang is the kernel backend fla names as the fix.
+PREP=true
+[ "$CAND" = qwen36 ] && PREP="pip install -q tilelang"
 COMMON=(--secrets HF_TOKEN -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf)
 
 case "$STAGE" in
@@ -54,6 +58,7 @@ case "$STAGE" in
     "$HF" jobs run "$MODE" --name "g1c-sft-$CAND" --flavor h200 --timeout 90m "${COMMON[@]}" \
       -v ./halo_sport:/workspace/halo_sport:ro -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
+        $PREP
         halo launch sft halo_sport/jobs/sft_smoke_$CAND.yaml
         ADAPTER=\$(ls -d $OUT/sft-smoke/checkpoint-* | sort -V | tail -1)
         python scripts/after_training/merge_peft_adapters.py --adapter_dir \"\$ADAPTER\" --output_dir $OUT/sft-merged --device_map auto
@@ -75,7 +80,7 @@ case "$STAGE" in
     "$HF" jobs run "$MODE" --name "g1c-grpo-$CAND" --flavor h200 --timeout 90m --network-group "$GROUP" \
       "${COMMON[@]}" -e DIST_NCCL_TIMEOUT_MINUTES=60 \
       -v ./halo_sport:/workspace/halo_sport:ro -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
-      "$TRAIN_IMAGE" -- bash -lc 'torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py \
+      "$TRAIN_IMAGE" -- bash -lc "$PREP && "'torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py \
         halo_sport/jobs/grpo_env_smoke_'"$CAND"'.yaml --rollout_server_url="http://${HF_NETWORK_GROUP_PREFIX}vllm:8000"'
     ;;
   *) echo "unknown stage $STAGE" >&2; exit 2 ;;
