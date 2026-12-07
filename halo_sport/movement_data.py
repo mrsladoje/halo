@@ -612,7 +612,8 @@ PHYSICS_TIMES = tuple(np.arange(1, 9) * 0.5)
 
 def fit_physics(matches) -> dict:
     """Per team (in possession, out of possession) and axis: the gain and delay (grid) with which the team centroid
-    follows the ball, by least squares over every window and horizon 1-4 s."""
+    follows the ball, by least squares over every window and horizon 1-4 s at which the team has a detected player
+    (a horizon with none has no centroid and is left out)."""
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
     rows = {0: [], 1: []}
     for match in matches:
@@ -622,22 +623,25 @@ def fit_physics(matches) -> dict:
             att = z["feats"][..., SIDE_FEATURE] > 0
             for side, team in ((0, att), (1, ~att)):
                 m = (mask & team)[:, :, None] & tmask
-                shift = (tgt * m[..., None]).sum(1) / np.maximum(m.sum(1), 1)[..., None]
-                rows[side].append((shift, ball))
+                seen = m.sum(1)
+                shift = (tgt * m[..., None]).sum(1) / np.maximum(seen, 1)[..., None]
+                rows[side].append((shift, ball, seen > 0))
     gain = np.zeros((2, 2))
     delay = np.zeros((2, 2))
     report = {}
     for side in (0, 1):
         shift = np.concatenate([r[0] for r in rows[side]])
         ball = np.concatenate([r[1] for r in rows[side]])
+        seen = np.concatenate([r[2] for r in rows[side]])
         for axis in (0, 1):
             best = None
             for d in PHYSICS_DELAYS:
                 xs, ys = [], []
                 for h in range(10, N_FUTURE + 1, 5):
                     k = max(int(round((h / HZ - d) * HZ)), 0)
-                    xs.append(ball[:, k, axis] - ball[:, 0, axis])
-                    ys.append(shift[:, h - 1, axis])
+                    ok = seen[:, h - 1]
+                    xs.append(ball[ok, k, axis] - ball[ok, 0, axis])
+                    ys.append(shift[ok, h - 1, axis])
                 x, y = np.concatenate(xs), np.concatenate(ys)
                 g = float(x @ y / max(x @ x, 1e-9))
                 sse = float(((y - g * x) ** 2).mean())

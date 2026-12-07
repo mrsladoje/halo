@@ -94,3 +94,28 @@ def test_training_refuses_old_caches_and_priors_outside_the_training_list():
     with pytest.raises(ValueError, match="both"):
         md.check_priors(["J03WMX"], ["J03WMX"], ["J03WMX"])
     md.check_priors(["J03WN1"], ["J03WN1", "J03WMX"], [md.IDSSE_VAL])
+
+
+def test_physics_fit_leaves_out_horizons_with_no_detected_player_of_a_team(tmp_path, monkeypatch):
+    """Attackers follow the ball one to one; in half the windows no attacker is detected after 1 s. Those horizons
+    have no centroid, so the gain stays 1 instead of being pulled towards a zero displacement."""
+    n_win, n_att, n_def = 8, 9, 11
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    t = np.arange(N_PATH) * PATH_DT
+    ball = centre + np.stack([2.0 * t, -1.0 * t], axis=1)
+    path = np.zeros((n_win, N_PATH, PATH_FEATURES), np.float32)
+    path[..., :2] = ball / centre - 1
+    feats = np.zeros((n_win, md.N_TOKENS, PLAYER_FEATURES), np.float32)
+    feats[:, :n_att, SIDE_FEATURE] = 1.0
+    feats[:, n_att : n_att + n_def, SIDE_FEATURE] = -1.0
+    mask = np.zeros((n_win, md.N_TOKENS), bool)
+    mask[:, : n_att + n_def] = True
+    target = np.zeros((n_win, md.N_TOKENS, md.N_FUTURE, 2), np.float16)
+    target[:, :n_att] = ball[1 : md.N_FUTURE + 1] - ball[0]
+    tmask = mask[:, :, None].repeat(md.N_FUTURE, 2)
+    target[::2, :n_att, 10:] = 0.0
+    tmask[::2, :n_att, 10:] = False
+    np.savez(tmp_path / "gaps.npz", mask=mask, target=target, tmask=tmask, path=path, feats=feats)
+    monkeypatch.setattr(md, "OUT_DIR", tmp_path)
+    fit = md.fit_physics(["gaps"])
+    np.testing.assert_allclose(fit["gain"][0], [1.0, 1.0], atol=1e-3)
