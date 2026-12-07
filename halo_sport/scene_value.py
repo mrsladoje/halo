@@ -2,11 +2,10 @@
 
     python -m halo_sport.scene_value [--workers 8] [--out DIR] [--fit-only]
 
-``V``: ``logit P(own shot within 10 s | completed pass) = ln xT(a) + ridge logistic on scene features at the
-arrival point a``. ``C``: the same from the opponent's side at the interception point; the main target is the
-opponent's xT gain within 10 s (a ridge regression with ``ln xT_opp(r)`` as one feature), and the shot outcome is
-also reported. Each feature is read from the frame at the pass, constant velocity, and the true end frame. Every score is
-leave-one-match-out; the gain over xT alone carries a match-cluster bootstrap CI.
+``V``: ``logit P(own shot within 10 s | completed pass) = ln xT(a) + ridge logistic on scene features at a``. ``C``:
+from the opponent's side at the interception point, scored on the opponent's xT gain within 10 s. Features come from
+the frame, constant velocity, the learned future, the true end frame, and the engine's release estimate (point, time
+and receiver); scores are leave-one-match-out (xT grid included) with a match-cluster bootstrap CI.
 """
 
 from __future__ import annotations
@@ -19,52 +18,61 @@ from pathlib import Path
 
 import numpy as np
 
-from halo_sport import oracle
+from halo_sport import oracle, xt_fit
 from halo_sport import tracking_data as td
+from halo_sport.fit_value_shape import engine_constants, scene_context
 from halo_sport.kscev import (
-    GOAL_HALF_WIDTH,
-    GOAL_Y,
+    BALL_TYPES,
+    DT_SAMPLE,
     PITCH_X,
     PITCH_Y,
+    POINT_FEATURES,
+    SAMPLE_TIMES,
+    SCENE_FEATURES,
     EngineConstants,
+    PlacedPaths,
     Scene,
-    ValueModel,
-    defenders_beaten,
-    goal_side_targets,
+    evaluate_passes,
+    handed_over,
+    launch_table,
+    place_paths,
+    point_features,
     reach_time,
+    scene_features,
     xt_at,
     xt_opp_at,
 )
+from halo_sport.movement import (
+    N_PATH,
+    PATH_DT,
+    POSSESSION_OURS,
+    POSSESSION_THEIRS,
+    BallPath,
+    Contest,
+    MovementModel,
+)
+from halo_sport.movement_data import TRAIN_MATCHES
 from halo_sport.scene_future import ConstantVelocityFuture
 
-SCENE_FEATURES = (
-    "db",
-    "def_goal_side",
-    "nearest_def",
-    "closing_speed",
-    "space_5m",
-    "space_10m",
-    "att_ahead",
-    "def_bypassed",
-    "receiver_to_goal",
-    "line_height",
-    "def_depth",
-    "def_width",
-)
-POINT_FEATURES = ("goal_distance", "goal_angle")
-# Feature sets fitted on top of xT: the point alone, then each scene and the frame plus an end scene.
+# Feature sets fitted on top of xT: the point alone, then each scene and the frame plus an end scene. ``learned`` is
+# the movement model's most likely future at the end time; ``release`` reads the frame at the point, time and receiver
+# the engine predicts from the release (no observed end point, travel time or receiver).
+SOURCES = ("frame", "constant_velocity", "learned", "true", "release")
 VARIANTS = {
     "point": (),
     "frame": ("frame",),
     "constant_velocity": ("constant_velocity",),
+    "learned": ("learned",),
     "true": ("true",),
     "frame+constant_velocity": ("frame", "constant_velocity"),
+    "frame+learned": ("frame", "learned"),
     "frame+true": ("frame", "true"),
 }
-CONE_HALF_ANGLE = math.radians(30.0)
-CONE_ANGLES = np.linspace(-CONE_HALF_ANGLE, CONE_HALF_ANGLE, 5)
+# Launch types a release is matched against: one per height and speed band.
+RELEASE_TYPES = ("ground", "driven", "lofted:long", "lofted:chip")
+# The calibration matches the movement model was not trained on: its future is out of sample only there.
+MOVEMENT_UNSEEN = tuple(m for m in td.IDSSE_MATCHES + td.SC_CALIBRATION if m not in TRAIN_MATCHES)
 RIDGE = 10.0
-GOAL = np.array([PITCH_X, GOAL_Y])
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -72,99 +80,157 @@ GOAL = np.array([PITCH_X, GOAL_Y])
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def cone_points(point: np.ndarray, radius: float) -> np.ndarray:
-    """Points of the cone from ``point`` toward the goal centre, every 2.5 m out to ``radius``."""
-    ahead = GOAL - point
-    base = math.atan2(ahead[1], ahead[0])
-    dists = np.arange(2.5, radius + 1e-9, 2.5)
-    ang = base + CONE_ANGLES
-    pts = point + dists[:, None, None] * np.stack([np.cos(ang), np.sin(ang)], axis=-1)[None]
-    return np.clip(pts.reshape(-1, 2), (0.0, 0.0), (PITCH_X, PITCH_Y))
+_MOVEMENT: list[MovementModel] = []
 
 
-def space_ahead(scene: Scene, point: np.ndarray, radius: float, consts: EngineConstants) -> float:
-    """The share of the cone toward goal that our fastest player reaches before theirs."""
-    pts = cone_points(point, radius)
-    t_att = reach_time(scene.attackers, pts, consts.reaction).min(axis=0)
-    if len(scene.defenders) == 0:
-        return 1.0
-    t_def = reach_time(scene.defenders, pts, consts.reaction).min(axis=0)
-    return float(np.mean(t_att < t_def))
+def learned_scene(
+    s: oracle.Sample, track: td.Tracking, consts: EngineConstants, kin: dict, point: np.ndarray
+) -> Scene:
+    """The movement model's most likely scene at the scene row (``oracle.scene_row``), from the frame at the kick and
+    the real ball path, with the player who gets the ball as the contest player, in the passing team's frame."""
+    if not _MOVEMENT:
+        _MOVEMENT.append(MovementModel.load(consts=engine_constants()[0]))
+    sm = td.scene_at(track, s.kick_row, s.passer, s.sign, consts, kin)
+    t_end = (s.end_row - s.kick_row) / track.fps
+    times = np.arange(N_PATH) * PATH_DT
+    rows = np.minimum(s.kick_row + np.round(np.minimum(times, t_end) * track.fps).astype(int), len(track.ball) - 1)
+    ball = track.ball[rows].astype(float)
+    seen = np.isfinite(ball).all(axis=1)
+    if not seen.any():
+        raise ValueError("no ball sample after the kick")
+    ball = np.column_stack([np.interp(times, times[seen], ball[seen, k]) for k in range(3)])
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    xyz = np.column_stack([(ball[:, :2] - centre) * s.sign + centre, ball[:, 2]])
+    owner = POSSESSION_OURS if s.kind == "pass" else POSSESSION_THEIRS
+    path = BallPath.from_samples(xyz, PATH_DT, t_end, owner)
+    side, cols = (0, sm.att_cols) if s.kind == "pass" else (1, sm.def_cols)
+    taker = np.flatnonzero(cols == s.end_col)
+    contest = [Contest(side, int(taker[0]), (float(point[0]), float(point[1])))] if len(taker) else None
+    context = scene_context(s.match_id, s.kick_row, s.sign, sm.att_cols, sm.def_cols)
+    future = _MOVEMENT[0].future(sm.scene, path, context=context, contest=contest)
+    scene = future.at((oracle.scene_row(s) - s.kick_row) / track.fps)
+    if s.kind == "turnover":
+        scene = handed_over(scene, int(taker[0]))
+    return scene
 
 
-def point_features(point: np.ndarray) -> dict[str, float]:
-    dx, dy = PITCH_X - point[0], abs(point[1] - GOAL_Y)
-    angle = math.atan2(2 * GOAL_HALF_WIDTH * dx, dx * dx + dy * dy - GOAL_HALF_WIDTH**2) % math.pi
-    return {"goal_distance": float(math.hypot(dx, dy)), "goal_angle": float(angle)}
+def release_path(
+    s: oracle.Sample, track: td.Tracking, origin: np.ndarray, consts: EngineConstants
+) -> tuple[PlacedPaths, float]:
+    """The engine's ball path from the release: the launch of ``RELEASE_TYPES`` whose position after
+    ``td.PLAYED_WINDOW_S`` is nearest the tracked ball's (distance, and height where tracked), placed from ``origin``
+    along the direction the ball left in. Returns the path and its control base."""
+    later = min(s.kick_row + round(td.PLAYED_WINDOW_S * track.fps), len(track.ball) - 1)
+    start, end = track.ball[s.kick_row].astype(float), track.ball[later].astype(float)
+    move = (end[:2] - start[:2]) * s.sign
+    dist = float(np.hypot(*move))
+    if not np.isfinite(dist) or dist < 1.0 or track.period[later] != track.period[s.kick_row]:
+        raise ValueError("the ball barely moved or is untracked after the release")
+    k = min(round((later - s.kick_row) / track.fps / DT_SAMPLE), len(SAMPLE_TIMES) - 1)
+    best = (math.inf, "", -1)
+    for name in RELEASE_TYPES:
+        _, traj = launch_table(name, consts)
+        err = (traj.pos[:, k, 0] - dist) ** 2
+        if np.isfinite(end[2]):
+            err = err + (traj.pos[:, k, 2] - end[2]) ** 2
+        i = int(np.argmin(err))
+        if err[i] < best[0]:
+            best = (float(err[i]), name, i)
+    _, name, i = best
+    ball = BALL_TYPES[name]
+    reach = float(launch_table(name, consts)[1].landing[i]) if ball.aim_is_landing else 10.0
+    aim = origin + move / dist * reach
+    return place_paths(name, np.array([i]), origin, aim, consts), ball.control
 
 
-def scene_features(
-    scene: Scene, point: np.ndarray, receiver: int, kick_x: float, budget: float, consts: EngineConstants
-) -> dict[str, float]:
-    """The scene features at ``point`` for the team attacking towards ``x = PITCH_X``; ``receiver`` is its player
-    who gets the ball and ``kick_x`` where the ball was kicked."""
-    dfn, att = scene.defenders, scene.attackers
-    field = ~dfn.is_gk
-    pos, vel = dfn.pos[field], dfn.vel[field]
-    gap = point - pos
-    dist = np.hypot(gap[:, 0], gap[:, 1])
-    k = int(np.argmin(dist)) if len(dist) else -1
-    inside, _ = goal_side_targets(pos, point, consts.goal_side_margin)
-    to_goal = (GOAL - point) / max(float(np.hypot(*(GOAL - point))), 1e-9)
-    deepest = np.sort(pos[:, 0])[-4:] if len(pos) else np.array([PITCH_X])
-    return {
-        "db": defenders_beaten(scene, point, budget, consts),
-        "def_goal_side": int(inside.sum()),
-        "nearest_def": float(dist[k]) if k >= 0 else 50.0,
-        "closing_speed": float(vel[k] @ (gap[k] / max(dist[k], 1e-9))) if k >= 0 else 0.0,
-        "space_5m": space_ahead(scene, point, 5.0, consts),
-        "space_10m": space_ahead(scene, point, 10.0, consts),
-        "att_ahead": int(np.sum(att.pos[:, 0] > point[0])),
-        "def_bypassed": int(np.sum((pos[:, 0] > kick_x) & (pos[:, 0] < point[0]))),
-        "receiver_to_goal": float(att.vel[receiver] @ to_goal),
-        "line_height": float(PITCH_X - deepest.mean()),
-        "def_depth": float(np.ptp(pos[:, 0])) if len(pos) else 0.0,
-        "def_width": float(np.std(pos[:, 1])) if len(pos) else 0.0,
-    }
+def release_estimate(
+    s: oracle.Sample, track: td.Tracking, scene: Scene, consts: EngineConstants
+) -> tuple[np.ndarray, float, int]:
+    """What the engine predicts at the release, in the passing team's frame: the arrival point, its time and the
+    receiver (pass), or the most likely interception point, its time and the defender first to it (turnover)."""
+    placed, control = release_path(s, track, scene.ball.astype(float), consts)
+    out = evaluate_passes(scene, placed, np.array([control]), consts)
+    k = int(out.arrival[0])
+    if s.kind == "turnover" and out.intercept[0].sum() > 1e-9:
+        k = int(np.argmax(out.intercept[0]))
+    point = np.clip(placed.pos[0, k, :2], (0.0, 0.0), (PITCH_X, PITCH_Y))
+    if s.kind == "pass":
+        return point, float(SAMPLE_TIMES[k]), int(out.receiver[0])
+    return (
+        point,
+        float(SAMPLE_TIMES[k]),
+        int(np.argmin(reach_time(scene.defenders, point[None], consts.reaction)[:, 0])),
+    )
 
 
-def sample_features(s: oracle.Sample, consts: EngineConstants, kin: dict, model: ValueModel) -> dict[str, float]:
-    """All features of one pass or turnover, from the side of the team that gets the ball."""
+def release_features(s: oracle.Sample, track: td.Tracking, consts: EngineConstants, kin: dict) -> dict[str, float]:
+    """The ``release`` source: the frame at the kick read at the engine's predicted point, time and receiver, from the
+    side of the team that gets the ball; ``x`` and ``y`` are the predicted point in the passing team's frame."""
+    sm = td.scene_at(track, s.kick_row, s.passer, s.sign, consts, kin)
+    point, time, who = release_estimate(s, track, sm.scene, consts)
+    out = {"x": float(point[0]), "y": float(point[1])}
+    scene, kick_x = sm.scene, float(sm.scene.ball[0])
+    if s.kind == "turnover":
+        scene, point, kick_x = handed_over(scene, who), np.array([PITCH_X, PITCH_Y]) - point, PITCH_X - kick_x
+    out.update(point_features(point))
+    out.update(scene_features(scene, point, who, kick_x, time, consts))
+    return out
+
+
+def sample_features(s: oracle.Sample, consts: EngineConstants, kin: dict) -> dict:
+    """All features of one pass or turnover, from the side of the team that gets the ball. The end scenes are read at
+    ``oracle.scene_row``; a source the data cannot give is NaN."""
     track = oracle.load_track(s.source, s.match_id)
     point = oracle.end_point(track, s)
     t_end = (s.end_row - s.kick_row) / track.fps
+    t_scene = (oracle.scene_row(s) - s.kick_row) / track.fps
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
     kick_ball = track.ball[s.kick_row, :2].astype(float)
     if not np.isfinite(kick_ball).all():
         kick_ball = track.pos[s.kick_row, s.passer].astype(float)
     kick_xy = (kick_ball - centre) * s.sign + centre
-    out: dict[str, float] = {"x": float(point[0]), "y": float(point[1]), "shot": float(s.shot)}
+    out: dict = {"x": float(point[0]), "y": float(point[1]), "shot": float(s.shot)}
     if s.kind == "turnover":
         # The opponent gets the ball: turn every scene so they attack towards x = PITCH_X.
-        out["xt_gain"] = oracle.opponent_xt_gain(s, track, point, model)
+        out["cells"] = oracle.opponent_cells(s, track)
         point, kick_xy, sign, holder = 2 * centre - point, 2 * centre - kick_xy, -s.sign, s.end_col
     else:
         sign, holder = s.sign, s.end_col
     out.update(point_features(point))
     at_kick = td.scene_at(track, s.kick_row, holder, sign, consts, kin)
-    at_end = td.scene_at(track, s.end_row, holder, sign, consts, kin)
+    at_end = td.scene_at(track, oracle.scene_row(s), holder, sign, consts, kin)
     receiver = int(np.flatnonzero(at_kick.att_cols == holder)[0])
     scenes = {
         "frame": (at_kick.scene, t_end),
-        "constant_velocity": (ConstantVelocityFuture(at_kick.scene).at(t_end), consts.touch_time),
+        "constant_velocity": (ConstantVelocityFuture(at_kick.scene).at(t_scene), consts.touch_time),
         "true": (at_end.scene, consts.touch_time),
     }
     for name, (scene, budget) in scenes.items():
         idx = receiver if name != "true" else int(np.flatnonzero(at_end.att_cols == holder)[0])
         for key, value in scene_features(scene, point, idx, float(kick_xy[0]), budget, consts).items():
             out[f"{name}:{key}"] = float(value)
+    try:
+        ours = oracle.end_point(track, s)
+        learned = learned_scene(s, track, consts, kin, ours)
+        idx = receiver if s.kind == "pass" else learned.passer
+        got = scene_features(learned, point, idx, float(kick_xy[0]), consts.touch_time, consts)
+    except (IndexError, ValueError):
+        got = dict.fromkeys(SCENE_FEATURES, math.nan)
+    for key, value in got.items():
+        out[f"learned:{key}"] = float(value)
+    try:
+        release = release_features(s, track, consts, kin)
+    except (IndexError, ValueError):
+        release = dict.fromkeys(("x", "y", *POINT_FEATURES, *SCENE_FEATURES), math.nan)
+    for key, value in release.items():
+        out[f"release:{key}"] = float(value)
     return out
 
 
 def _job(args) -> dict[str, float] | None:
-    s, consts, kin, model = args
+    s, consts, kin = args
     try:
-        return sample_features(s, consts, kin, model)
+        return sample_features(s, consts, kin)
     except (IndexError, ValueError):
         return None
 
@@ -174,10 +240,26 @@ def _job(args) -> dict[str, float] | None:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def design(table: dict[str, np.ndarray], scenes: tuple[str, ...]) -> np.ndarray:
-    cols = [table[f] for f in POINT_FEATURES]
+def design(table: dict[str, np.ndarray], scenes: tuple[str, ...], point: str = "") -> np.ndarray:
+    """The feature matrix: the point features (of the ``point`` prefix: ``""`` the observed point, ``"release:"`` the
+    predicted one), then the scene features of each of ``scenes``."""
+    cols = [table[f"{point}{f}"] for f in POINT_FEATURES]
     cols += [table[f"{scene}:{f}"] for scene in scenes for f in SCENE_FEATURES]
     return np.column_stack(cols)
+
+
+def per_fold(make, groups: np.ndarray) -> dict[str, np.ndarray]:
+    """``{match: make(grid fitted without that match)}``: an offset or a target for every row, per fold."""
+    grids = xt_fit.leave_one_out_grids()
+    return {g: make(grids[g]) for g in np.unique(groups)}
+
+
+def held_out(values: dict[str, np.ndarray], groups: np.ndarray) -> np.ndarray:
+    """Each row's value from its own match's fold."""
+    out = np.empty(len(groups))
+    for g, v in values.items():
+        out[groups == g] = v[groups == g]
+    return out
 
 
 def _standardize(train: np.ndarray, test: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -193,20 +275,21 @@ def fit_ridge(x: np.ndarray, y: np.ndarray, l2: float) -> np.ndarray:
     return np.linalg.solve(xx.T @ xx + np.diag(ridge), xx.T @ y)
 
 
-def held_out_scores(
-    x: np.ndarray, offset: np.ndarray, target: np.ndarray, groups: np.ndarray, kind: str, l2: float = RIDGE
-) -> np.ndarray:
+def held_out_scores(x: np.ndarray, offset, target, groups: np.ndarray, kind: str, l2: float = RIDGE) -> np.ndarray:
     """Leave-one-match-out scores: ``offset`` plus the fit on the other matches. ``kind`` is ``"logistic"`` (a
-    binary target) or ``"ridge"`` (a continuous target measured from the offset)."""
-    out = np.empty(len(target))
+    binary target) or ``"ridge"`` (a continuous target measured from the offset). ``offset`` and ``target`` are
+    arrays, or ``{match: array}`` per fold (``per_fold``) when they come from an xT grid."""
+    out = np.empty(len(groups))
     for g in np.unique(groups):
         test = groups == g
+        off = offset[g] if isinstance(offset, dict) else offset
+        tgt = target[g] if isinstance(target, dict) else target
         tr, te = _standardize(x[~test], x[test])
         if kind == "logistic":
-            w = oracle.fit_offset_logistic(tr, offset[~test], target[~test].astype(float), l2=l2)
+            w = oracle.fit_offset_logistic(tr, off[~test], tgt[~test].astype(float), l2=l2)
         else:
-            w = fit_ridge(tr, target[~test] - offset[~test], l2)
-        out[test] = offset[test] + w[0] + te @ w[1:]
+            w = fit_ridge(tr, tgt[~test] - off[~test], l2)
+        out[test] = off[test] + w[0] + te @ w[1:]
     return out
 
 
@@ -230,7 +313,7 @@ def scene_gain(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.nd
     """Does an end scene add to the frame? ``frame+X`` against ``frame`` with the same bootstrap."""
     lo_q, hi_q = (1 - oracle.CONFIDENCE) / 2, 1 - (1 - oracle.CONFIDENCE) / 2
     out = {}
-    for end in ("constant_velocity", "true"):
+    for end in ("constant_velocity", "learned", "true"):
         a, b = scores[f"frame+{end}"], scores["frame"]
         diff = oracle.cluster_bootstrap(a, b, outcome, groups, draws, oracle.SEED)
         out[f"frame+{end}_over_frame"] = {
@@ -240,32 +323,105 @@ def scene_gain(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.nd
     return out
 
 
-def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarray], draws: int) -> dict:
-    model = ValueModel()
-    out = {}
-    v = tables["pass"]
-    offset = np.log(np.maximum(xt_at(model.xt, v["x"], v["y"]), 1e-9))
-    y = v["shot"].astype(bool)
-    sc = {n: held_out_scores(design(v, s), offset, y, groups["pass"], "logistic") for n, s in VARIANTS.items()}
-    out["V"] = {"events": int(len(y)), "shots": int(y.sum()), "own_shot": evaluate(sc, offset, y, groups["pass"], draws),
-                "end_scene": scene_gain(sc, y, groups["pass"], draws)}  # fmt: skip
+def recovery(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndarray, draws: int) -> dict:
+    """The share of the oracle's gain the learned future recovers: ``(frame+learned - frame) / (frame+true - frame)``
+    in concordance, with the ratio recomputed on each match-cluster resample."""
+    a, b, t = scores["frame+learned"], scores["frame"], scores["frame+true"]
 
-    c = tables["turnover"]
-    offset = np.log(np.maximum(xt_opp_at(model.xt, c["x"], c["y"]), 1e-9))
-    gain, g = c["xt_gain"], groups["turnover"]
-    zero = np.zeros(len(gain))
-    # The gain target is not on the xT scale, so ln xT_opp enters as a feature and xT alone is a fit on it alone.
-    gain_base = held_out_scores(offset[:, None], zero, gain, g, "ridge")
-    gain_sc = {n: held_out_scores(np.column_stack([offset, design(c, s)]), zero, gain, g, "ridge")
-               for n, s in VARIANTS.items()}  # fmt: skip
+    def share(idx: np.ndarray) -> float:
+        base = oracle.concordance(b[idx], outcome[idx])
+        oracle_gain = oracle.concordance(t[idx], outcome[idx]) - base
+        return (oracle.concordance(a[idx], outcome[idx]) - base) / oracle_gain if oracle_gain > 0 else math.nan
+
+    rng = np.random.default_rng(oracle.SEED)
+    names = np.unique(groups)
+    members = [np.flatnonzero(groups == g) for g in names]
+    got = []
+    for _ in range(draws):
+        idx = np.concatenate([members[k] for k in rng.integers(0, len(names), len(names))])
+        if np.unique(outcome[idx]).size > 1:
+            got.append(share(idx))
+    got = np.array(got)
+    got = got[np.isfinite(got)]
+    lo_q, hi_q = (1 - oracle.CONFIDENCE) / 2, 1 - (1 - oracle.CONFIDENCE) / 2
+    return {"share": share(np.arange(len(outcome))), "ci": [float(np.quantile(got, lo_q)), float(np.quantile(got, hi_q))],
+            "draws_with_oracle_gain": int(len(got))}  # fmt: skip
+
+
+def unseen_gain(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndarray, draws: int) -> dict:
+    """``scene_gain`` and ``recovery`` on the matches the movement model never saw. Two matches give no
+    match-cluster interval, so each event is its own cluster here."""
+    rows = np.isin(groups, MOVEMENT_UNSEEN)
+    sub = {n: sc[rows] for n, sc in scores.items()}
+    events = np.arange(int(rows.sum())).astype(str)
+    return {"matches": list(MOVEMENT_UNSEEN), "events": int(rows.sum()), "bootstrap": "events (two matches)",
+            "end_scene": scene_gain(sub, outcome[rows], events, draws),
+            "learned_recovery": recovery(sub, outcome[rows], events, draws)}  # fmt: skip
+
+
+def release_report(
+    v: dict[str, np.ndarray], g: np.ndarray, y: np.ndarray, sc: dict[str, np.ndarray], draws: int
+) -> dict:
+    """The decision-time ``V``: the frame read at the engine's predicted point, time and receiver, on top of xT at the
+    predicted point; against xT there alone, and against the frame model at the observed point (same rows)."""
+    rows = np.isfinite(v["release:db"])
+    t = {k: col[rows] for k, col in v.items()}
+    gr, yr = g[rows], y[rows]
+    offset = per_fold(lambda xt: np.log(np.maximum(xt_at(xt, t["release:x"], t["release:y"]), 1e-9)), gr)
+    base = held_out(offset, gr)
+    got = {"release": held_out_scores(design(t, ("release",), "release:"), offset, yr, gr, "logistic"),
+           "release_point_only": held_out_scores(design(t, (), "release:"), offset, yr, gr, "logistic")}  # fmt: skip
+    out = {"events": int(rows.sum()), "over_xt_at_predicted_point": evaluate(got, base, yr, gr, draws)}
+    out["release_vs_frame_at_observed_point"] = evaluate({"release": got["release"]}, sc["frame"][rows], yr, gr, draws)
+    return out
+
+
+def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarray], draws: int) -> dict:
+    """Every score is leave-one-match-out, with the xT grid (offsets and the C target) fitted without the scored
+    match."""
+    out = {}
+    # Every variant is scored on the events where the movement model gave a future.
+    keep = {k: np.isfinite(t["learned:db"]) for k, t in tables.items()}
+    out["dropped_without_learned"] = {k: int((~m).sum()) for k, m in keep.items()}
+    tables = {k: {f: col[keep[k]] for f, col in t.items()} for k, t in tables.items()}
+    groups = {k: g[keep[k]] for k, g in groups.items()}
+
+    v, g = tables["pass"], groups["pass"]
+    y = v["shot"].astype(bool)
+    offset = per_fold(lambda xt: np.log(np.maximum(xt_at(xt, v["x"], v["y"]), 1e-9)), g)
+    base = held_out(offset, g)
+    sc = {n: held_out_scores(design(v, s), offset, y, g, "logistic") for n, s in VARIANTS.items()}
+    out["V"] = {"events": int(len(y)), "shots": int(y.sum()), "own_shot": evaluate(sc, base, y, g, draws),
+                "end_scene": scene_gain(sc, y, g, draws), "learned_recovery": recovery(sc, y, g, draws),
+                "movement_unseen": unseen_gain(sc, y, g, draws), "release": release_report(v, g, y, sc, draws)}  # fmt: skip
+
+    c, g = tables["turnover"], groups["turnover"]
+    gain = per_fold(lambda xt: oracle.opponent_xt_gain(xt, c["x"], c["y"], c["cells"]), g)
+    log_opp = per_fold(lambda xt: np.log(np.maximum(xt_opp_at(xt, c["x"], c["y"]), 1e-9)), g)
+    outcome = held_out(gain, g)
+    zero = np.zeros(len(g))
+
+    # The gain target is not on the xT scale, so ln xT_opp enters as a feature and xT alone is a fit on it alone. The
+    # feature comes from each fold's grid: per fold, one ridge on [ln xT_opp, design].
+    def gain_scores(scenes: tuple[str, ...] | None) -> np.ndarray:
+        res = np.empty(len(g))
+        for m in np.unique(g):
+            cols = log_opp[m][:, None] if scenes is None else np.column_stack([log_opp[m], design(c, scenes)])
+            res[g == m] = held_out_scores(cols, zero, gain[m], np.where(g == m, m, "train"), "ridge")[g == m]
+        return res
+
+    gain_base = gain_scores(None)
+    gain_sc = {n: gain_scores(s) for n, s in VARIANTS.items()}
     y = c["shot"].astype(bool)
-    shot_sc = {n: held_out_scores(design(c, s), offset, y, g, "logistic") for n, s in VARIANTS.items()}
+    shot_sc = {n: held_out_scores(design(c, s), log_opp, y, g, "logistic") for n, s in VARIANTS.items()}
     out["C"] = {
         "events": int(len(y)),
         "shots": int(y.sum()),
-        "opponent_xt_gain": evaluate(gain_sc, gain_base, gain, g, draws),
-        "opponent_xt_gain_end_scene": scene_gain(gain_sc, gain, g, draws),
-        "opponent_shot": evaluate(shot_sc, offset, y, g, draws),
+        "opponent_xt_gain": evaluate(gain_sc, gain_base, outcome, g, draws),
+        "opponent_xt_gain_end_scene": scene_gain(gain_sc, outcome, g, draws),
+        "opponent_xt_gain_learned_recovery": recovery(gain_sc, outcome, g, draws),
+        "opponent_xt_gain_movement_unseen": unseen_gain(gain_sc, outcome, g, draws),
+        "opponent_shot": evaluate(shot_sc, held_out(log_opp, g), y, g, draws),
     }
     return out
 
@@ -278,10 +434,10 @@ def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarra
 def build_tables(out_dir: Path, workers: int) -> None:
     """Features of every oracle sample, saved per kind as ``scene_value_<kind>.npz``."""
     samples = [oracle.Sample(**d) for d in json.loads((out_dir / "samples.json").read_text())]
-    consts, kin = oracle.fitted_engine()
-    model = ValueModel()
+    consts, _ = oracle.fitted_engine()
+    kin = oracle.fold_kinematics()
     with ProcessPoolExecutor(workers) as ex:
-        feats = list(ex.map(_job, [(s, consts, kin, model) for s in samples], chunksize=64))
+        feats = list(ex.map(_job, [(s, consts, kin[s.match_id]) for s in samples], chunksize=64))
     for kind in ("pass", "turnover"):
         rows = [i for i, f in enumerate(feats) if f is not None and samples[i].kind == kind]
         table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}

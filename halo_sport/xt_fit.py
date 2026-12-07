@@ -19,6 +19,7 @@ import json
 import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +28,6 @@ from halo_sport import ball_events as be
 from halo_sport import tracking_data as td
 from halo_sport.calibration import fit_logistic
 from halo_sport.kscev import GOAL_HALF_WIDTH, GOAL_Y, PITCH_X, PITCH_Y, XT_SHAPE, xt_cell
-from halo_sport.oracle import idsse_signs, skillcorner_possessions
 
 OUT = Path(__file__).parent / "fitted" / "xt_grid.json"
 MIN_MOVES = 20
@@ -51,11 +51,15 @@ def _clip(x: float, y: float) -> tuple[float, float]:
 
 
 def skillcorner_actions(match_id: str) -> Actions:
-    rows = [r for r in skillcorner_possessions(match_id) if r["x_start"] and r["x_end"]]
+    rows = [r for r in td.skillcorner_possessions(match_id) if r["x_start"] and r["x_end"]]
     moves, shots, goals = [], [], []
+
+    def place(row: dict, end: str) -> tuple[float, float]:
+        x, y = td.skillcorner_xy(match_id, float(row[f"x_{end}"]), float(row[f"y_{end}"]))
+        return _clip(float(x), float(y))
+
     for cur, nxt in zip(rows, rows[1:] + [None], strict=True):
-        start = _clip(float(cur["x_start"]) + PITCH_X / 2, float(cur["y_start"]) + PITCH_Y / 2)
-        end = _clip(float(cur["x_end"]) + PITCH_X / 2, float(cur["y_end"]) + PITCH_Y / 2)
+        start, end = place(cur, "start"), place(cur, "end")
         if math.dist(start, end) >= MIN_CARRY_M:
             moves.append((*start, *end))
         if cur["end_type"] == "shot":
@@ -63,7 +67,7 @@ def skillcorner_actions(match_id: str) -> Actions:
             goals.append(cur["game_interruption_after"] == "goal_for")
         elif cur["end_type"] == "pass":
             if cur["pass_outcome"] == "successful" and nxt is not None and nxt["team_id"] == cur["team_id"]:
-                to = _clip(float(nxt["x_start"]) + PITCH_X / 2, float(nxt["y_start"]) + PITCH_Y / 2)
+                to = place(nxt, "start")
                 moves.append((*end, *to))
             else:
                 moves.append((*end, math.nan, math.nan))
@@ -75,7 +79,7 @@ def skillcorner_actions(match_id: str) -> Actions:
 def idsse_actions(match_id: str) -> Actions:
     track = td.idsse_tracking(match_id)
     clock = be.idsse_clock(match_id, track)
-    signs = idsse_signs(track)
+    signs = td.idsse_signs(track)
     info = ET.parse(td._idsse_file("02_01", match_id)).getroot()
     home = info.find(".//General").get("HomeTeamId")
     events = []
@@ -166,13 +170,32 @@ def fit_grid(acts: Actions) -> tuple[np.ndarray, dict]:
     return xt.reshape(XT_SHAPE), info
 
 
-def calibration_actions() -> Actions:
-    parts = [idsse_actions(m) for m in td.IDSSE_MATCHES] + [skillcorner_actions(m) for m in td.SC_CALIBRATION]
+def merge_actions(parts: list[Actions]) -> Actions:
     return Actions(
         np.concatenate([p.moves for p in parts]),
         np.concatenate([p.shots for p in parts]),
         np.concatenate([p.goals for p in parts]),
     )
+
+
+@cache
+def match_actions() -> dict[str, Actions]:
+    """The actions of each calibration match, by match id."""
+    out = {m: idsse_actions(m) for m in td.IDSSE_MATCHES}
+    out |= {m: skillcorner_actions(m) for m in td.SC_CALIBRATION}
+    return out
+
+
+def calibration_actions() -> Actions:
+    return merge_actions(list(match_actions().values()))
+
+
+@cache
+def leave_one_out_grids() -> dict[str, np.ndarray]:
+    """Per calibration match, the xT grid fitted on the other matches: a match held out of a fit never sees its own
+    goals through the grid."""
+    acts = match_actions()
+    return {m: fit_grid(merge_actions([a for k, a in acts.items() if k != m]))[0] for m in acts}
 
 
 def main() -> None:

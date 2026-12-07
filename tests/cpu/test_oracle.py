@@ -3,18 +3,25 @@
 import numpy as np
 import pytest
 
-from halo_sport.kscev import ValueModel
+from halo_sport import xt_fit
+from halo_sport.kscev import XT_SHAPE, fitted_xt_grid, xt_cell, xt_opp_at
 from halo_sport.oracle import (
     SCENES,
+    Sample,
+    cell_mean,
     cluster_bootstrap,
     concordance,
     decide,
     fit_beta,
     fit_offset_logistic,
+    held_out_values,
+    opponent_xt_gain,
+    scene_row,
     shape_report,
 )
 
-MODEL = ValueModel()
+XT = fitted_xt_grid()
+GRIDS = {str(m): XT for m in range(18)}
 CAP = 95.0
 MATCHES = 18
 DRAWS = 200  # the real run uses BOOTSTRAP_DRAWS; fewer keep the test fast
@@ -40,8 +47,8 @@ def test_a_planted_true_frame_signal_gives_go(kind):
     rng = np.random.default_rng(1)
     feats, groups = _table(rng, 3000, kind)
     y = _outcome(rng, feats["count_true"], 1.0)
-    result = decide(kind, feats, y, groups, MODEL, CAP, draws=DRAWS)
-    assert result["beta"]["true"] > 0.5
+    result = decide(kind, feats, y, groups, GRIDS, CAP, draws=DRAWS)
+    assert result["beta_over_folds"]["true"]["min"] > 0.5
     assert result["primary"]["gain_true"]["ci"][0] > 0
     assert result["go"]
 
@@ -51,7 +58,7 @@ def test_noise_gives_no_go(kind):
     rng = np.random.default_rng(2)
     feats, groups = _table(rng, 3000, kind)
     y = rng.random(3000) < 0.07
-    result = decide(kind, feats, y, groups, MODEL, CAP, draws=DRAWS)
+    result = decide(kind, feats, y, groups, GRIDS, CAP, draws=DRAWS)
     lo, hi = result["primary"]["gain_true"]["ci"]
     assert lo <= 0 <= hi
     assert not result["go"]
@@ -61,7 +68,7 @@ def test_a_signal_in_the_frame_only_gives_no_go():
     rng = np.random.default_rng(3)
     feats, groups = _table(rng, 3000, "turnover")
     y = _outcome(rng, feats["count_frame"], 1.0)
-    result = decide("turnover", feats, y, groups, MODEL, CAP, draws=DRAWS)
+    result = decide("turnover", feats, y, groups, GRIDS, CAP, draws=DRAWS)
     assert result["primary"]["gain_true"]["ci"][1] < 0
     assert not result["go"]
 
@@ -71,7 +78,7 @@ def test_secondary_outcome_is_reported_and_does_not_decide():
     feats, groups = _table(rng, 600, "turnover")
     y = rng.random(600) < 0.07
     gain = feats["count_true"] * 0.01 + rng.normal(0, 0.005, 600)
-    result = decide("turnover", feats, y, groups, MODEL, CAP, secondary=gain, draws=DRAWS)
+    result = decide("turnover", feats, y, groups, GRIDS, CAP, secondary=gain, draws=DRAWS)
     assert not result["go"]
     assert set(result["secondary"]) == {"concordance", "gain_true", "gain_constant_velocity"}
 
@@ -122,7 +129,7 @@ def test_shape_report_finds_an_inverted_pc_and_a_planted_arrival_signal():
     feats["pc_true"] = rng.uniform(0.2, 1.0, 3000)
     z = -2.5 - 1.5 * np.log(feats["pc_true"]) + 0.6 * (feats["count_true"] - 2.5)
     y = rng.random(3000) < 1 / (1 + np.exp(-z))
-    report = shape_report("pass", feats, y, groups, MODEL, draws=DRAWS)
+    report = shape_report("pass", feats, y, groups, XT, GRIDS, draws=DRAWS)
     assert report["shapes"]["true"]["coef"]["gamma_true"] < -0.5
     assert "true" in report["any_shape_beats_xt"]["held_out_match"]
     assert "frame" not in report["any_shape_beats_xt"]["held_out_match"]
@@ -133,9 +140,70 @@ def test_shape_report_on_noise_beats_nothing_out_of_match():
     rng = np.random.default_rng(9)
     feats, groups = _table(rng, 3000, "turnover")
     y = rng.random(3000) < 0.07
-    report = shape_report("turnover", feats, y, groups, MODEL, draws=DRAWS)
+    report = shape_report("turnover", feats, y, groups, XT, GRIDS, draws=DRAWS)
     assert report["any_shape_beats_xt"]["held_out_match"] == []
     assert not report["oracle_rule_free_shape"]["held_out_match"]["go"]
+
+
+def test_held_out_values_of_a_match_ignore_its_own_outcomes_and_grid():
+    """A held-out match's values come from its own fold: its outcomes do not move them, its fold's grid does, and
+    that grid moves no other match."""
+    rng = np.random.default_rng(10)
+    feats, groups = _table(rng, 1800, "pass")
+    y = _outcome(rng, feats["count_true"], 1.0)
+    held = groups == "0"
+    base, _ = held_out_values("pass", feats, "true", y, groups, GRIDS, CAP)
+    flipped = y.copy()
+    flipped[held] = ~flipped[held]
+    again, _ = held_out_values("pass", feats, "true", flipped, groups, GRIDS, CAP)
+    np.testing.assert_allclose(again[held], base[held])
+    other = dict(GRIDS, **{"0": XT * 2.0})
+    moved, _ = held_out_values("pass", feats, "true", y, groups, other, CAP)
+    assert not np.allclose(moved[held], base[held])
+    np.testing.assert_allclose(moved[~held], base[~held])
+
+
+def test_cell_mean_uses_only_the_fit_rows():
+    x, y = np.full(80, 60.0), np.full(80, 30.0)
+    count = np.r_[np.zeros(40), np.full(40, 10.0)]
+    fit = np.r_[np.ones(40, bool), np.zeros(40, bool)]
+    np.testing.assert_allclose(cell_mean(x, y, count, fit), 0.0)
+    np.testing.assert_allclose(cell_mean(x, y, count), 5.0)
+
+
+def test_opponent_xt_gain_is_the_best_visited_cell_minus_the_start():
+    x, y = np.array([60.0, 60.0]), np.array([30.0, 30.0])
+    start = xt_opp_at(XT, x, y)
+    cells = np.zeros((2, XT_SHAPE[0] * XT_SHAPE[1]), bool)
+    ix, iy = xt_cell(np.array([100.0]), np.array([34.0]))
+    cells[0, ix[0] * XT_SHAPE[1] + iy[0]] = True
+    gain = opponent_xt_gain(XT, x, y, cells)
+    assert gain[0] == pytest.approx(XT[ix[0], iy[0]] - start[0])
+    assert gain[1] == 0.0
+
+
+def test_end_scenes_are_read_before_the_arrival_row():
+    s = Sample("skillcorner", "m", "pass", kick_row=100, end_row=120, passer=1, end_col=2, sign=1, shot=True)
+    assert scene_row(s) == 119
+    assert scene_row(Sample("skillcorner", "m", "pass", 100, 100, 1, 2, 1, False)) == 100
+
+
+def test_leave_one_out_grids_fit_each_match_without_it(monkeypatch):
+    rng = np.random.default_rng(11)
+
+    def actions(n_goals: int) -> xt_fit.Actions:
+        moves = np.column_stack(
+            [rng.uniform(0, 105, (400, 2)) * [1, 68 / 105], rng.uniform(0, 105, (400, 2)) * [1, 68 / 105]]
+        )
+        shots = np.column_stack([rng.uniform(85, 104, 60), rng.uniform(20, 48, 60)])
+        return xt_fit.Actions(moves, shots, np.arange(60) < n_goals)
+
+    acts = {"a": actions(5), "b": actions(10), "c": actions(30)}
+    monkeypatch.setattr(xt_fit, "match_actions", lambda: acts)
+    grids = xt_fit.leave_one_out_grids.__wrapped__()
+    want = xt_fit.fit_grid(xt_fit.merge_actions([acts["a"], acts["b"]]))[0]
+    np.testing.assert_allclose(grids["c"], want)
+    assert grids["c"].max() < grids["a"].max()
 
 
 if __name__ == "__main__":

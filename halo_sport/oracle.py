@@ -18,27 +18,30 @@ Passes and turnovers: SkillCorner from its dynamic events (release ``frame_end``
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 
 from halo_sport import ball_events as be
 from halo_sport import tracking_data as td
+from halo_sport import xt_fit
+from halo_sport.gate1a import group_kinematics
 from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
+    XT_SHAPE,
     EngineConstants,
-    ValueModel,
     attackers_out_of_position,
     defenders_beaten,
     fit_cell_normalizer,
     fitted_constants,
+    fitted_xt_grid,
     pitch_control_disc,
     xt_at,
     xt_cell,
@@ -98,17 +101,10 @@ def shot_within(shots: list[tuple[int, int]], team: int, row: int, rows: int, pe
     return any(t == team and row <= r <= row + rows and period[r] == period[row] for r, t in shots)
 
 
-def skillcorner_possessions(match_id: str) -> list[dict]:
-    """The ``player_possession`` rows of a SkillCorner dynamic-events file, in time order."""
-    with (td._sc_dir(match_id) / f"{match_id}_dynamic_events.csv").open() as f:
-        rows = [r for r in csv.DictReader(f) if r["event_type"] == "player_possession"]
-    return sorted(rows, key=lambda r: int(r["frame_start"]))
-
-
 def skillcorner_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample], Counter]:
     col = {pid: i for i, pid in enumerate(track.player_ids)}
     team_of = {}
-    rows = skillcorner_possessions(match_id)
+    rows = td.skillcorner_possessions(match_id)
     for r in rows:
         team_of[r["team_id"]] = int(track.team[col[r["player_id"]]]) if r["player_id"] in col else -1
     shots = [(int(r["frame_end"]), team_of[r["team_id"]]) for r in rows if r["end_type"] == "shot"]
@@ -141,18 +137,6 @@ def skillcorner_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample]
     return out, why
 
 
-def idsse_signs(track: td.Tracking) -> dict[tuple[int, int], int]:
-    """``(period, team) -> sign``: a team whose goalkeeper stands in the left half attacks towards ``x = 105``."""
-    out = {}
-    for period in (1, 2):
-        rows = track.period == period
-        for team in (0, 1):
-            gk = np.flatnonzero(track.is_gk & (track.team == team))
-            x = np.nanmean(track.pos[rows][:, gk, 0])
-            out[(period, team)] = 1 if x < PITCH_X / 2 else -1
-    return out
-
-
 def _first_touch(track: td.Tracking, alive: np.ndarray, kick: int, cols: np.ndarray) -> tuple[int, int] | None:
     """The first row after ``kick + MIN_FLIGHT_S`` where any player is within the contact radius of a playable ball,
     and that player's column; ``None`` if the ball dies or no player gets there within ``MAX_FLIGHT_S``."""
@@ -179,7 +163,7 @@ def idsse_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample], Coun
     kicks = [k for k in be.detect(track, clock.alive) if k.speed_out > k.speed_in]
     kick_rows = np.array([k.frame for k in kicks])
     col = be.column_of(track)
-    signs = idsse_signs(track)
+    signs = td.idsse_signs(track)
     shots = [(e.row, e.team) for e in events if "ShotAtGoal" in e.tags]
     window = round(SHOT_WINDOW_S * track.fps)
     every = np.flatnonzero(track.team >= 0)
@@ -243,6 +227,12 @@ def end_point(track: td.Tracking, s: Sample) -> np.ndarray:
     return np.clip((xy - centre) * s.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
 
 
+def scene_row(s: Sample) -> int:
+    """The row the end scenes read: the last one before the arrival. The outcome window starts at the arrival, so a
+    shot on the arrival row (a first-time shot) is never in the scene the features see."""
+    return max(s.end_row - 1, s.kick_row)
+
+
 _POSSESSION: dict[str, np.ndarray] = {}
 
 
@@ -255,43 +245,52 @@ def possession_rows(s: Sample, track: td.Tracking) -> np.ndarray:
             owner[poss == 1], owner[poss == 2] = 0, 1
         else:
             col = {pid: i for i, pid in enumerate(track.player_ids)}
-            for r in skillcorner_possessions(s.match_id):
+            for r in td.skillcorner_possessions(s.match_id):
                 if r["player_id"] in col:
                     owner[int(r["frame_start"]) : int(r["frame_end"]) + 1] = track.team[col[r["player_id"]]]
         _POSSESSION[s.match_id] = owner
     return _POSSESSION[s.match_id]
 
 
-def opponent_xt_gain(s: Sample, track: td.Tracking, point: np.ndarray, model: ValueModel) -> float:
-    """The secondary ``C`` outcome: the opponent's highest xT at the ball while they hold it within
-    ``SHOT_WINDOW_S`` after the interception, minus their xT at the interception point."""
+def opponent_cells(s: Sample, track: td.Tracking) -> np.ndarray:
+    """The xT cells (flat indices into the grid as the opponent reads it) the ball visits while the opponent holds it
+    within ``SHOT_WINDOW_S`` after the interception: the secondary ``C`` outcome is the best of them, per fold grid."""
     them = 1 - int(track.team[s.passer])
     hi = min(s.end_row + round(SHOT_WINDOW_S * track.fps), len(track.period) - 1)
     rows = np.arange(s.end_row, hi + 1)
     rows = rows[(track.period[rows] == track.period[s.end_row]) & (possession_rows(s, track)[rows] == them)]
-    start = float(xt_opp_at(model.xt, point[0], point[1]))
     ball = track.ball[rows, :2].astype(float)
     ball = ball[np.isfinite(ball).all(axis=1)]
-    if len(ball) == 0:
-        return 0.0
-    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
-    turned = (ball - centre) * s.sign + centre
-    return float(max(xt_opp_at(model.xt, turned[:, 0], turned[:, 1]).max() - start, 0.0))
+    out = np.zeros(XT_SHAPE[0] * XT_SHAPE[1], bool)
+    if len(ball):
+        centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+        turned = (ball - centre) * s.sign + centre
+        ix, iy = xt_cell(PITCH_X - turned[:, 0], PITCH_Y - turned[:, 1])
+        out[ix * XT_SHAPE[1] + iy] = True
+    return out
 
 
-def features(s: Sample, consts: EngineConstants, kin: dict, model: ValueModel) -> dict[str, float]:
+def opponent_xt_gain(xt: np.ndarray, x: np.ndarray, y: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """The secondary ``C`` outcome on grid ``xt``: the opponent's best xT over the visited ``cells`` ``(n, 96)`` minus
+    their xT at the interception point ``(x, y)``, at least 0."""
+    best = np.where(cells, np.asarray(xt).ravel()[None], -np.inf).max(axis=1)
+    return np.maximum(best - xt_opp_at(xt, x, y), 0.0)
+
+
+def features(s: Sample, consts: EngineConstants, kin: dict) -> dict:
     """The count (``DB`` or ``OOP``) and, for a pass, ``PC_att`` from each of the three scenes; for a turnover also
-    the opponent's xT gain."""
+    the cells of the opponent's xT gain. The end scenes are read at ``scene_row``."""
     track = load_track(s.source, s.match_id)
     point = end_point(track, s)
     t_end = (s.end_row - s.kick_row) / track.fps
+    t_scene = (scene_row(s) - s.kick_row) / track.fps
     at_kick = td.scene_at(track, s.kick_row, s.passer, s.sign, consts, kin).scene
     # The true scene keeps the passing team as attackers: ``scene_at`` takes its team from the column it is given.
     holder = s.end_col if s.kind == "pass" else s.passer
     scenes = {
         "frame": at_kick,
-        "constant_velocity": ConstantVelocityFuture(at_kick).at(t_end),
-        "true": td.scene_at(track, s.end_row, holder, s.sign, consts, kin).scene,
+        "constant_velocity": ConstantVelocityFuture(at_kick).at(t_scene),
+        "true": td.scene_at(track, scene_row(s), holder, s.sign, consts, kin).scene,
     }
     out = {"x": float(point[0]), "y": float(point[1]), "t_end": t_end}
     for name, scene in scenes.items():
@@ -302,14 +301,14 @@ def features(s: Sample, consts: EngineConstants, kin: dict, model: ValueModel) -
         else:
             out[f"count_{name}"] = attackers_out_of_position(scene, point, consts)
     if s.kind == "turnover":
-        out["xt_gain"] = opponent_xt_gain(s, track, point, model)
+        out["cells"] = opponent_cells(s, track)
     return out
 
 
 def _features_job(args) -> dict[str, float] | None:
-    s, consts, kin, model = args
+    s, consts, kin = args
     try:
-        return features(s, consts, kin, model)
+        return features(s, consts, kin)
     except (IndexError, ValueError):
         return None
 
@@ -319,14 +318,16 @@ def _features_job(args) -> dict[str, float] | None:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def cell_mean(x: np.ndarray, y: np.ndarray, count: np.ndarray, min_count: int = 30) -> np.ndarray:
-    """Per event, the mean count of its xT cell (the overall mean in a cell with fewer than ``min_count`` events)."""
+def cell_mean(x: np.ndarray, y: np.ndarray, count: np.ndarray, fit=None, min_count: int = 30) -> np.ndarray:
+    """Per event, the mean count of its xT cell over the ``fit`` rows (all by default; the overall mean of those rows
+    in a cell with fewer than ``min_count`` of them)."""
+    fit = np.ones(len(count), bool) if fit is None else fit
     ix, iy = xt_cell(x, y)
-    total = np.zeros((12, 8))
-    n = np.zeros((12, 8))
-    np.add.at(total, (ix, iy), count)
-    np.add.at(n, (ix, iy), 1)
-    means = np.where(n >= min_count, total / np.maximum(n, 1), count.mean())
+    total = np.zeros(XT_SHAPE)
+    n = np.zeros(XT_SHAPE)
+    np.add.at(total, (ix[fit], iy[fit]), count[fit])
+    np.add.at(n, (ix[fit], iy[fit]), 1)
+    means = np.where(n >= min_count, total / np.maximum(n, 1), count[fit].mean())
     return means[ix, iy]
 
 
@@ -371,20 +372,43 @@ def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int 
     return float(a), float(beta)
 
 
-def scores(kind: str, feats: dict[str, np.ndarray], scene: str, y: np.ndarray, model: ValueModel, cap: float):
-    """``beta`` and the per-event ``V`` (pass) or ``cost_opp`` (turnover) from one scene's count."""
+def value_base(kind: str, feats: dict[str, np.ndarray], scene: str, xt: np.ndarray):
+    """The base of ``V`` (``xT PC_att``) or ``cost_opp`` (``xT_opp``) on grid ``xt``, and the cell coordinates."""
     x, yy = feats["x"], feats["y"]
-    count = feats[f"count_{scene}"].astype(float)
     if kind == "pass":
-        cx, cy = x, yy
-        base = xt_at(model.xt, x, yy) * np.clip(feats[f"pc_{scene}"], 1e-6, 1.0)
-    else:
-        cx, cy = PITCH_X - x, PITCH_Y - yy
-        base = xt_opp_at(model.xt, x, yy)
-    _, beta = fit_beta(count - cell_mean(cx, cy, count), np.log(base), y.astype(float))
-    z = fit_cell_normalizer(cx, cy, count, beta)
-    ix, iy = xt_cell(cx, cy)
-    return beta, np.minimum(cap, 100 * base * np.exp(beta * count) / z[ix, iy])
+        return xt_at(xt, x, yy) * np.clip(feats[f"pc_{scene}"], 1e-6, 1.0), x, yy
+    return xt_opp_at(xt, x, yy), PITCH_X - x, PITCH_Y - yy
+
+
+def held_out_values(
+    kind: str, feats: dict[str, np.ndarray], scene: str, y: np.ndarray, groups: np.ndarray, grids: dict, cap: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per event, ``V`` (pass) or ``cost_opp`` (turnover) from one scene's count, with the xT grid, the cell means,
+    ``beta`` and ``Z`` all fitted without the event's match (``grids[match]`` is the grid fitted without it). Returns
+    the values and each fold's ``beta``."""
+    count = feats[f"count_{scene}"].astype(float)
+    out = np.empty(len(y))
+    betas = []
+    for m in np.unique(groups):
+        test = groups == m
+        train = ~test
+        base, cx, cy = value_base(kind, feats, scene, grids[m])
+        centred = count - cell_mean(cx, cy, count, train)
+        _, beta = fit_beta(centred[train], np.log(base[train]), y[train].astype(float))
+        z = fit_cell_normalizer(cx[train], cy[train], count[train], beta)
+        ix, iy = xt_cell(cx[test], cy[test])
+        out[test] = np.minimum(cap, 100 * base[test] * np.exp(beta * count[test]) / z[ix, iy])
+        betas.append(beta)
+    return out, np.array(betas)
+
+
+def held_out_gain(feats: dict[str, np.ndarray], groups: np.ndarray, grids: dict) -> np.ndarray:
+    """The secondary ``C`` outcome of each turnover on the grid fitted without its match."""
+    out = np.empty(len(groups))
+    for m in np.unique(groups):
+        test = groups == m
+        out[test] = opponent_xt_gain(grids[m], feats["x"][test], feats["y"][test], feats["cells"][test])
+    return out
 
 
 def fast_auc(score: np.ndarray, y: np.ndarray) -> float:
@@ -446,18 +470,20 @@ def decide(
     feats: dict[str, np.ndarray],
     y: np.ndarray,
     groups: np.ndarray,
-    model: ValueModel,
+    grids: dict,
     cap: float,
     secondary: np.ndarray | None = None,
     draws: int = BOOTSTRAP_DRAWS,
 ) -> dict:
-    """The oracle result of one term: ``beta`` per scene, AUC per scene for the shot outcome, the cluster-bootstrap
-    CIs against the frame, and go/no-go. ``secondary`` (a continuous outcome) is scored with the same ``beta`` and
-    reported only."""
-    fitted = {name: scores(kind, feats, name, y, model, cap) for name in SCENES}
-    scored = {name: fitted[name][1] for name in SCENES}
+    """The oracle result of one term: AUC per scene for the shot outcome on leave-one-match-out values, the
+    cluster-bootstrap CIs against the frame, and go/no-go. ``beta`` is summarized over the folds. ``secondary`` (a
+    continuous outcome) is scored with the same values and reported only."""
+    fitted = {name: held_out_values(kind, feats, name, y, groups, grids, cap) for name in SCENES}
+    scored = {name: fitted[name][0] for name in SCENES}
+    beta = {name: {"median": float(np.median(b)), "min": float(b.min()), "max": float(b.max())}
+            for name, (_, b) in fitted.items()}  # fmt: skip
     result = {"events": int(len(y)), "shots": int(y.sum()), "matches": int(np.unique(groups).size),
-              "beta": {name: fitted[name][0] for name in SCENES}, "primary": compare(scored, y, groups, draws)}  # fmt: skip
+              "beta_over_folds": beta, "primary": compare(scored, y, groups, draws)}  # fmt: skip
     result["go"] = bool(result["primary"]["gain_true"]["ci"][0] > 0)
     if secondary is not None:
         result["secondary"] = compare(scored, secondary, groups, draws)
@@ -478,8 +504,11 @@ SHAPES = {
 }
 
 
-def shape_columns(kind: str, feats: dict[str, np.ndarray], scenes: tuple[str, ...]) -> tuple[np.ndarray, list[str]]:
-    """Free covariates of a shape: per scene ``ln PC_att`` (passes only) and the count minus its xT-cell mean."""
+def shape_columns(
+    kind: str, feats: dict[str, np.ndarray], scenes: tuple[str, ...], fit=None
+) -> tuple[np.ndarray, list[str]]:
+    """Free covariates of a shape: per scene ``ln PC_att`` (passes only) and the count minus its xT-cell mean over the
+    ``fit`` rows (all by default)."""
     x, y = (feats["x"], feats["y"]) if kind == "pass" else (PITCH_X - feats["x"], PITCH_Y - feats["y"])
     cols, names = [], []
     for scene in scenes:
@@ -487,31 +516,48 @@ def shape_columns(kind: str, feats: dict[str, np.ndarray], scenes: tuple[str, ..
             cols.append(np.log(np.clip(feats[f"pc_{scene}"], 1e-6, 1.0)))
             names.append(f"gamma_{scene}")
         count = feats[f"count_{scene}"].astype(float)
-        cols.append(count - cell_mean(x, y, count))
+        cols.append(count - cell_mean(x, y, count, fit))
         names.append(f"beta_{scene}")
     return np.column_stack(cols), names
 
 
-def xt_offset(kind: str, feats: dict[str, np.ndarray], model: ValueModel) -> np.ndarray:
-    base = xt_at(model.xt, feats["x"], feats["y"]) if kind == "pass" else xt_opp_at(model.xt, feats["x"], feats["y"])
+def xt_offset(kind: str, feats: dict[str, np.ndarray], xt: np.ndarray) -> np.ndarray:
+    base = xt_at(xt, feats["x"], feats["y"]) if kind == "pass" else xt_opp_at(xt, feats["x"], feats["y"])
     return np.log(np.maximum(base, 1e-9))
 
 
+def held_out_offset(kind: str, feats: dict[str, np.ndarray], groups: np.ndarray, grids: dict) -> np.ndarray:
+    """``xt_offset`` of each event on the grid fitted without its match: the xT-alone score of a held-out match."""
+    out = np.empty(len(groups))
+    for m in np.unique(groups):
+        test = groups == m
+        out[test] = xt_offset(kind, feats, grids[m])[test]
+    return out
+
+
 def shape_scores(
-    kind: str, feats: dict[str, np.ndarray], scenes: tuple[str, ...], y: np.ndarray, groups: np.ndarray, model
+    kind: str,
+    feats: dict[str, np.ndarray],
+    scenes: tuple[str, ...],
+    y: np.ndarray,
+    groups: np.ndarray,
+    xt: np.ndarray,
+    grids: dict,
 ) -> tuple[dict[str, float], np.ndarray, np.ndarray]:
-    """The fitted coefficients, the in-sample logit, and the leave-one-match-out logit (each match scored by a fit on
-    the other matches)."""
+    """The fitted coefficients and the in-sample logit (grid ``xt``, all rows), and the leave-one-match-out logit:
+    each match scored by a fit on the other matches, with their grid and their cell means."""
     cols, names = shape_columns(kind, feats, scenes)
-    offset = xt_offset(kind, feats, model)
+    offset = xt_offset(kind, feats, xt)
     yf = y.astype(float)
     w = fit_offset_logistic(cols, offset, yf)
     inside = w[0] + cols @ w[1:] + offset
     held = np.empty(len(y))
     for g in np.unique(groups):
         test = groups == g
-        wg = fit_offset_logistic(cols[~test], offset[~test], yf[~test])
-        held[test] = wg[0] + cols[test] @ wg[1:] + offset[test]
+        cg, _ = shape_columns(kind, feats, scenes, ~test)
+        og = xt_offset(kind, feats, grids[g])
+        wg = fit_offset_logistic(cg[~test], og[~test], yf[~test])
+        held[test] = wg[0] + cg[test] @ wg[1:] + og[test]
     return dict(zip(names, (float(v) for v in w[1:]), strict=True)), inside, held
 
 
@@ -523,22 +569,30 @@ def _gain(a: np.ndarray, b: np.ndarray, y: np.ndarray, groups: np.ndarray, draws
 
 
 def shape_report(
-    kind: str, feats: dict[str, np.ndarray], y: np.ndarray, groups: np.ndarray, model, draws: int = BOOTSTRAP_DRAWS
+    kind: str,
+    feats: dict[str, np.ndarray],
+    y: np.ndarray,
+    groups: np.ndarray,
+    xt: np.ndarray,
+    grids: dict,
+    draws: int = BOOTSTRAP_DRAWS,
 ) -> dict:
     """Per shape: coefficients, concordance in-sample and leave-one-match-out, the gain over xT alone with its
-    cluster-bootstrap CI; then the PRD oracle rule (true against frame) on the free shape, both ways."""
-    xt_only = xt_offset(kind, feats, model)
-    out = {"xt_only": concordance(xt_only, y), "shapes": {}}
+    cluster-bootstrap CI; then the PRD oracle rule (true against frame) on the free shape, both ways. The held-out
+    numbers fit everything (grid, cell means, coefficients) without the scored match."""
+    xt_only = xt_offset(kind, feats, xt)
+    xt_held = held_out_offset(kind, feats, groups, grids)
+    out = {"xt_only": concordance(xt_only, y), "xt_only_held_out_match": concordance(xt_held, y), "shapes": {}}
     fitted = {}
     for name, scenes in SHAPES.items():
-        coef, inside, held = shape_scores(kind, feats, scenes, y, groups, model)
+        coef, inside, held = shape_scores(kind, feats, scenes, y, groups, xt, grids)
         fitted[name] = (inside, held)
         out["shapes"][name] = {
             "coef": coef,
             "concordance": concordance(inside, y),
             "concordance_held_out_match": concordance(held, y),
             "gain_over_xt": _gain(inside, xt_only, y, groups, draws),
-            "gain_over_xt_held_out_match": _gain(held, xt_only, y, groups, draws),
+            "gain_over_xt_held_out_match": _gain(held, xt_held, y, groups, draws),
         }
     rule = {}
     for way, k in (("in_sample", 0), ("held_out_match", 1)):
@@ -554,13 +608,13 @@ def shape_report(
 
 def run_shapes(out_dir: Path) -> dict:
     """``shape_report`` for ``V`` and ``C`` from the tables a full oracle run saved."""
-    model = ValueModel()
+    xt = fitted_xt_grid()
     report = {}
     for term, kind in (("V", "pass"), ("C", "turnover")):
         with np.load(out_dir / f"oracle_{term}.npz") as z:
             feats = {k: z[k] for k in z.files if k not in ("shot", "match")}
             y, groups = z["shot"].astype(bool), z["match"]
-        report[term] = shape_report(kind, feats, y, groups, model)
+        report[term] = shape_report(kind, feats, y, groups, xt, xt_fit.leave_one_out_grids())
         _say(f"{term} shapes: {json.dumps(report[term])}")
     (out_dir / "value_shapes.json").write_text(json.dumps(report, indent=1))
     return report
@@ -581,7 +635,7 @@ def corners_and_goals(source: str, match_id: str) -> tuple[int, int]:
         goals = [(e.row, e.team) for e in events if "SuccessfulShot" in e.tags]
     else:
         col = {pid: i for i, pid in enumerate(track.player_ids)}
-        rows = [r for r in skillcorner_possessions(match_id) if r["player_id"] in col]
+        rows = [r for r in td.skillcorner_possessions(match_id) if r["player_id"] in col]
         team = [int(track.team[col[r["player_id"]]]) for r in rows]
         # The first possession after a corner marks it: ``corner_for`` for the taking team, ``corner_against`` else.
         corners = [(int(r["frame_start"]), t if r["game_interruption_before"] == "corner_for" else 1 - t)
@@ -617,6 +671,15 @@ def _samples_job(args) -> tuple[list[Sample], Counter]:
     return idsse_samples(match_id, track) if source == "idsse" else skillcorner_samples(match_id, track)
 
 
+@cache
+def fold_kinematics() -> dict[str, dict]:
+    """Per calibration match, the group kinematics its events are read with: an IDSSE match gets the fit on the
+    other IDSSE matches; a SkillCorner match gets the fit on all of them (no SkillCorner match is in it)."""
+    out = {m: group_kinematics(tuple(k for k in td.IDSSE_MATCHES if k != m))[0] for m in td.IDSSE_MATCHES}
+    full = group_kinematics()[0]
+    return out | dict.fromkeys(td.SC_CALIBRATION, full)
+
+
 def fitted_engine() -> tuple[EngineConstants, dict]:
     fit = json.loads(FITTED.read_text())
     consts = fitted_constants(fit)
@@ -634,8 +697,9 @@ def main() -> None:
         run_shapes(args.out)
         return
     args.out.mkdir(parents=True, exist_ok=True)
-    consts, kin = fitted_engine()
-    model = ValueModel()
+    consts, _ = fitted_engine()
+    kin = fold_kinematics()
+    grids = xt_fit.leave_one_out_grids()
 
     matches = calibration_matches()
     with ProcessPoolExecutor(args.workers) as ex:
@@ -650,7 +714,7 @@ def main() -> None:
 
     jobs = sorted(samples, key=lambda s: s.match_id)
     with ProcessPoolExecutor(args.workers) as ex:
-        feats = list(ex.map(_features_job, [(s, consts, kin, model) for s in jobs], chunksize=64))
+        feats = list(ex.map(_features_job, [(s, consts, kin[s.match_id]) for s in jobs], chunksize=64))
     keep = [i for i, f in enumerate(feats) if f is not None]
     log["feature_failures"] = len(jobs) - len(keep)
     results = {}
@@ -660,7 +724,8 @@ def main() -> None:
         y = np.array([jobs[i].shot for i in rows])
         groups = np.array([jobs[i].match_id for i in rows])
         np.savez_compressed(args.out / f"oracle_{term}.npz", shot=y, match=groups, **table)
-        results[term] = decide(kind, table, y, groups, model, consts.value_cap, table.get("xt_gain"))
+        secondary = held_out_gain(table, groups, grids) if kind == "turnover" else None
+        results[term] = decide(kind, table, y, groups, grids, consts.value_cap, secondary)
         results[term]["by_source"] = dict(Counter(jobs[i].source for i in rows))
         _say(f"{term}: {json.dumps(results[term])}")
     log["results"] = results
@@ -669,7 +734,9 @@ def main() -> None:
     log["rule"] = {"bootstrap_draws": BOOTSTRAP_DRAWS, "confidence": CONFIDENCE, "shot_window_s": SHOT_WINDOW_S,
                    "bootstrap": "whole matches resampled (cluster bootstrap)",
                    "go": "true-frame AUC minus frame-at-the-pass AUC, bootstrap CI lower bound > 0",
-                   "secondary_C": "opponent xT gain within 10 s, Harrell's C, reported only"}  # fmt: skip
+                   "secondary_C": "opponent xT gain within 10 s, Harrell's C, reported only",
+                   "folds": "xT grid, kinematic priors, cell means, beta and Z fitted without the scored match",
+                   "end_scene_row": "one row before the arrival; the outcome window starts at the arrival"}  # fmt: skip
     (args.out / "oracle.json").write_text(json.dumps(log, indent=1))
     (args.out / "samples.json").write_text(json.dumps([asdict(s) for s in jobs]))
 

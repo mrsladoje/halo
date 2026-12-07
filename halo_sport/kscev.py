@@ -226,6 +226,23 @@ def fitted_xt_grid() -> np.ndarray:
     return np.array(_fitted_xt_values()).reshape(XT_SHAPE)
 
 
+SCENE_FEATURES = (
+    "db",
+    "def_goal_side",
+    "nearest_def",
+    "closing_speed",
+    "space_5m",
+    "space_10m",
+    "att_ahead",
+    "def_bypassed",
+    "receiver_to_goal",
+    "line_height",
+    "def_depth",
+    "def_width",
+)
+POINT_FEATURES = ("goal_distance", "goal_angle")
+
+
 @dataclass(frozen=True)
 class ValueModel:
     """xT grid and the per-cell normalizers ``Z_v`` and ``Z_c`` of the defence-shape terms."""
@@ -1197,6 +1214,107 @@ def pitch_control_disc(scene: Scene, point: np.ndarray, consts: EngineConstants)
     t_att = reach_time(scene.attackers, pts, consts.reaction).min(axis=0)
     t_def = reach_time(scene.defenders, pts, consts.reaction).min(axis=0)
     return float(_PC_DISC_WEIGHTS @ _logistic(t_def - t_att, consts.timing_scale))
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Scene features (the scene-value model reads these)
+# --------------------------------------------------------------------------------------------------------------------
+
+CONE_HALF_ANGLE = math.radians(30.0)
+CONE_ANGLES = np.linspace(-CONE_HALF_ANGLE, CONE_HALF_ANGLE, 5)
+GOAL_CENTRE = np.array([PITCH_X, GOAL_Y])
+
+
+def cone_points(point: np.ndarray, radius: float) -> np.ndarray:
+    """Points of the cone from ``point`` toward the goal centre, every 2.5 m out to ``radius``."""
+    ahead = GOAL_CENTRE - point
+    base = math.atan2(ahead[1], ahead[0])
+    dists = np.arange(2.5, radius + 1e-9, 2.5)
+    ang = base + CONE_ANGLES
+    pts = point + dists[:, None, None] * np.stack([np.cos(ang), np.sin(ang)], axis=-1)[None]
+    return np.clip(pts.reshape(-1, 2), (0.0, 0.0), (PITCH_X, PITCH_Y))
+
+
+def space_ahead(scene: Scene, point: np.ndarray, radius: float, consts: EngineConstants) -> float:
+    """The share of the cone toward goal that our fastest player reaches before theirs."""
+    pts = cone_points(point, radius)
+    t_att = reach_time(scene.attackers, pts, consts.reaction).min(axis=0)
+    if len(scene.defenders) == 0:
+        return 1.0
+    t_def = reach_time(scene.defenders, pts, consts.reaction).min(axis=0)
+    return float(np.mean(t_att < t_def))
+
+
+def point_features(point: np.ndarray) -> dict[str, float]:
+    dx, dy = PITCH_X - point[0], abs(point[1] - GOAL_Y)
+    angle = math.atan2(2 * GOAL_HALF_WIDTH * dx, dx * dx + dy * dy - GOAL_HALF_WIDTH**2) % math.pi
+    return {"goal_distance": float(math.hypot(dx, dy)), "goal_angle": float(angle)}
+
+
+def scene_features_many(
+    scene: Scene, points: np.ndarray, receivers: np.ndarray, kick_x: float, budget, consts: EngineConstants
+) -> np.ndarray:
+    """The ``SCENE_FEATURES`` columns ``(m, 12)`` at each of ``points`` ``(m, 2)`` for the team attacking towards
+    ``x = PITCH_X``: ``receivers[j]`` is its player who gets the ball at point ``j``, ``kick_x`` where the ball was
+    kicked, and ``budget`` (scalar or ``(m,)``) the DefendersBeaten time. Reach times run in one batch per team."""
+    pts = np.asarray(points, float).reshape(-1, 2)
+    m = len(pts)
+    dfn, att = scene.defenders, scene.attackers
+    field_rows = np.flatnonzero(~dfn.is_gk)
+    pos, vel = dfn.pos[field_rows], dfn.vel[field_rows]
+    k = len(pos)
+    out = np.zeros((m, len(SCENE_FEATURES)))
+    col = {name: j for j, name in enumerate(SCENE_FEATURES)}
+    to_goal = GOAL_CENTRE - pts
+    to_goal /= np.maximum(np.hypot(to_goal[:, 0], to_goal[:, 1]), 1e-9)[:, None]
+    out[:, col["receiver_to_goal"]] = np.sum(att.vel[np.asarray(receivers, int)] * to_goal, axis=1)
+    out[:, col["att_ahead"]] = np.sum(att.pos[:, 0][None] > pts[:, :1], axis=1)
+    cones = np.stack([cone_points(p, 10.0) for p in pts])  # the first 10 points of each are its 5 m cone
+    t_att = reach_time(att, cones, consts.reaction).min(axis=0)
+    t_def = reach_time(dfn, cones, consts.reaction).min(axis=0) if len(dfn) else np.full_like(t_att, np.inf)
+    ours = t_att < t_def
+    out[:, col["space_5m"]] = ours[:, : len(CONE_ANGLES) * 2].mean(axis=1)
+    out[:, col["space_10m"]] = ours.mean(axis=1)
+    if k == 0:
+        out[:, col["nearest_def"]] = 50.0
+        out[:, col["line_height"]] = 0.0
+        return out
+    gap = pts[:, None] - pos[None]
+    dist = np.hypot(gap[..., 0], gap[..., 1])
+    near = np.argmin(dist, axis=1)
+    rows = np.arange(m)
+    out[:, col["nearest_def"]] = dist[rows, near]
+    out[:, col["closing_speed"]] = np.sum(vel[near] * gap[rows, near], axis=1) / np.maximum(dist[rows, near], 1e-9)
+    sides = [goal_side_targets(pos, p, consts.goal_side_margin) for p in pts]
+    inside = np.stack([a for a, _ in sides])
+    targets = np.stack([t for _, t in sides])
+    out[:, col["def_goal_side"]] = inside.sum(axis=1)
+    who = np.tile(field_rows, m)
+    times = reach_time_pairs(dfn, who, targets.reshape(-1, 2), consts.reaction).reshape(m, k)
+    out[:, col["db"]] = np.sum(~inside & (times > np.asarray(budget, float).reshape(-1, 1)), axis=1)
+    out[:, col["def_bypassed"]] = np.sum((pos[:, 0][None] > kick_x) & (pos[:, 0][None] < pts[:, :1]), axis=1)
+    out[:, col["line_height"]] = PITCH_X - np.sort(pos[:, 0])[-4:].mean()
+    out[:, col["def_depth"]] = np.ptp(pos[:, 0])
+    out[:, col["def_width"]] = np.std(pos[:, 1])
+    return out
+
+
+def scene_features(
+    scene: Scene, point: np.ndarray, receiver: int, kick_x: float, budget: float, consts: EngineConstants
+) -> dict[str, float]:
+    """``scene_features_many`` at one point, by name."""
+    row = scene_features_many(scene, np.asarray(point, float)[None], np.array([receiver]), kick_x, budget, consts)
+    return dict(zip(SCENE_FEATURES, row[0].tolist(), strict=True))
+
+
+def handed_over(scene: Scene, holder: int) -> Scene:
+    """The scene seen by the defending team: teams swapped and turned by a half-turn; ``holder`` indexes the new
+    attackers."""
+
+    def turn(team: Team) -> Team:
+        return replace(team, pos=np.array([PITCH_X, PITCH_Y]) - team.pos, vel=-team.vel)
+
+    return Scene(turn(scene.defenders), turn(scene.attackers), holder)
 
 
 def pass_value(

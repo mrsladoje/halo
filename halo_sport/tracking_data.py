@@ -157,13 +157,29 @@ def _sc_dir(match_id: str) -> Path:
     return SKILLCORNER / "matches" / match_id
 
 
+def skillcorner_pitch(match_id: str) -> tuple[float, float]:
+    """The match's pitch length and width in metres (104 to 106 by 68 across the SkillCorner matches)."""
+    meta = json.loads((_sc_dir(match_id) / f"{match_id}_match.json").read_text())
+    return float(meta["pitch_length"]), float(meta["pitch_width"])
+
+
+def skillcorner_xy(match_id: str, x, y) -> tuple[np.ndarray, np.ndarray]:
+    """SkillCorner coordinates (metres from the centre spot, on the match's own pitch) on the ``PITCH_X`` by
+    ``PITCH_Y`` pitch: each axis is scaled so the goal lines and touchlines land on its edges."""
+    length, width = skillcorner_pitch(match_id)
+    return (np.asarray(x, float) / length + 0.5) * PITCH_X, (np.asarray(y, float) / width + 0.5) * PITCH_Y
+
+
 def skillcorner_tracking(match_id: str) -> Tracking:
-    """SkillCorner tracking from the cache, parsing ``*_tracking_extrapolated.jsonl`` on the first call."""
-    cached = CACHE / f"skillcorner_{match_id}.npz"
+    """SkillCorner tracking from the cache, parsing ``*_tracking_extrapolated.jsonl`` on the first call. Positions
+    are scaled to the ``PITCH_X`` by ``PITCH_Y`` pitch (``skillcorner_xy``), so velocities taken from them are too."""
+    cached = CACHE / f"skillcorner_{match_id}_{PITCH_X:g}x{PITCH_Y:g}.npz"
     if cached.exists():
         return Tracking.load(cached)
     meta = json.loads((_sc_dir(match_id) / f"{match_id}_match.json").read_text())
-    half_x, half_y = meta["pitch_length"] / 2, meta["pitch_width"] / 2
+    length, width = skillcorner_pitch(match_id)
+    sx, sy = PITCH_X / length, PITCH_Y / width
+    half_x, half_y = length / 2, width / 2
     home = meta["home_team"]["id"]
     players = list(meta["players"])
     rows = [json.loads(line) for line in (_sc_dir(match_id) / f"{match_id}_tracking_extrapolated.jsonl").open()]
@@ -182,10 +198,10 @@ def skillcorner_tracking(match_id: str) -> Tracking:
         period[i] = row["period"] or 0
         b = row["ball_data"]
         if b["x"] is not None:
-            ball[i] = (b["x"] + half_x, b["y"] + half_y, b["z"] or 0.0)
+            ball[i] = ((b["x"] + half_x) * sx, (b["y"] + half_y) * sy, b["z"] or 0.0)
         for p in row["player_data"]:
             j = col[p["player_id"]]
-            pos[i, j] = (p["x"] + half_x, p["y"] + half_y)
+            pos[i, j] = ((p["x"] + half_x) * sx, (p["y"] + half_y) * sy)
             detected[i, j] = bool(p["is_detected"])
     acronym = [p["player_role"]["acronym"] for p in players]
     track = Tracking(
@@ -208,6 +224,13 @@ def skillcorner_tracking(match_id: str) -> Tracking:
     )
     track.save(cached)
     return track
+
+
+def skillcorner_possessions(match_id: str) -> list[dict]:
+    """The ``player_possession`` rows of a SkillCorner dynamic-events file, in time order."""
+    with (_sc_dir(match_id) / f"{match_id}_dynamic_events.csv").open() as f:
+        rows = [r for r in csv.DictReader(f) if r["event_type"] == "player_possession"]
+    return sorted(rows, key=lambda r: int(r["frame_start"]))
 
 
 def skillcorner_passes(match_id: str, track: Tracking) -> list[RealPass]:
@@ -299,7 +322,8 @@ def _idsse_file(kind: str, match: str) -> Path:
 
 
 def _idsse_roster(match: str) -> tuple[str, dict[str, tuple[str, str]]]:
-    """The home team's ID and, per player ID, his team ID and playing position, from the match information."""
+    """The home team ID and ``PersonId -> (TeamId, PlayingPosition)`` of every rostered player; referees are not in
+    it."""
     info = ET.parse(_idsse_file("02_01", match)).getroot()
     roster = {
         p.get("PersonId"): (t.get("TeamId"), p.get("PlayingPosition", ""))
@@ -309,18 +333,19 @@ def _idsse_roster(match: str) -> tuple[str, dict[str, tuple[str, str]]]:
     return info.find(".//General").get("HomeTeamId"), roster
 
 
-def _idsse_teams(people: np.ndarray, home: str, roster: dict[str, tuple[str, str]]) -> np.ndarray:
-    """0 home, 1 away, -1 for a tracked person outside both squads (the referees), as SkillCorner marks them."""
+def _idsse_teams(people, home: str, roster: dict[str, tuple[str, str]]) -> np.ndarray:
+    """0 home, 1 away, -1 for a tracked person who is not rostered (a referee)."""
     return np.array([-1 if p not in roster else 0 if roster[p][0] == home else 1 for p in people], np.int8)
 
 
 def idsse_tracking(match: str) -> Tracking:
-    """IDSSE positions from the cache, parsing the raw position XML (about 400 MB) with ``iterparse`` on first use."""
+    """IDSSE positions from the cache, parsing the raw position XML (about 400 MB) with ``iterparse`` on first use.
+    Teams always come from the roster, so referees keep team -1 also in a cache written before that rule."""
     cached = CACHE / f"idsse_{match}.npz"
     home, roster = _idsse_roster(match)
     if cached.exists():
         track = Tracking.load(cached)
-        track.team = _idsse_teams(track.player_ids, home, roster)
+        track.team = _idsse_teams(track.player_ids.tolist(), home, roster)
         return track
 
     sets: list[tuple[str, str, str, np.ndarray, np.ndarray]] = []
@@ -364,12 +389,24 @@ def idsse_tracking(match: str) -> Tracking:
         pos=pos,
         detected=~np.isnan(pos[..., 0]),
         player_ids=np.array(people),
-        team=_idsse_teams(np.array(people), home, roster),
+        team=_idsse_teams(people, home, roster),
         is_gk=group == "goalkeeper",
         group=group,
     )
     track.save(cached)
     return track
+
+
+def idsse_signs(track: Tracking) -> dict[tuple[int, int], int]:
+    """``(period, team) -> sign``: a team whose goalkeeper stands in the left half attacks towards ``x = 105``."""
+    out = {}
+    for period in (1, 2):
+        rows = track.period == period
+        for team in (0, 1):
+            gk = np.flatnonzero(track.is_gk & (track.team == team))
+            x = np.nanmean(track.pos[rows][:, gk, 0])
+            out[(period, team)] = 1 if x < PITCH_X / 2 else -1
+    return out
 
 
 # --------------------------------------------------------------------------------------------------------------------
