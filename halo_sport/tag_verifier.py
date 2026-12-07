@@ -29,8 +29,8 @@ from halo_sport.kscev import (
     Team,
     attackers_out_of_position,
     candidate_launches,
-    defenders_beaten,
     evaluate_passes,
+    goal_side_targets,
     pitch_control_disc,
     reach_time_pairs,
     solved_launches,
@@ -46,6 +46,22 @@ class Disagreement:
     field: str
     expected: str
     written: str
+
+
+def _bypassed(scene: Scene, arrival: np.ndarray, time: float, consts) -> int:
+    """One defender at a time: between the ball and ``arrival`` along the pitch at the kick, and not goal-side of
+    ``arrival`` by ``time``."""
+    n = 0
+    for i in range(len(scene.defenders.pos)):
+        if scene.defenders.is_gk[i]:
+            continue
+        q = scene.defenders.pos[i : i + 1]
+        after, target = goal_side_targets(q, arrival, consts.goal_side_margin)
+        if not scene.ball[0] < q[0, 0] < arrival[0] or after[0]:
+            continue
+        t = float(reach_time_pairs(scene.defenders, np.array([i]), target, consts.reaction)[0])
+        n += t > time
+    return n
 
 
 def _parse(target: str) -> tuple[list[tuple], tuple, int]:
@@ -155,7 +171,7 @@ def expected_tags(scene, option, label, key_c: float, names: list[str], consts) 
     t_recv = float(reach_time_pairs(scene.attackers, np.array([receiver]), arrival[None], consts.reaction)[0])
     t_contest[-1] = max(t_contest[-1], t_recv)
     j, margin = _tightest(scene, path[: k_arr + 1, :2], path[: k_arr + 1, 2], t_contest, consts)
-    beaten = defenders_beaten(scene, arrival, label.arrival_time, consts)
+    beaten = _bypassed(scene, arrival, label.arrival_time, consts)
     control = pitch_control_disc(scene, arrival, consts)
     upside = f"high:{beaten}" if beaten >= 1 else ("open" if control >= OPEN_CONTROL else "low")
     if label.offside:
@@ -211,7 +227,8 @@ def verify(decision, row: dict, engine) -> list[Disagreement]:
         agent = line[1].split(":")[0]
         if ":" in line[1] and agent not in decision.ids:
             out.append(Disagreement(k + 1, "obstacle agent listed", "listed", agent))
-        p, v, c = f"{key.p:.2f}", f"{key.v:.1f}", f"{key.c:.1f}"
+        p, v, c = (f"{x:.{d}f}".replace("-0.0", "0.0") if f"{x:.{d}f}" in ("-0.0", "-0.00") else f"{x:.{d}f}"
+                   for x, d in ((key.p, 2), (key.v, 1), (key.c, 1)))  # fmt: skip
         ev = Fraction(p) * Fraction(v) - (1 - Fraction(p)) * Fraction(c)
         for field, w, got in (("p", p, line[4]), ("v", v, line[5]), ("c", c, line[6]), ("ev", _fmt2s(ev), line[7])):
             if w != got:
@@ -229,5 +246,6 @@ def verify(decision, row: dict, engine) -> list[Disagreement]:
 
 
 def _fmt2s(x: Fraction) -> str:
-    sign = "-" if x < 0 else ""
-    return sign + _fmt2(abs(x))
+    """Signed, two decimals; a value that rounds to zero prints ``0.00``, never ``-0.00``."""
+    body = _fmt2(abs(x))
+    return ("-" if x < 0 and body != "0.00" else "") + body

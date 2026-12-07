@@ -2,7 +2,7 @@
 scene, the scene the prompt shows (shown positions and speeds; a player stands still when speeds are hidden).
 
 The tags name the engine's own drivers: ``obstacle`` the tightest opponent on the ball's path (the time margin behind
-``P``), ``upside`` the defenders beaten and pitch control at the arrival (the terms of ``V``), ``downside`` the players
+``P``), ``upside`` the goal-side defenders the pass bypasses and pitch control at the arrival (the terms of ``V``), ``downside`` the players
 out of position where the ball is most likely lost (the term of ``C``), or a restart.
 """
 
@@ -26,11 +26,12 @@ from halo_sport.kscev import (
     attackers_out_of_position,
     candidate_launches,
     defender_can_play,
-    defenders_beaten,
     evaluate_passes,
+    goal_side_targets,
     pick_launch,
     pitch_control_disc,
     reach_time,
+    reach_time_pairs,
     solved_launches,
 )
 
@@ -99,7 +100,9 @@ def nominal_pass(scene: Scene, option: Option, consts: EngineConstants) -> Nomin
     return NominalPass(placed.pos[k], int(out.receiver[k]), int(out.arrival[k]), bool(out.offside[k]), full)
 
 
-def _margins(scene: Scene, xy: np.ndarray, z: np.ndarray, t_contest: np.ndarray, consts: EngineConstants) -> np.ndarray:
+def _margins(
+    scene: Scene, xy: np.ndarray, z: np.ndarray, t_contest: np.ndarray, consts: EngineConstants
+) -> np.ndarray:
     """Per defender, the smallest ``t_defender - t_contest`` over the path points he may play (``inf`` when none)."""
     dfn = scene.defenders
     if len(dfn) == 0:
@@ -122,6 +125,17 @@ def _obstacle(margins: np.ndarray, names: list[str]) -> tuple[str, int | None, f
     return f"{names[j]}:{format_dt(float(margins[j]))}s", j, float(margins[j])
 
 
+def bypassed(scene: Scene, arrival: np.ndarray, time: float, consts: EngineConstants) -> int:
+    """Perceived outfield opponents the pass takes out of the game (packing): between the ball and the arrival along
+    the pitch at the kick, and unable to get goal-side of ``arrival`` within ``time`` seconds (PRD §6.3 ``high:<n>``).
+    A back or square pass bypasses nobody, however many opponents stand wide of its arrival."""
+    dfn = scene.defenders
+    before = (dfn.pos[:, 0] > scene.ball[0]) & (dfn.pos[:, 0] < arrival[0])
+    after, targets = goal_side_targets(dfn.pos, arrival, consts.goal_side_margin)
+    times = np.where(after, 0.0, reach_time_pairs(dfn, np.arange(len(dfn)), targets, consts.reaction))
+    return int(np.sum(~dfn.is_gk & before & (times > time)))
+
+
 def pass_tags(scene: Scene, option: Option, names: list[str], consts: EngineConstants) -> OptionTags:
     """Tags of a pass on the perceived ``scene``. ``rule_block`` when the engine's receiver is offside (the scene
     carries the rule: no offside line, no offside); the failure is then a free kick, ``dead``."""
@@ -136,7 +150,7 @@ def pass_tags(scene: Scene, option: Option, names: list[str], consts: EngineCons
     t_contest[-1] = max(t_contest[-1], t_receiver)
     obstacle, blocker, margin = _obstacle(_margins(scene, xy, z, t_contest, consts), names)
     arrival = xy[-1]
-    beaten = defenders_beaten(scene, arrival, float(SAMPLE_TIMES[k]), consts)
+    beaten = bypassed(scene, arrival, float(SAMPLE_TIMES[k]), consts)
     control = pitch_control_disc(scene, arrival, consts)
     upside = f"high:{beaten}" if beaten >= 1 else ("open" if control >= OPEN_CONTROL else "low")
     if nominal.offside:

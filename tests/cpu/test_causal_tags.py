@@ -157,7 +157,9 @@ def test_unperceived_players_change_no_prompt_byte_and_no_tag(seed):
         dfn[i], dfn_v[i] = behind(i), rng.normal(0, 3, 2)
     changed = Frame(att, att_v, dfn, dfn_v, 0, None, frame.def_gk, past_att_pos=None, past_def_pos=None)
     options = _options(frame)
-    prompt_opts = [PromptOption("goal" if o.aim is None else f"T{k}", o.aim, o.ball_type) for k, o in enumerate(options)]
+    prompt_opts = [
+        PromptOption("goal" if o.aim is None else f"T{k}", o.aim, o.ball_type) for k, o in enumerate(options)
+    ]
     for f_a, f_b in ((frame, changed),):
         pa, ia, ta = _decision(f_a, seed, options)
         pb, ib, tb = _decision(f_b, seed, options)
@@ -178,3 +180,22 @@ def test_perceived_scene_lists_only_perceived_players_and_stands_still_with_hidd
     assert len(scene.attackers) + len(scene.defenders) == 1 + len(perception.players)
     assert not np.any(scene.attackers.vel) and not np.any(scene.defenders.vel)
     assert perceived_scene(perception, offside=False).offside_line == math.inf
+
+
+def test_a_back_pass_bypasses_nobody_however_many_opponents_stand_wide():
+    # Passer at (60, 34) with a high press around him; the pass goes back to (35, 34).
+    att = _team([(60, 34), (35, 34), (40, 10)], np.zeros((3, 2)))
+    press = [(62.0, 30.0), (62.0, 38.0), (55.0, 20.0), (55.0, 48.0), (45.0, 10.0), (45.0, 58.0)]
+    dfn = _team([*press, (80.0, 34.0), (103.5, 34.0)], np.zeros((8, 2)), gk=7)
+    tags = pass_tags(Scene(att, dfn, 0), Option("ground", (35.0, 34.0)), NAMES, ENGINE.consts)
+    assert tags.beaten == 0
+    assert not tags.upside.startswith("high:")
+
+
+def test_a_pass_through_a_line_counts_the_goal_side_defenders_it_takes_out():
+    # Two midfielders goal-side of the ball at x = 58, standing still; a ground pass to a teammate in behind at 75.
+    att = _team([(50, 34), (75, 34), (40, 10)], np.zeros((3, 2)))
+    dfn = _team([(58.0, 28.0), (58.0, 40.0), (95.0, 10.0), (95.0, 58.0), (103.5, 34.0)], np.zeros((5, 2)), gk=4)
+    tags = pass_tags(Scene(att, dfn, 0), Option("ground", (75.0, 34.0)), NAMES, ENGINE.consts)
+    assert tags.beaten == 2
+    assert tags.upside == "high:2"
