@@ -13,6 +13,7 @@ import math
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -23,6 +24,7 @@ from halo_sport import tracking_data as td
 from halo_sport.causal_tags import OptionTags, option_tags, perceived_scene
 from halo_sport.decision import (
     ATTACKERS,
+    DEFENDERS,
     LAYOUTS,
     Frame,
     KeyLabel,
@@ -37,7 +39,7 @@ from halo_sport.decision import (
     render_layout,
 )
 from halo_sport.gate1a_movement import decision_frame, label_engine, load_events, metres_per_unit, query_at, track
-from halo_sport.kscev import Option
+from halo_sport.kscev import Option, offside_mask
 from halo_sport.options import SHOT, SPACE, decision_options
 from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
 
@@ -243,8 +245,9 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
                 ) -> Decision | None:  # fmt: skip
     """``label`` of a given true ``frame`` at moment ``m`` (counterfactual twins and the hidden-fact sweep)."""
     rng = np.random.default_rng(seed)
+    rule = rng.random()  # drawn even when ``offside`` is given, so a rule toggle keeps every other draw
     if offside is None:
-        offside = bool(rng.random() >= NO_OFFSIDE_SHARE)
+        offside = bool(rule >= NO_OFFSIDE_SHARE)
     perception = perceive(frame, rng, consts)
     ids = assign_ids(perception, rng)
     scene = perceived_scene(perception, offside)
@@ -291,6 +294,191 @@ def drop_counts(reasons: list[str | None], balance_dropped: int = 0) -> dict[str
     n = max(1, len(reasons))
     counts = {f: sum(r == f for r in reasons) for f in FILTERS} | {BALANCE_CAP: balance_dropped}
     return {f: {"count": c, "share": c / n} for f, c in counts.items()}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Counterfactual intervention pairs (PRD §6.2)
+# ---------------------------------------------------------------------------------------------------------------------
+
+PAIR_ATTEMPT_SHARE = 0.09  # kept base rows that try a counterfactual twin (DEFAULT: about 15% of rows in pairs)
+BLOCKER_SHIFT_M = 3.0  # (DEFAULT)
+OFFSIDE_SHIFT_M = 4.0  # clears the 3.0 m tolerance (DEFAULT)
+CLOSING_FACTORS = (2.0, 0.5)
+MIN_CLOSING_SPEED = 0.5  # m/s: a slower closing speed is not doubled or halved
+TWIN_TRIES = 6  # relabellings per base in search of a choice-flipping twin (DEFAULT)
+MIN_EV_CHANGE = 1e-3  # a twin whose labels do not move teaches nothing
+INTERVENTIONS = ("blocker_shift", "closing_speed", "offside_line_shift", "offside_toggle")
+GOAL_CENTRE = (105.0, 34.0)
+
+
+Change = tuple[Frame, bool, "tuple[str, int] | None"]
+
+
+@dataclass(frozen=True)
+class Twin:
+    """A counterfactual twin of a base decision: one physical change of the true frame, relabelled."""
+
+    decision: Decision
+    intervention: str
+    player: tuple[str, int] | None  # the moved player (team, true index), None for the rule toggle
+    flips: bool  # the engine's best option changes
+
+
+def _lane(d: Decision, j: int) -> tuple[np.ndarray, np.ndarray]:
+    """Ball origin and aim of option ``j`` (the goal centre for a shot)."""
+    you = d.perception.you
+    aim = d.options[j].aim
+    return np.array([you.x, you.y]), np.array(GOAL_CENTRE if aim is None else aim, float)
+
+
+def _off_lane(point: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The vector from the nearest point of segment ``a``-``b`` to ``point``."""
+    ab = b - a
+    t = float(np.clip((point - a) @ ab / max(ab @ ab, 1e-9), 0.0, 1.0))
+    return point - (a + t * ab)
+
+
+def _seen_defenders(d: Decision) -> list:
+    """Currently seen opponents (focus or peripheral; a remembered one shows his scan, not his true state)."""
+    return [p for p in d.perception.players if p.team == DEFENDERS and p.age_s == 0]
+
+
+def _move_defender(frame: Frame, i: int, pos=None, vel=None) -> Frame:
+    def_pos, def_vel = frame.def_pos.copy(), frame.def_vel.copy()
+    if pos is not None:
+        def_pos[i] = np.clip(pos, 0.5, (104.5, 67.5))
+    if vel is not None:
+        def_vel[i] = vel
+    return replace(frame, def_pos=def_pos, def_vel=def_vel)
+
+
+def _lane_defender(d: Decision, j: int, into: bool):
+    """The currently seen defender to move for option ``j``: its obstacle (moved out of the lane), or the nearest
+    other seen defender (moved into it). Returns the defender and the vector from the lane to him, or ``None``."""
+    a, b = _lane(d, j)
+    defenders = [p for p in d.perception.players if p.team == DEFENDERS]
+    row = d.tags[j].blocker
+    blocker = None if row is None else defenders[row]
+    if not into:
+        if blocker is None or blocker.age_s > 0:
+            return None
+        return blocker, _off_lane(np.array([blocker.x, blocker.y]), a, b)
+    seen = [p for p in _seen_defenders(d) if p is not blocker]
+    if not seen:
+        return None
+    gaps = [_off_lane(np.array([p.x, p.y]), a, b) for p in seen]
+    k = int(np.argmin([np.hypot(*g) for g in gaps]))
+    return seen[k], gaps[k]
+
+
+def _lane_plan(d: Decision, rng: np.random.Generator) -> list[tuple[int, bool]]:
+    """(option, into) in the order to try: first the changes most likely to flip the choice (a defender into the
+    best option's lane, the runner-up's obstacle out of its lane), then the rest in a random order."""
+    order = list(np.argsort([-k.ev for k in d.keys]))
+    first = [(int(order[0]), True), (int(order[1]), False)]
+    rest = [(int(j), bool(x)) for j in rng.permutation(len(d.options)) for x in (False, True)]
+    return first + [r for r in rest if r not in first]
+
+
+def interventions(d: Decision, frame: Frame, kind: str, rng: np.random.Generator) -> Iterator[Change]:
+    """The single-variable interventions of one ``kind`` on the true ``frame`` of decision ``d``, most promising
+    first: each is the new frame, the offside rule and the moved player (none when the kind does not apply). ``blocker_shift`` moves an option's obstacle defender
+    ``BLOCKER_SHIFT_M`` out of its lane, or the nearest other defender up to that far into it; ``closing_speed``
+    doubles (into) or halves (out) such a defender's closing speed towards the lane; ``offside_line_shift`` moves the
+    defender who sets the offside line ``OFFSIDE_SHIFT_M`` along x (deeper when an option is offside, else higher);
+    ``offside_toggle`` switches the rule on a frame with an offside teammate."""
+    if kind in ("blocker_shift", "closing_speed"):
+        if kind == "closing_speed" and d.perception.speeds_hidden:
+            return  # the prompt shows no speed, so a speed change is not a shown fact
+        for j, into in _lane_plan(d, rng):
+            found = _lane_defender(d, j, into)
+            if found is None:
+                continue
+            player, gap = found
+            dist = float(np.hypot(*gap))
+            if dist < 1e-6:
+                continue
+            normal = gap / dist  # from the lane to the defender
+            i = player.index
+            if kind == "blocker_shift":
+                step = -min(BLOCKER_SHIFT_M, dist) if into else BLOCKER_SHIFT_M
+                if abs(step) < 0.5:
+                    continue
+                yield _move_defender(frame, i, pos=frame.def_pos[i] + step * normal), d.offside, (DEFENDERS, i)
+                continue
+            vel = frame.def_vel[i]
+            closing = -float(vel @ normal)
+            if closing < MIN_CLOSING_SPEED:
+                continue
+            factor = CLOSING_FACTORS[0] if into else CLOSING_FACTORS[1]
+            yield _move_defender(frame, i, vel=vel - (factor - 1) * closing * normal), d.offside, (DEFENDERS, i)
+        return
+    scene = perceived_scene(d.perception, True)
+    if kind == "offside_toggle":
+        if offside_mask(scene).any():
+            yield frame, not d.offside, None
+        return
+    if kind == "offside_line_shift":
+        seen = _seen_defenders(d)
+        if not d.offside or len(seen) < 2:
+            return
+        line = sorted(seen, key=lambda p: -p.x)[1]
+        if line.x < scene.ball[0]:
+            return  # the line is behind the ball, where no teammate can be offside
+        deeper = any(t.obstacle == "rule_block" for t in d.tags)
+        step = OFFSIDE_SHIFT_M if deeper else -OFFSIDE_SHIFT_M
+        i = line.index
+        yield _move_defender(frame, i, pos=frame.def_pos[i] + np.array([step, 0.0])), True, (DEFENDERS, i)
+        return
+    raise ValueError(f"unknown intervention {kind!r}")
+
+
+def only_shown_change(base: Decision, twin: Decision, player: tuple | None) -> bool:
+    """The twin shows the same options and the same players under the same IDs, and its prompt differs from the base
+    only in the moved player's shown values (in the same perception zone), or only in the rule line for the toggle."""
+    if twin.prompt_options != base.prompt_options:
+        return False
+    a, b = base.perception, twin.perception
+    if (a.you, a.view_deg, a.speeds_hidden) != (b.you, b.view_deg, b.speeds_hidden) or len(a.players) != len(
+        b.players
+    ):
+        return False
+    if [(p.team, p.index) for p in a.players] != [(q.team, q.index) for q in b.players]:
+        return False
+    if {n: (p.team, p.index) for n, p in base.ids.items()} != {n: (p.team, p.index) for n, p in twin.ids.items()}:
+        return False
+    changed = [(p, q) for p, q in zip(a.players, b.players, strict=True) if p != q]
+    if player is None:
+        return not changed and twin.offside != base.offside
+    if [(p.team, p.index) for p, _ in changed] != [player] or twin.offside != base.offside:
+        return False
+    p, q = changed[0]
+    return p.age_s == q.age_s == 0 and (p.pos_err == 0) == (q.pos_err == 0)
+
+
+def counterfactual(d: Decision, seed: int, consts: PerceptionConstants, rng: np.random.Generator) -> Twin | None:
+    """A kept twin of the kept base ``d``. The intervention kinds go in a random order; inside a kind the most
+    promising changes go first. A candidate twin (``label_frame`` with the same seed) must change only the shown
+    facts, move some label and pass every filter. The first twin that flips the best option wins; after
+    ``TWIN_TRIES`` relabellings the first valid twin is used."""
+    frame = true_frame(d.moment)
+    best = int(np.argmax([k.ev for k in d.keys]))
+    first, tries = None, 0
+    for kind in rng.permutation(INTERVENTIONS):
+        for new_frame, offside, player in interventions(d, frame, str(kind), rng):
+            if tries >= TWIN_TRIES:
+                return first
+            tries += 1
+            twin = label_frame(d.moment, new_frame, seed, consts, offside)
+            if twin is None or not only_shown_change(d, twin, player) or not keep(twin):
+                continue
+            if max(abs(x.ev - y.ev) for x, y in zip(d.keys, twin.keys, strict=True)) < MIN_EV_CHANGE:
+                continue  # the change reaches no label (an offside teammate no option aims at)
+            out = Twin(twin, str(kind), player, int(np.argmax([k.ev for k in twin.keys])) != best)
+            if out.flips:
+                return out
+            first = first or out
+    return first
 
 
 HIDDEN_SHARE = 0.15  # rows with hidden speeds (PerceptionConstants.hidden_speed_share)
@@ -414,8 +602,46 @@ def _job(args) -> dict:
         out |= {"kind": d.kind, "band": d.band, "g": d.g, "g_min": d.g_min, "hidden": d.perception.speeds_hidden,
                 "offside": d.offside, "options": len(d.options)}  # fmt: skip
     if out["kept"]:
-        out["row"] = render_row(d, LAYOUTS[seed % len(LAYOUTS)], seed)
+        layout = LAYOUTS[seed % len(LAYOUTS)]
+        out["rows"] = [render_row(d, layout, seed)]
+        pair_rng = np.random.default_rng([seed, 7])
+        if pair_rng.random() < PAIR_ATTEMPT_SHARE:
+            twin = counterfactual(d, seed, consts, pair_rng)
+            out["pair"] = None if twin is None else {"intervention": twin.intervention, "flips": twin.flips}
+            if twin is not None:
+                out["rows"].append(render_row(twin.decision, layout, seed))
+                pair_rows(out["rows"], twin)
+        out["seconds"] = time.perf_counter() - start
     return out
+
+
+def pair_rows(rows: list[dict], twin: Twin) -> None:
+    """Mark a base row and its twin row as one counterfactual pair: a shared ``pair_id`` and the base's ``group``
+    (the split key, shared with the mirror), so the pair always goes to the base's split."""
+    base, other = rows
+    pair_id = f"{base['id']}:pair"
+    other["id"] = f"{base['id']}:cf"
+    other["group"] = base["group"]
+    moved = None if twin.player is None else list(twin.player)
+    for row, role in ((base, "base"), (other, "twin")):
+        row |= {"pair_id": pair_id, "pair_role": role, "intervention": twin.intervention, "moved_player": moved,
+                "choice_flips": twin.flips}  # fmt: skip
+
+
+def pair_report(results: list[dict], rows: list[dict]) -> dict:
+    """Counterfactual pairs: attempts, twins built per intervention, the written pairs, their share of the written
+    rows and the share whose best option flips."""
+    tried = [r["pair"] for r in results if "pair" in r]
+    built = [t for t in tried if t is not None]
+    twins = [r for r in rows if r.get("pair_role") == "twin"]
+    return {
+        "attempted": len(tried),
+        "built": len(built),
+        "built_by_intervention": {k: sum(t["intervention"] == k for t in built) for k in INTERVENTIONS},
+        "written": len(twins),
+        "paired_row_share": 2 * len(twins) / max(1, len(rows)),
+        "choice_flip_share": sum(r["choice_flips"] for r in twins) / max(1, len(twins)),
+    }
 
 
 def engine_commit() -> str:
@@ -438,8 +664,7 @@ def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, s
     results, rows = [], []
     with ProcessPoolExecutor(workers) as ex:
         for r in ex.map(_job, jobs, chunksize=4):
-            if "row" in r:
-                rows.append(r.pop("row"))
+            rows += r.pop("rows", [])
             results.append(r)
             if len(results) % 50 == 0:
                 (out / "progress.txt").write_text(f"{len(results)} of {len(jobs)}\n")
@@ -464,6 +689,7 @@ def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, s
         "bands_kept": {b: sum(r["kept"] and r.get("band") == b for r in results) for b, _ in BANDS},
         "drops": drop_counts([r["dropped"] for r in results], capped),
         "rows_written": len(balanced),
+        "pairs": pair_report(results, balanced),
         "balance": balance_report(balanced),
         "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])),
     }
