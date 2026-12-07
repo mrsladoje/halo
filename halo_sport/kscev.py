@@ -44,6 +44,11 @@ SAMPLE_TIMES = np.arange(N_SAMPLES) * DT_SAMPLE
 
 _LOGISTIC_K = math.pi / math.sqrt(3.0)
 _SIM_RADIUS = 0.005
+_SIM_DT = 0.05
+_SIM_T_MAX = 60.0
+# A player within his stopping distance plus this many seconds at his speed of the target can run through it, where
+# the turning slices of the closed form err: he is stepped instead.
+_SIM_HORIZON = 0.5
 _NEVER = 1e6
 # Prune a player where his lower-bound reach time is this many timing scales after the ball (chance < 1e-4).
 _PRUNE_MARGIN = 5.5
@@ -376,57 +381,71 @@ def _logistic(dt: np.ndarray, scale: float) -> np.ndarray:
     return 0.5 + 0.5 * np.tanh((0.5 * _LOGISTIC_K / scale) * dt)
 
 
-def simulate_steps(here, v, target, dec_ratio, dt: float, radius: float, t_max: float) -> np.ndarray:
-    """Step the kinematic model for a batch, in units where top speed and maximum acceleration are 1.
+def _norm(x: np.ndarray) -> np.ndarray:
+    """Length of 2-vectors along the last axis."""
+    return np.sqrt(x[..., 0] * x[..., 0] + x[..., 1] * x[..., 1])
 
-    Each step brakes the velocity component that does not point at the target (at most ``dec_ratio``); once none is
-    left it accelerates towards the target (at most 1) up to top speed 1. Returns the time to come within ``radius``.
+
+def simulate_steps(
+    here, v, target, top_speed, max_acc, max_dec, dt: float, radius: float, t_max: float, handoff: float | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Step the kinematic model for a batch of players (per-row limits): each one's time to come within ``radius`` of
+    its target, and the position, velocity and time of the rows handed off.
+
+    Each step brakes the velocity component that does not point at the target (at most ``max_dec``); once none is
+    left it accelerates towards the target (at most ``max_acc``) up to ``top_speed``. Contact is checked along the
+    whole step, so a player who runs through the target while braking reaches it. With ``handoff``, a row that can
+    stop short of its target (stopping distance plus ``handoff`` seconds at its speed) leaves with time ``nan``.
     """
     here = np.array(here, float)
     v = np.array(v, float)
+    n = len(here)
     target = np.broadcast_to(np.asarray(target, float), here.shape)
-    dec_ratio = np.broadcast_to(np.asarray(dec_ratio, float), here.shape[:1])
-    out = np.full(len(here), np.inf)
-    active = np.arange(len(here))
+    top, acc, dec = (np.broadcast_to(np.asarray(x, float), (n,)) for x in (top_speed, max_acc, max_dec))
+    out = np.full(n, np.inf)
+    left_at = np.full(n, np.nan)
+    active = np.arange(n)
     t = 0.0
     while len(active) and t < t_max:
         p, vel, tgt = here[active], v[active], target[active]
         delta = tgt - p
-        dist = np.linalg.norm(delta, axis=1)
+        dist = _norm(delta)
         done = dist <= radius
         out[active[done]] = t
         keep = ~done
+        if handoff is not None and t > 0.0:
+            speed = _norm(vel)
+            leave = keep & (speed * speed / (2 * dec[active]) + speed * handoff < dist)
+            out[active[leave]] = np.nan
+            left_at[active[leave]] = t
+            keep &= ~leave
         active, p, vel, delta, dist = active[keep], p[keep], vel[keep], delta[keep], dist[keep]
         dhat = delta / dist[:, None]
-        u = np.sum(vel * dhat, axis=1)
-        good = np.maximum(u, 0.0)
+        good = np.maximum(np.sum(vel * dhat, axis=1), 0.0)
         bad = vel - good[:, None] * dhat
-        bad_speed = np.linalg.norm(bad, axis=1)
+        bad_speed = _norm(bad)
         braking = bad_speed > 1e-9
-        cut = np.minimum(bad_speed, dec_ratio[active] * dt)
+        cut = np.minimum(bad_speed, dec[active] * dt)
         new_v = np.where(
             braking[:, None],
             vel - bad / np.maximum(bad_speed, 1e-12)[:, None] * cut[:, None],
-            dhat * np.minimum(1.0, np.minimum(good, 1.0) + dt)[:, None],
+            dhat * np.minimum(top[active], np.minimum(good, top[active]) + acc[active] * dt)[:, None],
         )
-        step = np.linalg.norm(new_v, axis=1) * dt
-        arrive = ~braking & (step >= dist)
-        out[active[arrive]] = t + dist[arrive] / np.maximum(np.linalg.norm(new_v[arrive], axis=1), 1e-12)
-        here[active] = p + new_v * dt
+        # Closest approach to the target along this step's segment.
+        move = new_v * dt
+        frac = np.clip(np.sum(delta * move, axis=1) / np.maximum(np.sum(move * move, axis=1), 1e-24), 0.0, 1.0)
+        arrive = _norm(delta - move * frac[:, None]) <= radius
+        out[active[arrive]] = t + frac[arrive] * dt
+        here[active] = p + move
         v[active] = new_v
         active = active[~arrive]
         t += dt
-    return out
+    return out, here, v, left_at
 
 
 _TURN_SLICE = 0.15
 _FAR_DRIFT = 0.1
 _TURN_ROUNDS = 12
-
-
-def _norm(x: np.ndarray) -> np.ndarray:
-    """Length of 2-vectors along the last axis."""
-    return np.sqrt(x[..., 0] * x[..., 0] + x[..., 1] * x[..., 1])
 
 
 def reach_time(team: Team, points: np.ndarray, reaction: float) -> np.ndarray:
@@ -439,23 +458,12 @@ def reach_time(team: Team, points: np.ndarray, reaction: float) -> np.ndarray:
     return reach_time_pairs(team, who, targets, reaction).reshape((len(team),) + shape)
 
 
-def reach_time_pairs(team: Team, who: np.ndarray, targets: np.ndarray, reaction: float) -> np.ndarray:
-    """Closed-form time for player ``who[i]`` to reach ``targets[i]``.
-
-    After ``reaction`` the player has drifted with his velocity. He then brakes the velocity component that does not
-    point at the target (at most ``max_dec``) while keeping the part that does, in slices of ``_TURN_SLICE`` seconds
-    that aim again at the target after each slice (the drift can carry him past it). Last he accelerates towards the
-    point with ``max_acc`` up to ``top_speed``. ``simulate_reach_time`` steps the same model, and
-    ``tests/cpu/test_kscev.py`` bounds the difference.
-    """
-    goal = np.asarray(targets, float)
-    here = team.pos[who] + team.vel[who] * reaction
-    v = team.vel[who].copy()
-    vmax, acc, dec = team.top_speed[who], team.max_acc[who], team.max_dec[who]
-    elapsed = np.full(len(who), reaction)
+def _closed_form_reach(goal, here, v, vmax, acc, dec, start) -> np.ndarray:
+    """The turning slices, then the straight run, of ``reach_time_pairs`` for rows whose clock reads ``start``."""
+    elapsed = np.broadcast_to(np.asarray(start, float), (len(goal),)).copy()
     # The rows still turning, kept compact (goal, position, velocity, deceleration, time); a row is written back to
     # the full arrays when it stops turning.
-    active = np.arange(len(who))
+    active = np.arange(len(goal))
     g, h, vel, d, el = goal, here.copy(), v.copy(), dec, elapsed.copy()
     for _ in range(_TURN_ROUNDS):
         delta = g - h
@@ -493,6 +501,40 @@ def reach_time_pairs(team: Team, who: np.ndarray, targets: np.ndarray, reaction:
     return elapsed + np.where(remaining <= d_acc, t_short, t_long)
 
 
+def reach_time_pairs(team: Team, who: np.ndarray, targets: np.ndarray, reaction: float) -> np.ndarray:
+    """Time for player ``who[i]`` to reach ``targets[i]``.
+
+    After ``reaction`` the player has drifted with his velocity. He then brakes the velocity component that does not
+    point at the target (at most ``max_dec``) while keeping the part that does, in slices of ``_TURN_SLICE`` seconds
+    that aim again at the target after each slice (the drift can carry him past it). Last he accelerates towards the
+    point with ``max_acc`` up to ``top_speed``. A player who can run through the target before he stops
+    (``_SIM_HORIZON``) is stepped by ``simulate_steps``, which checks contact along every step; the rest use the
+    closed form, and ``tests/cpu/test_kscev.py`` bounds both against ``simulate_reach_time``.
+    """
+    goal = np.asarray(targets, float)
+    here = team.pos[who] + team.vel[who] * reaction
+    v = team.vel[who].copy()
+    vmax, acc, dec = team.top_speed[who], team.max_acc[who], team.max_dec[who]
+    speed = _norm(v)
+    near = speed * speed / (2 * dec) + speed * _SIM_HORIZON >= _norm(goal - here)
+    out = np.full(len(goal), reaction)
+    stepped, h, vel, left_at = simulate_steps(
+        here[near], v[near], goal[near], vmax[near], acc[near], dec[near], _SIM_DT, _SIM_RADIUS, _SIM_T_MAX,
+        _SIM_HORIZON,
+    )  # fmt: skip
+    left = np.isnan(stepped)
+    rows = np.flatnonzero(near)
+    out[rows[~left]] += stepped[~left]
+    out[rows[left]] += left_at[left]
+    rest = np.flatnonzero(~near)
+    goal_rest = np.concatenate([goal[rows[left]], goal[rest]])
+    here_rest = np.concatenate([h[left], here[rest]])
+    v_rest = np.concatenate([vel[left], v[rest]])
+    cols = np.concatenate([rows[left], rest])
+    out[cols] = _closed_form_reach(goal_rest, here_rest, v_rest, vmax[cols], acc[cols], dec[cols], out[cols])
+    return out
+
+
 def reach_time_lower_bound(team: Team, points: np.ndarray, reaction: float) -> np.ndarray:
     """A cheap lower bound of ``reach_time``: straight-line distance after the reaction drift at the faster of the
     player's top speed and his current speed."""
@@ -505,18 +547,15 @@ def reach_time_lower_bound(team: Team, points: np.ndarray, reaction: float) -> n
 
 
 def simulate_reach_time(
-    pos, vel, target, *, reaction: float, top_speed: float, max_acc: float, max_dec: float, dt: float = 0.05
+    pos, vel, target, *, reaction: float, top_speed: float, max_acc: float, max_dec: float, dt: float = _SIM_DT
 ) -> float:
     """Reference reach time of one player to one point, stepped at ``dt`` seconds (``reach_time`` is checked on it)."""
-    length = top_speed**2 / max_acc
-    unit_t = top_speed / max_acc
-    here = (np.asarray(pos, float) + np.asarray(vel, float) * reaction) / length
-    v = np.asarray(vel, float) / top_speed
-    t = simulate_steps(
-        here[None], v[None], (np.asarray(target, float) / length)[None], max_dec / max_acc, dt / unit_t,
-        _SIM_RADIUS, t_max=60.0,
+    here = np.asarray(pos, float) + np.asarray(vel, float) * reaction
+    t, *_ = simulate_steps(
+        here[None], np.asarray(vel, float)[None], np.asarray(target, float)[None], top_speed, max_acc, max_dec, dt,
+        _SIM_RADIUS, _SIM_T_MAX,
     )  # fmt: skip
-    return float(reaction + t[0] * unit_t)
+    return float(reaction + t[0])
 
 
 # --------------------------------------------------------------------------------------------------------------------

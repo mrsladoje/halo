@@ -123,11 +123,7 @@ def test_reach_time_of_a_pair_does_not_depend_on_its_batch():
 
 
 def test_closed_form_reach_time_matches_the_step_simulation():
-    """The closed form agrees with the 0.05 s step simulation on realistic states.
-
-    It does not agree everywhere within 0.1 s: next to the edge of the area a player can still turn into, the reach
-    time jumps, and about 1% of random states fall there. The bound is on the 99th percentile and the mean.
-    """
+    """The reach time agrees with the 0.05 s step simulation on realistic states (99th percentile and mean)."""
     consts = EngineConstants()
     rng = np.random.default_rng(1)
     errors = []
@@ -149,6 +145,37 @@ def test_closed_form_reach_time_matches_the_step_simulation():
         errors.append(abs(closed - stepped))
     assert np.percentile(errors, 99) < 0.1
     assert np.mean(errors) < 0.03
+
+
+def test_a_player_who_runs_through_the_target_reaches_it_as_the_step_simulation_does():
+    # 2 m short of the target and running past it at 7.7 m/s: the closed form's turning slices carried him through
+    # the target and back (2.7 s against 0.26 s stepped).
+    consts = EngineConstants()
+    pos, vel = np.array([-1.974, 0.059]), np.array([7.613, -1.289])
+    closed = reach_time_pairs(Team.build(pos[None], vel[None]), np.array([0]), np.zeros((1, 2)), 0.0)[0]
+    stepped = simulate_reach_time(
+        pos, vel, (0.0, 0.0), reaction=0.0, top_speed=consts.top_speed, max_acc=consts.max_acc, max_dec=consts.max_dec
+    )
+    assert stepped < 0.4
+    assert closed == pytest.approx(stepped, abs=0.1)
+
+
+def test_reach_time_near_the_target_stays_within_a_tenth_of_a_second_of_the_step_simulation():
+    consts = EngineConstants()
+    rng = np.random.default_rng(3)
+    n = 1500
+    pos = rng.uniform(-3, 3, (n, 2)) * rng.choice([1, 5], (n, 1))
+    heading = rng.uniform(0, 2 * math.pi, n)
+    vel = np.c_[np.cos(heading), np.sin(heading)] * rng.uniform(0, consts.top_speed, n)[:, None]
+    closed = reach_time_pairs(Team.build(pos, vel), np.arange(n), np.zeros((n, 2)), 0.0)
+    stepped = np.array([
+        simulate_reach_time(
+            pos[i], vel[i], (0.0, 0.0), reaction=0.0, top_speed=consts.top_speed, max_acc=consts.max_acc,
+            max_dec=consts.max_dec,
+        )
+        for i in range(n)
+    ])  # fmt: skip
+    assert np.abs(closed - stepped).max() < 0.1
 
 
 def test_lofted_ball_is_not_interceptable_mid_flight(engine):
