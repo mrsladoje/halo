@@ -351,20 +351,23 @@ def _segment(ops, px, py, vx, vy, gx, gy, eff, vmax, acc, dec, span, chase, pace
     bx, by = vx - u0 * ex, vy - u0 * ey
     hit_brake = 2.0 * dist / (u0 + _root(ops, u0 * u0 - 2.0 * dec * dist))  # braking from u0, he reaches the goal
 
-    # Stop on the goal: up to min(cap, the peak speed from which he can still brake), cruise, brake at dec.
-    over = u0 * u0 > 2.0 * dec * dist
-    vp = ops.minimum(cap, _root(ops, (2.0 * a * dec * dist + dec * u0 * u0) / (a + dec)))
-    up = vp >= u0
-    r1 = ops.where(up, a, -dec)
-    t1 = ops.where(up, vp - u0, u0 - vp) / ops.where(up, a, dec)
-    t3 = vp / dec
-    t2 = ops.maximum(dist - 0.5 * (u0 + vp) * t1 - 0.5 * vp * t3, 0.0) / ops.maximum(vp, 1e-6)
-    r1 = ops.where(over, -dec, r1)
-    t1 = ops.where(over, hit_brake, t1)
-    vp = ops.where(over, u0 - dec * hit_brake, vp)
-    t2 = ops.where(over, 0.0, t2)
-    t3 = ops.where(over, 0.0, t3)
-    t_stop = ops.where(over, hit_brake, BIG_TIME)
+    if paced is not True:
+        # Stop on the goal: up to min(cap, the peak speed from which he can still brake), cruise, brake at dec.
+        over = u0 * u0 > 2.0 * dec * dist
+        vp = ops.minimum(cap, _root(ops, (2.0 * a * dec * dist + dec * u0 * u0) / (a + dec)))
+        up = vp >= u0
+        r1 = ops.where(up, a, -dec)
+        t1 = ops.where(up, vp - u0, u0 - vp) / ops.where(up, a, dec)
+        t3 = vp / dec
+        t2 = ops.maximum(dist - 0.5 * (u0 + vp) * t1 - 0.5 * vp * t3, 0.0) / ops.maximum(vp, 1e-6)
+        r1 = ops.where(over, -dec, r1)
+        t1 = ops.where(over, hit_brake, t1)
+        vp = ops.where(over, u0 - dec * hit_brake, vp)
+        t2 = ops.where(over, 0.0, t2)
+        t3 = ops.where(over, 0.0, t3)
+        t_stop = ops.where(over, hit_brake, BIG_TIME)
+    else:
+        r1 = t1 = vp = t2 = t3 = t_stop = None
 
     if paced is not False:
         # Paced (run-through): wanted speed min(cap, distance / time left); he catches it at rate a or dec, holds it
@@ -676,7 +679,7 @@ class _ClosedBatch:
                     vel_out[rows, :, 0] = vx[bs]
                     vel_out[rows, :, 1] = vy[bs]
             else:
-                s_sub = tuple(x[bs] for x in seg)
+                s_sub = tuple(x[bs] if isinstance(x, np.ndarray) and x.ndim else x for x in seg)
                 if need_vel:
                     rx, ry, rvx, rvy = _state(NUMPY_OPS, s_sub, tau, False, px[bs], py[bs], vx[bs], vy[bs])
                     pos_out[rows, :, 0] = rx
@@ -712,7 +715,7 @@ class _ClosedBatch:
                     cs = c_all[sel]
                     s, _, drift, seg, cpx, cpy, cvx, cvy = c_segs[int(j)]
                     tau = np.maximum(tc[sel] - s[cs], 0.0)
-                    s_sub = tuple(x[cs] for x in seg)
+                    s_sub = tuple(x[cs] if isinstance(x, np.ndarray) and x.ndim else x for x in seg)
                     rr = r_all[sel]
                     pp = p_all[sel]
                     if need_vel:
@@ -918,33 +921,48 @@ def _layer_norm(x, w, b):
     return d
 
 
-def _attention(q_in, kv_in, w, prefix: str, heads: int, mask=None):
-    """Multi-head attention; ``mask`` broadcasts to ``(..., Lq, Lk)``, True where a key is visible."""
+def _silu(x):
+    return x * (np.float32(0.5) + np.float32(0.5) * np.tanh(np.float32(0.5) * x))
+
+
+def _attention(q_in, kv_in, w, prefix: str, heads: int, mask=None, bias=None):
+    """Multi-head attention; ``mask`` broadcasts to ``(..., Lq, Lk)``, True where a key is visible.
+    Optional ``bias`` broadcasts to ``(..., heads, Lq, Lk)``."""
     width = q_in.shape[-1]
     dh = width // heads
-    inv_scale = np.float32(1.0 / math.sqrt(dh))
-
-    def split(x, transpose=False):
-        x = x.reshape(x.shape[:-1] + (heads, dh))
-        return np.moveaxis(x, -3, -1) if transpose else x.swapaxes(-2, -3)
-
-    q = split((q_in @ w[f"{prefix}.wq"] + w[f"{prefix}.bq"]) * inv_scale)
-    k = split(kv_in @ w[f"{prefix}.wk"] + w[f"{prefix}.bk"], transpose=True)
-    v = split(kv_in @ w[f"{prefix}.wv"] + w[f"{prefix}.bv"])
-    scores = q @ k
+    lead = q_in.shape[:-2]
+    lq, lk = q_in.shape[-2], kv_in.shape[-2]
+    if q_in is kv_in and f"{prefix}.wqkv" in w:
+        qkv = (q_in.reshape(-1, width) @ w[f"{prefix}.wqkv"] + w[f"{prefix}.bqkv"]).reshape(*lead, lq, 3, heads, dh)
+        q = qkv[..., 0, :, :].swapaxes(-2, -3)
+        k = qkv[..., 1, :, :].swapaxes(-2, -3)
+        v = qkv[..., 2, :, :].swapaxes(-2, -3)
+    else:
+        scale = np.float32(1.0 / math.sqrt(dh))
+        q = ((q_in.reshape(-1, width) @ w[f"{prefix}.wq"] + w[f"{prefix}.bq"]) * scale).reshape(*lead, lq, heads, dh).swapaxes(-2, -3)
+        kv2 = kv_in.reshape(-1, width)
+        k = (kv2 @ w[f"{prefix}.wk"] + w[f"{prefix}.bk"]).reshape(*lead, lk, heads, dh).swapaxes(-2, -3)
+        v = (kv2 @ w[f"{prefix}.wv"] + w[f"{prefix}.bv"]).reshape(*lead, lk, heads, dh).swapaxes(-2, -3)
+    scores = q @ k.swapaxes(-1, -2)
+    if bias is not None:
+        scores = scores + bias
     if mask is not None:
         scores = np.where(np.expand_dims(mask, -3), scores, np.float32(-1e30))
     scores -= scores.max(axis=-1, keepdims=True)
     att = np.exp(scores, out=scores)
     att /= att.sum(axis=-1, keepdims=True)
-    out = (att @ v).swapaxes(-2, -3).reshape(q_in.shape[:-1] + (width,))
-    return out @ w[f"{prefix}.wo"] + w[f"{prefix}.bo"]
+    out = (att @ v).swapaxes(-2, -3).reshape(-1, width)
+    return (out @ w[f"{prefix}.wo"] + w[f"{prefix}.bo"]).reshape(*lead, lq, width)
 
 
-def _feed_forward(x, w, prefix: str):
-    h = x @ w[f"{prefix}.w1"] + w[f"{prefix}.b1"]
-    np.maximum(h, _F32_ZERO, out=h)
-    return h @ w[f"{prefix}.w2"] + w[f"{prefix}.b2"]
+def _feed_forward(x, w, prefix: str, silu: bool = False):
+    orig = x.shape
+    h = x.reshape(-1, orig[-1]) @ w[f"{prefix}.w1"] + w[f"{prefix}.b1"]
+    if silu:
+        h = _silu(h)
+    else:
+        np.maximum(h, _F32_ZERO, out=h)
+    return (h @ w[f"{prefix}.w2"] + w[f"{prefix}.b2"]).reshape(orig)
 
 
 def _softplus(x):
@@ -955,10 +973,334 @@ def _sigmoid(x):
     return 0.5 + 0.5 * np.tanh(0.5 * x)
 
 
+V2_PLAYER_FEATURES = 42
+V2_BALL_FEATURES = 8
+V2_PATH_FEATURES = 14
+V2_PAIR_FEATURES = 8
+V2_REL_PB_FEATURES = 21
+
+
+def v2_derived_player_features_np(
+    feats: np.ndarray,
+    hist: np.ndarray,
+    pos: np.ndarray,
+    vel: np.ndarray,
+    kin: np.ndarray,
+    ball_xy: np.ndarray,
+    ball_vel_xy: np.ndarray,
+    mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Strictly causal 40-dim player features at t_0 for ``arch='v2'``: base 14 + history 2 + 24 geometric/kinematic
+    derived features (acceleration proxy, ball proximity/closing, goal/touchline/offside-line/slot-error geometry,
+    nearest opponent & teammate). Shape ``(N, 40)`` float32."""
+    n = len(pos)
+    pos = np.asarray(pos, np.float32)
+    vel = np.asarray(vel, np.float32)
+    kin = np.asarray(kin, np.float32)
+    hist = np.asarray(hist, np.float32)
+    feats = np.asarray(feats, np.float32)
+    ball_xy = np.asarray(ball_xy, np.float32)
+    ball_vel_xy = np.asarray(ball_vel_xy, np.float32)
+    valid = np.ones(n, bool) if mask is None else np.asarray(mask, bool)
+    side = feats[:, SIDE_FEATURE]
+    slot = feats[:, 10:12] * np.float32(20.0)
+    past_disp = hist * np.float32(10.0)
+
+    # 1. Kinematics & acceleration proxy (5)
+    speed = np.sqrt(vel[:, 0] ** 2 + vel[:, 1] ** 2 + np.float32(1e-6))
+    speed_ratio = speed / np.maximum(kin[:, 0], np.float32(1.0))
+    accel = (vel - past_disp) / np.float32(5.0)
+    accel_mag = np.sqrt(accel[:, 0] ** 2 + accel[:, 1] ** 2 + np.float32(1e-6))
+
+    # 2. Ball-relative geometry at t_0 (5)
+    to_ball = ball_xy[None] - pos
+    dist_ball = np.sqrt(to_ball[:, 0] ** 2 + to_ball[:, 1] ** 2 + np.float32(1e-6))
+    near_ball = np.float32(1.0) / (np.float32(1.0) + dist_ball / np.float32(5.0))
+    vel_to_ball = (vel[:, 0] * to_ball[:, 0] + vel[:, 1] * to_ball[:, 1]) / (
+        np.maximum(dist_ball, np.float32(0.5)) * np.float32(8.0)
+    )
+    rel_bvel = (vel - ball_vel_xy[None]) / np.float32(10.0)
+
+    # 3. Goal, touchline, offside line & formation slot error (7)
+    d_att_goal = np.sqrt((pos[:, 0] - np.float32(PITCH_X)) ** 2 + (pos[:, 1] - np.float32(PITCH_Y / 2)) ** 2 + np.float32(1e-6))
+    d_def_goal = np.sqrt(pos[:, 0] ** 2 + (pos[:, 1] - np.float32(PITCH_Y / 2)) ** 2 + np.float32(1e-6))
+    d_side = np.minimum(pos[:, 1], np.float32(PITCH_Y) - pos[:, 1]) / np.float32(PITCH_Y / 2)
+    d_end = np.minimum(pos[:, 0], np.float32(PITCH_X) - pos[:, 0]) / np.float32(PITCH_X / 2)
+    # Second-last defender x (2nd largest x among valid defenders)
+    def_x = np.where(valid & (side < 0), pos[:, 0], np.float32(-1e4))
+    sorted_def_x = np.sort(def_x)
+    sec_def_x = sorted_def_x[-2] if n >= 2 else np.float32(PITCH_X / 2)
+    offside_gap = (pos[:, 0] - sec_def_x) / np.float32(20.0)
+    # Team centroids and formation slot error
+    att_m = (valid & (side > 0)).astype(np.float32)[:, None]
+    def_m = (valid & (side < 0)).astype(np.float32)[:, None]
+    att_c = (pos * att_m).sum(0) / np.maximum(att_m.sum(0), np.float32(1.0))
+    def_c = (pos * def_m).sum(0) / np.maximum(def_m.sum(0), np.float32(1.0))
+    centroid = np.where((side > 0)[:, None], att_c[None], def_c[None])
+    slot_err = ((centroid + slot) - pos) / np.float32(15.0)
+
+    # 4. Nearest opponent & nearest teammate (7)
+    dp = pos[None, :, :] - pos[:, None, :]  # (N, N, 2)
+    dmat = np.sqrt(dp[..., 0] ** 2 + dp[..., 1] ** 2 + np.float32(1e-6))
+    opp_mask = (side[:, None] * side[None, :] < 0) & valid[None, :]
+    opp_d = np.where(opp_mask, dmat, np.float32(1e4))
+    opp_j = np.argmin(opp_d, axis=1)
+    opp_dp = dp[np.arange(n), opp_j]
+    opp_dist = opp_d[np.arange(n), opp_j]
+    opp_near = np.float32(1.0) / (np.float32(1.0) + opp_dist / np.float32(4.0))
+    opp_dv = (vel[opp_j] - vel) / np.float32(8.0)
+
+    eye = np.eye(n, dtype=bool)
+    tm_mask = (side[:, None] * side[None, :] > 0) & valid[None, :] & ~eye
+    tm_d = np.where(tm_mask, dmat, np.float32(1e4))
+    tm_dist = np.minimum(tm_d.min(axis=1), np.float32(50.0)) / np.float32(15.0)
+    # Local opponent pressure density & teammate support density
+    opp_density = np.where(opp_mask, np.exp(-dmat / np.float32(6.0)), np.float32(0.0)).sum(axis=1)
+    tm_density = np.where(tm_mask, np.exp(-dmat / np.float32(10.0)), np.float32(0.0)).sum(axis=1)
+
+    extra = np.column_stack(
+        [
+            speed / np.float32(8.0),
+            speed_ratio,
+            accel[:, 0],
+            accel[:, 1],
+            accel_mag,
+            dist_ball / np.float32(30.0),
+            near_ball,
+            vel_to_ball,
+            rel_bvel[:, 0],
+            rel_bvel[:, 1],
+            d_att_goal / np.float32(50.0),
+            d_def_goal / np.float32(50.0),
+            d_side,
+            d_end,
+            offside_gap,
+            slot_err[:, 0],
+            slot_err[:, 1],
+            opp_dp[:, 0] / np.float32(15.0),
+            opp_dp[:, 1] / np.float32(15.0),
+            np.minimum(opp_dist, np.float32(50.0)) / np.float32(15.0),
+            opp_near,
+            opp_dv[:, 0],
+            opp_dv[:, 1],
+            tm_dist,
+            opp_density,
+            tm_density,
+        ]
+    ).astype(np.float32)
+    return np.hstack([feats, hist, extra])
+
+
+def v2_pair_features_np(
+    pos: np.ndarray, vel: np.ndarray, side: np.ndarray, ball_xy: np.ndarray, ball_vel_xy: np.ndarray
+) -> np.ndarray:
+    """Pairwise spatial/velocity features ``(N+1, N+1, 8)`` float32 over players + ball token."""
+    all_p = np.concatenate([np.asarray(pos, np.float32), np.asarray(ball_xy, np.float32)[None]], axis=0)
+    all_v = np.concatenate([np.asarray(vel, np.float32), np.asarray(ball_vel_xy, np.float32)[None]], axis=0)
+    all_s = np.concatenate([np.asarray(side, np.float32), np.zeros(1, np.float32)], axis=0)
+    dp = all_p[None, :, :] - all_p[:, None, :]
+    dv = all_v[None, :, :] - all_v[:, None, :]
+    dist = np.sqrt(dp[..., 0] ** 2 + dp[..., 1] ** 2 + np.float32(1e-6))
+    near = np.float32(1.0) / (np.float32(1.0) + dist / np.float32(5.0))
+    closing = (-dv[..., 0] * dp[..., 0] - dv[..., 1] * dp[..., 1]) / (
+        np.maximum(dist, np.float32(0.5)) * np.float32(8.0)
+    )
+    rel_team = all_s[:, None] * all_s[None, :]
+    return np.stack(
+        [
+            dp[..., 0] / np.float32(30.0),
+            dp[..., 1] / np.float32(30.0),
+            dist / np.float32(30.0),
+            near,
+            dv[..., 0] / np.float32(8.0),
+            dv[..., 1] / np.float32(8.0),
+            closing,
+            rel_team,
+        ],
+        axis=-1,
+    ).astype(np.float32)
+
+
+def v2_path_features_np(path_f: np.ndarray) -> np.ndarray:
+    """Extend ``(B, T, 10)`` ball-path features to ``(B, T, 14)`` with ball speed and displacement from t_0."""
+    path_f = np.asarray(path_f, np.float32)
+    bspeed = np.sqrt(path_f[..., 3] ** 2 + path_f[..., 4] ** 2 + np.float32(1e-6))
+    bx = (path_f[..., 0] + np.float32(1.0)) * np.float32(PITCH_X / 2)
+    by = (path_f[..., 1] + np.float32(1.0)) * np.float32(PITCH_Y / 2)
+    dx0 = (bx - bx[..., :1]) / np.float32(30.0)
+    dy0 = (by - by[..., :1]) / np.float32(30.0)
+    d0 = np.sqrt(dx0 ** 2 + dy0 ** 2 + np.float32(1e-6))
+    return np.concatenate([path_f, np.stack([bspeed, dx0, dy0, d0], axis=-1)], axis=-1).astype(np.float32)
+
+
+def v2_rel_pb_np(pos: np.ndarray, vel: np.ndarray, path_f: np.ndarray, vis_raw: np.ndarray) -> np.ndarray:
+    """Strictly causal player-to-ball-path relative geometry ``(B, K, N, 16)`` float32.
+    For knot ``k``, reads ONLY the latest visible ball token ``j_k`` with ``vis_raw[..., k, j_k] == True`` (and zeros
+    the entire knot when ``vis_raw[..., k]`` is all False, e.g. knot 0)."""
+    pos = np.asarray(pos, np.float32)  # (B, N, 2)
+    vel = np.asarray(vel, np.float32)  # (B, N, 2)
+    path_f = np.asarray(path_f, np.float32)  # (B, T, 10)
+    b, t_len = path_f.shape[:2]
+    n_knots = len(KNOTS)
+    vis_b = np.broadcast_to(np.asarray(vis_raw, bool), (b, n_knots, t_len))
+    has_obs = vis_b.any(axis=-1).astype(np.float32)  # (B, K)
+    idx_t = np.arange(t_len, dtype=np.int32)[None, None, :]
+    j_k = np.argmax(np.where(vis_b, idx_t, -1), axis=-1)  # (B, K)
+    rows = np.arange(b)[:, None]
+    pk = path_f[rows, j_k]  # (B, K, 10)
+    b_k = np.stack(
+        [(pk[..., 0] + np.float32(1.0)) * np.float32(PITCH_X / 2), (pk[..., 1] + np.float32(1.0)) * np.float32(PITCH_Y / 2)],
+        axis=-1,
+    )
+    bv_k = pk[..., 3:5] * np.float32(15.0)
+    t_jk = pk[..., 9] * np.float32(HORIZON_END)
+    b_0 = np.stack(
+        [
+            (path_f[:, 0, 0] + np.float32(1.0)) * np.float32(PITCH_X / 2),
+            (path_f[:, 0, 1] + np.float32(1.0)) * np.float32(PITCH_Y / 2),
+        ],
+        axis=-1,
+    )[:, None, :]
+    k_ends = np.asarray(KNOT_ENDS, np.float32)[None, :]
+    k_starts = np.asarray(KNOTS, np.float32)[None, :, None, None]
+    dt_ext = np.clip(k_ends - t_jk, np.float32(0.0), np.float32(1.0))[..., None]
+    b_proj = b_k + bv_k * dt_ext  # (B, K, 2)
+
+    p0 = pos[:, None, :, :]  # (B, 1, N, 2)
+    v0 = vel[:, None, :, :]
+    p_cv = p0 + v0 * k_starts  # (B, K, N, 2)
+
+    d_start = b_k[:, :, None, :] - p0
+    m_start = np.sqrt(d_start[..., 0] ** 2 + d_start[..., 1] ** 2 + np.float32(1e-6))
+    d_cv = b_k[:, :, None, :] - p_cv
+    m_cv = np.sqrt(d_cv[..., 0] ** 2 + d_cv[..., 1] ** 2 + np.float32(1e-6))
+    d_proj = b_proj[:, :, None, :] - p_cv
+    m_proj = np.sqrt(d_proj[..., 0] ** 2 + d_proj[..., 1] ** 2 + np.float32(1e-6))
+
+    ball_to_me = (
+        bv_k[:, :, None, 0] * (-d_cv[..., 0]) + bv_k[:, :, None, 1] * (-d_cv[..., 1])
+    ) / (np.maximum(m_cv, np.float32(0.5)) * np.float32(15.0))
+    me_to_proj = (
+        v0[..., 0] * d_proj[..., 0] + v0[..., 1] * d_proj[..., 1]
+    ) / (np.maximum(m_proj, np.float32(0.5)) * np.float32(8.0))
+    b_shift = np.broadcast_to((b_k - b_0)[:, :, None, :] / np.float32(30.0), d_start.shape)
+    bz = np.broadcast_to(pk[:, :, None, 2], m_start.shape)
+    bvz = np.broadcast_to(pk[:, :, None, 5], m_start.shape)
+    p_ours = np.broadcast_to(pk[:, :, None, 6], m_start.shape)
+    p_theirs = np.broadcast_to(pk[:, :, None, 7], m_start.shape)
+    p_loose = np.broadcast_to(pk[:, :, None, 8], m_start.shape)
+
+    feats = np.stack(
+        [
+            d_start[..., 0] / np.float32(30.0),
+            d_start[..., 1] / np.float32(30.0),
+            m_start / np.float32(30.0),
+            np.float32(1.0) / (np.float32(1.0) + m_start / np.float32(5.0)),
+            d_cv[..., 0] / np.float32(30.0),
+            d_cv[..., 1] / np.float32(30.0),
+            m_cv / np.float32(30.0),
+            np.float32(1.0) / (np.float32(1.0) + m_cv / np.float32(5.0)),
+            d_proj[..., 0] / np.float32(30.0),
+            d_proj[..., 1] / np.float32(30.0),
+            m_proj / np.float32(30.0),
+            np.float32(1.0) / (np.float32(1.0) + m_proj / np.float32(5.0)),
+            ball_to_me,
+            me_to_proj,
+            b_shift[..., 0],
+            b_shift[..., 1],
+            bz,
+            bvz,
+            p_ours,
+            p_theirs,
+            p_loose,
+        ],
+        axis=-1,
+    )
+    return (feats * has_obs[:, :, None, None]).astype(np.float32)
+
+
 def weight_shapes(config: dict) -> dict[str, tuple[int, ...]]:
     """Name and shape of every weight; the PyTorch model in ``train_movement`` is built from this table."""
+    if config.get("arch", "v1") == "v2":
+        w, ff, k = int(config["width"]), int(config["ff"]), len(KNOTS)
+        dw = int(config.get("dec_width", 64))
+        dff = int(config.get("dec_ff", 192))
+        heads = int(config["heads"])
+        dheads = int(config.get("dec_heads", heads))
+        shapes: dict[str, tuple[int, ...]] = {
+            "embed.player.w": (V2_PLAYER_FEATURES, w),
+            "embed.player.b": (w,),
+            "embed.ball.w": (V2_BALL_FEATURES, w),
+            "embed.ball.b": (w,),
+            "pair.w1": (V2_PAIR_FEATURES, 16),
+            "pair.b1": (16,),
+            "pair.w2": (16, heads),
+            "pair.b2": (heads,),
+            "pair_dec.w": (heads, dheads),
+            "pair_dec.b": (dheads,),
+            "embed.path.w": (V2_PATH_FEATURES, dw),
+            "embed.path.b": (dw,),
+            "embed.null": (dw,),
+            "embed.knot": (k, dw),
+            "enc_to_dec.w": (w, dw),
+            "enc_to_dec.b": (dw,),
+            "embed.rel.w1": (V2_REL_PB_FEATURES, dw),
+            "embed.rel.b1": (dw,),
+            "embed.rel.w2": (dw, dw),
+            "embed.rel.b2": (dw,),
+        }
+
+        def norm(name, dim):
+            shapes[f"{name}.w"] = (dim,)
+            shapes[f"{name}.b"] = (dim,)
+
+        def attention(name, dim):
+            for x in "qkvo":
+                shapes[f"{name}.w{x}"] = (dim, dim)
+                shapes[f"{name}.b{x}"] = (dim,)
+
+        def feed_forward(name, dim, hid):
+            shapes.update({f"{name}.w1": (dim, hid), f"{name}.b1": (hid,), f"{name}.w2": (hid, dim), f"{name}.b2": (dim,)})
+
+        for i in range(int(config["enc_layers"])):
+            norm(f"enc.{i}.ln1", w)
+            attention(f"enc.{i}.attn", w)
+            norm(f"enc.{i}.ln2", w)
+            feed_forward(f"enc.{i}.ff", w, ff)
+        norm("enc.ln", w)
+        shapes["mode.q"] = (w,)
+        shapes["mode.w1"] = (2 * w, 64)
+        shapes["mode.b1"] = (64,)
+        shapes["mode.w2"] = (64, N_MODES)
+        shapes["mode.b2"] = (N_MODES,)
+
+        norm("path.ln1", dw)
+        attention("path.attn", dw)
+        norm("path.ln2", dw)
+        feed_forward("path.ff", dw, 2 * dw)
+        norm("path.ln_out", dw)
+        norm("path.k_ln", dw)
+        attention("path.cross", dw)
+
+        for i in range(int(config["dec_layers"])):
+            if not config.get("dec_no_pre_ff", 0):
+                norm(f"dec.{i}.ln_pre", dw)
+                feed_forward(f"dec.{i}.ff_pre", dw, dff)
+            norm(f"dec.{i}.ln_self", dw)
+            attention(f"dec.{i}.self", dw)
+            norm(f"dec.{i}.ln_time", dw)
+            shapes[f"dec.{i}.time_mix"] = (k, k)
+            shapes[f"dec.{i}.time_w"] = (dw, dw)
+            shapes[f"dec.{i}.time_b"] = (dw,)
+            norm(f"dec.{i}.ln_ff", dw)
+            feed_forward(f"dec.{i}.ff", dw, dff)
+        norm("dec.ln", dw)
+        shapes["head.w"] = (dw, N_MODES * 5)
+        shapes["head.b"] = (N_MODES * 5,)
+        return shapes
+
     w, ff, k = int(config["width"]), int(config["ff"]), len(KNOTS)
-    shapes: dict[str, tuple[int, ...]] = {
+    shapes = {
         "embed.player.w": (PLAYER_FEATURES + 2 * int(config.get("history", 0)), w),
         "embed.player.b": (w,),
         "embed.ball.w": (BALL_FEATURES, w),
@@ -1005,6 +1347,22 @@ def weight_shapes(config: dict) -> dict[str, tuple[int, ...]]:
 DEFAULT_CONFIG = {"width": 64, "ff": 256, "heads": 4, "enc_layers": 3, "dec_layers": 2, "tau_obs": TAU_OBS,
                   "goal_scale": 10.0}  # fmt: skip
 
+V2_DEFAULT_CONFIG = {
+    "arch": "v2",
+    "width": 128,
+    "ff": 256,
+    "heads": 4,
+    "enc_layers": 4,
+    "dec_width": 64,
+    "dec_ff": 192,
+    "dec_heads": 4,
+    "dec_layers": 1,
+    "tau_obs": TAU_OBS,
+    "goal_scale": 10.0,
+    "goal_lead": GOAL_LEAD,
+    "history": 1,
+}
+
 
 def random_weights(config: dict, seed: int = 0, scale: float = 0.3) -> dict[str, np.ndarray]:
     """Random weights of the right shapes (norm gains 1): an untrained network for tests."""
@@ -1032,6 +1390,7 @@ class Encoded:
     tokens: np.ndarray
     prob: np.ndarray
     scene: Scene
+    pair_bias: np.ndarray | None = None
 
 
 class Network:
@@ -1040,70 +1399,91 @@ class Network:
 
     def __init__(self, weights: dict[str, np.ndarray], config: dict):
         self.w = {k: np.ascontiguousarray(v, np.float32) for k, v in weights.items()}
+        self.arch = str(config.get("arch", "v1"))
         self.heads = int(config["heads"])
+        self.dec_heads = int(config.get("dec_heads", self.heads))
+        # Decoder-side activation (per-option tokens dominate inference cost: ReLU is ~10x cheaper than SiLU in NumPy)
+        self.dec_silu = str(config.get("dec_act", "silu")) == "silu"
+        self.dec_no_pre_ff = bool(config.get("dec_no_pre_ff", 0))
         self.enc_layers = int(config["enc_layers"])
         self.dec_layers = int(config["dec_layers"])
         self.tau_obs = float(config["tau_obs"])
         self.goal_scale = float(config["goal_scale"])
+        self.goal_lead = float(config.get("goal_lead", GOAL_LEAD))
         self.history = bool(config.get("history", 0))
         # The kinematics the weights were trained with: run through the knot goals before the last one.
         self.run_through = bool(config.get("run_through", 0))
         self.closed = uses_closed_kinematics(config)
-        self._width = self.w["embed.null"].shape[0]
-        self._dh = self._width // self.heads
-        inv_s = np.float32(1.0 / math.sqrt(self._dh))
-        self._inv_scale = inv_s
-        w = self.w
-        self._enc_packed = [
-            (
-                w[f"enc.{i}.ln1.w"],
-                w[f"enc.{i}.ln1.b"],
-                np.ascontiguousarray(
-                    np.concatenate([w[f"enc.{i}.attn.wq"] * inv_s, w[f"enc.{i}.attn.wk"], w[f"enc.{i}.attn.wv"]], axis=1)
-                ),
-                np.ascontiguousarray(
-                    np.concatenate([w[f"enc.{i}.attn.bq"] * inv_s, w[f"enc.{i}.attn.bk"], w[f"enc.{i}.attn.bv"]])
-                ),
-                w[f"enc.{i}.attn.wo"],
-                w[f"enc.{i}.attn.bo"],
-                w[f"enc.{i}.ln2.w"],
-                w[f"enc.{i}.ln2.b"],
-                w[f"enc.{i}.ff.w1"],
-                w[f"enc.{i}.ff.b1"],
-                w[f"enc.{i}.ff.w2"],
-                w[f"enc.{i}.ff.b2"],
-            )
-            for i in range(self.enc_layers)
-        ]
-        self._dec_packed = [
-            (
-                w[f"dec.{i}.ln1.w"],
-                w[f"dec.{i}.ln1.b"],
-                np.ascontiguousarray(w[f"dec.{i}.cross.wq"] * inv_s),
-                np.ascontiguousarray(w[f"dec.{i}.cross.bq"] * inv_s),
-                np.ascontiguousarray(np.concatenate([w[f"dec.{i}.cross.wk"], w[f"dec.{i}.cross.wv"]], axis=1)),
-                np.ascontiguousarray(np.concatenate([w[f"dec.{i}.cross.bk"], w[f"dec.{i}.cross.bv"]])),
-                w[f"dec.{i}.cross.wo"],
-                w[f"dec.{i}.cross.bo"],
-                w[f"dec.{i}.ln2.w"],
-                w[f"dec.{i}.ln2.b"],
-                np.ascontiguousarray(
-                    np.concatenate([w[f"dec.{i}.self.wq"] * inv_s, w[f"dec.{i}.self.wk"], w[f"dec.{i}.self.wv"]], axis=1)
-                ),
-                np.ascontiguousarray(
-                    np.concatenate([w[f"dec.{i}.self.bq"] * inv_s, w[f"dec.{i}.self.bk"], w[f"dec.{i}.self.bv"]])
-                ),
-                w[f"dec.{i}.self.wo"],
-                w[f"dec.{i}.self.bo"],
-                w[f"dec.{i}.ln3.w"],
-                w[f"dec.{i}.ln3.b"],
-                w[f"dec.{i}.ff.w1"],
-                w[f"dec.{i}.ff.b1"],
-                w[f"dec.{i}.ff.w2"],
-                w[f"dec.{i}.ff.b2"],
-            )
-            for i in range(self.dec_layers)
-        ]
+        if self.arch == "v2":
+            # Pre-fuse QKV projections (with pre-scaled Q) for fast single-SGEMM self-attention in pure NumPy.
+            for k in list(self.w):
+                if k.endswith(".wq"):
+                    pref = k[:-3]
+                    if f"{pref}.wk" in self.w and f"{pref}.wv" in self.w:
+                        h_cnt = self.heads if pref.startswith("enc.") else self.dec_heads
+                        scale = np.float32(1.0 / math.sqrt(self.w[k].shape[-1] // h_cnt))
+                        self.w[f"{pref}.wqkv"] = np.ascontiguousarray(
+                            np.concatenate([self.w[k] * scale, self.w[f"{pref}.wk"], self.w[f"{pref}.wv"]], axis=1)
+                        )
+                        self.w[f"{pref}.bqkv"] = np.ascontiguousarray(
+                            np.concatenate([self.w[f"{pref}.bq"] * scale, self.w[f"{pref}.bk"], self.w[f"{pref}.bv"]])
+                        )
+        else:
+            self._width = self.w["embed.null"].shape[0]
+            self._dh = self._width // self.heads
+            inv_s = np.float32(1.0 / math.sqrt(self._dh))
+            self._inv_scale = inv_s
+            w = self.w
+            self._enc_packed = [
+                (
+                    w[f"enc.{i}.ln1.w"],
+                    w[f"enc.{i}.ln1.b"],
+                    np.ascontiguousarray(
+                        np.concatenate([w[f"enc.{i}.attn.wq"] * inv_s, w[f"enc.{i}.attn.wk"], w[f"enc.{i}.attn.wv"]], axis=1)
+                    ),
+                    np.ascontiguousarray(
+                        np.concatenate([w[f"enc.{i}.attn.bq"] * inv_s, w[f"enc.{i}.attn.bk"], w[f"enc.{i}.attn.bv"]])
+                    ),
+                    w[f"enc.{i}.attn.wo"],
+                    w[f"enc.{i}.attn.bo"],
+                    w[f"enc.{i}.ln2.w"],
+                    w[f"enc.{i}.ln2.b"],
+                    w[f"enc.{i}.ff.w1"],
+                    w[f"enc.{i}.ff.b1"],
+                    w[f"enc.{i}.ff.w2"],
+                    w[f"enc.{i}.ff.b2"],
+                )
+                for i in range(self.enc_layers)
+            ]
+            self._dec_packed = [
+                (
+                    w[f"dec.{i}.ln1.w"],
+                    w[f"dec.{i}.ln1.b"],
+                    np.ascontiguousarray(w[f"dec.{i}.cross.wq"] * inv_s),
+                    np.ascontiguousarray(w[f"dec.{i}.cross.bq"] * inv_s),
+                    np.ascontiguousarray(np.concatenate([w[f"dec.{i}.cross.wk"], w[f"dec.{i}.cross.wv"]], axis=1)),
+                    np.ascontiguousarray(np.concatenate([w[f"dec.{i}.cross.bk"], w[f"dec.{i}.cross.bv"]])),
+                    w[f"dec.{i}.cross.wo"],
+                    w[f"dec.{i}.cross.bo"],
+                    w[f"dec.{i}.ln2.w"],
+                    w[f"dec.{i}.ln2.b"],
+                    np.ascontiguousarray(
+                        np.concatenate([w[f"dec.{i}.self.wq"] * inv_s, w[f"dec.{i}.self.wk"], w[f"dec.{i}.self.wv"]], axis=1)
+                    ),
+                    np.ascontiguousarray(
+                        np.concatenate([w[f"dec.{i}.self.bq"] * inv_s, w[f"dec.{i}.self.bk"], w[f"dec.{i}.self.bv"]])
+                    ),
+                    w[f"dec.{i}.self.wo"],
+                    w[f"dec.{i}.self.bo"],
+                    w[f"dec.{i}.ln3.w"],
+                    w[f"dec.{i}.ln3.b"],
+                    w[f"dec.{i}.ff.w1"],
+                    w[f"dec.{i}.ff.b1"],
+                    w[f"dec.{i}.ff.w2"],
+                    w[f"dec.{i}.ff.b2"],
+                )
+                for i in range(self.dec_layers)
+            ]
 
     @property
     def kinematics(self) -> tuple[bool, bool]:
@@ -1114,6 +1494,51 @@ class Network:
         """The encoder over one scene. One scene per call keeps the mode probabilities bit-identical however many
         scenes a caller encodes, so a draw replays to the same mode."""
         w = self.w
+        if self.arch == "v2":
+            feats = player_features(scene, context)
+            hist = history_features(scene, context)
+            pos = np.concatenate([scene.attackers.pos, scene.defenders.pos]).astype(np.float32)
+            vel = np.concatenate([scene.attackers.vel, scene.defenders.vel]).astype(np.float32)
+            kin = np.column_stack(
+                [
+                    np.concatenate([scene.attackers.top_speed, scene.defenders.top_speed]),
+                    np.concatenate([scene.attackers.max_acc, scene.defenders.max_acc]),
+                    np.concatenate([scene.attackers.max_dec, scene.defenders.max_dec]),
+                ]
+            ).astype(np.float32)
+            ball_xy = (scene.ball if context.ball_xy is None else context.ball_xy).astype(np.float32)
+            ball_vel_xy = np.asarray(context.ball_vel[:2], np.float32)
+            p_feats = v2_derived_player_features_np(feats, hist, pos, vel, kin, ball_xy, ball_vel_xy)
+            bf = ball_features(scene, context).astype(np.float32)
+            bf = np.append(bf, np.sqrt(bf[3] ** 2 + bf[4] ** 2 + np.float32(1e-6)))
+            pair = v2_pair_features_np(pos, vel, feats[:, SIDE_FEATURE], ball_xy, ball_vel_xy)
+            pair_h = _silu(pair @ w["pair.w1"] + w["pair.b1"])
+            enc_bias = np.moveaxis(pair_h @ w["pair.w2"] + w["pair.b2"], -1, 0)  # (heads, N+1, N+1)
+            n = len(pos)
+            dec_bias = np.moveaxis(
+                (np.moveaxis(enc_bias[:, :n, :n], 0, -1) @ w["pair_dec.w"] + w["pair_dec.b"]), -1, 0
+            )
+            players = p_feats @ w["embed.player.w"] + w["embed.player.b"]
+            ball = bf @ w["embed.ball.w"] + w["embed.ball.b"]
+            x = np.concatenate([players, ball[None]])
+            for i in range(self.enc_layers):
+                h = _layer_norm(x, w[f"enc.{i}.ln1.w"], w[f"enc.{i}.ln1.b"])
+                x = x + _attention(h, h, w, f"enc.{i}.attn", self.heads, bias=enc_bias)
+                x = x + _feed_forward(
+                    _layer_norm(x, w[f"enc.{i}.ln2.w"], w[f"enc.{i}.ln2.b"]), w, f"enc.{i}.ff", silu=True
+                )
+            x = _layer_norm(x, w["enc.ln.w"], w["enc.ln.b"])
+            att_s = (x @ w["mode.q"]) * np.float32(1.0 / math.sqrt(x.shape[-1]))
+            att_s = att_s - att_s.max()
+            att_w = np.exp(att_s)
+            att_w /= att_w.sum()
+            pooled = np.concatenate([att_w @ x, x[-1]])
+            logits = (_silu(pooled @ w["mode.w1"] + w["mode.b1"]) @ w["mode.w2"] + w["mode.b2"]).astype(float)
+            logits = logits - logits.max()
+            prob = np.exp(logits) / np.exp(logits).sum()
+            dec_tokens = x[:-1] @ w["enc_to_dec.w"] + w["enc_to_dec.b"]
+            return Encoded(dec_tokens, prob, scene, pair_bias=dec_bias)
+
         feats = player_features(scene, context)
         if self.history:
             feats = np.hstack([feats, history_features(scene, context)])
@@ -1186,6 +1611,61 @@ class Network:
         n = len(encs[0].tokens)
         n_knots = len(KNOTS)
         n_paths = len(paths)
+        if self.arch == "v2":
+            vis = np.stack([knot_visibility(p.times, self.tau_obs) for p in paths])
+            used = vis.any(axis=(0, 1))
+            vis = vis[:, :, used]
+            feats = np.stack([path_features(p)[used] for p in paths]).astype(np.float32)
+            pos = np.stack([np.concatenate([e.scene.attackers.pos, e.scene.defenders.pos]) for e in encs])
+            vel = np.stack([np.concatenate([e.scene.attackers.vel, e.scene.defenders.vel]) for e in encs])
+            t_len = feats.shape[1]
+            p_v2 = v2_path_features_np(feats)
+            m = p_v2 @ w["embed.path.w"] + w["embed.path.b"]  # (B, T, dw)
+            b_causal = np.tril(np.ones((t_len, t_len), bool))[None, :, :]
+            mh = _layer_norm(m, w["path.ln1.w"], w["path.ln1.b"])
+            m = m + _attention(mh, mh, w, "path.attn", self.dec_heads, mask=b_causal)
+            m = m + _feed_forward(_layer_norm(m, w["path.ln2.w"], w["path.ln2.b"]), w, "path.ff", silu=True)
+            m = _layer_norm(m, w["path.ln_out.w"], w["path.ln_out.b"])
+            null = np.broadcast_to(w["embed.null"], (n_paths, 1, m.shape[-1]))
+            mem = np.concatenate([null, m], axis=1)
+            k_vis = np.concatenate([np.ones((n_paths, n_knots, 1), bool), vis], axis=2)
+            kq = np.broadcast_to(w["embed.knot"], (n_paths, n_knots, m.shape[-1]))
+            ball_ctx = kq + _attention(
+                _layer_norm(kq, w["path.k_ln.w"], w["path.k_ln.b"]), mem, w, "path.cross", self.dec_heads, mask=k_vis
+            )
+            rel = v2_rel_pb_np(pos, vel, feats, vis)
+            rel_h = rel @ w["embed.rel.w1"] + w["embed.rel.b1"]
+            rel_h = _silu(rel_h) if self.dec_silu else np.maximum(rel_h, _F32_ZERO)
+            rel_emb = rel_h @ w["embed.rel.w2"] + w["embed.rel.b2"]
+            enc_tokens = np.stack([e.tokens for e in encs])
+            dec_bias = np.stack([e.pair_bias for e in encs])[:, None]  # (B, 1, dec_heads, N, N)
+            y = enc_tokens[:, None, :, :] + ball_ctx[:, :, None, :] + rel_emb  # (B, K, N, dw)
+            tril = np.tril(np.ones((n_knots, n_knots), np.float32))
+            for i in range(self.dec_layers):
+                if not self.dec_no_pre_ff:
+                    y = y + _feed_forward(
+                        _layer_norm(y, w[f"dec.{i}.ln_pre.w"], w[f"dec.{i}.ln_pre.b"]),
+                        w,
+                        f"dec.{i}.ff_pre",
+                        silu=self.dec_silu,
+                    )
+                hs = _layer_norm(y, w[f"dec.{i}.ln_self.w"], w[f"dec.{i}.ln_self.b"])
+                y = y + _attention(hs, hs, w, f"dec.{i}.self", self.dec_heads, bias=dec_bias)
+                ht = _layer_norm(y, w[f"dec.{i}.ln_time.w"], w[f"dec.{i}.ln_time.b"])
+                tmix = w[f"dec.{i}.time_mix"] * tril
+                y = y + np.einsum("kl,blnw->bknw", tmix, ht) @ w[f"dec.{i}.time_w"] + w[f"dec.{i}.time_b"]
+                y = y + _feed_forward(
+                    _layer_norm(y, w[f"dec.{i}.ln_ff.w"], w[f"dec.{i}.ln_ff.b"]), w, f"dec.{i}.ff", silu=self.dec_silu
+                )
+            y = _layer_norm(y, w["dec.ln.w"], w["dec.ln.b"])
+            out = (y @ w["head.w"] + w["head.b"]).astype(float).reshape(n_paths, n_knots, n, N_MODES, 5)
+            out = np.moveaxis(out, 3, 1)  # (paths, M, K, n, 5)
+            lead = (np.asarray(KNOT_ENDS) + self.goal_lead)[None, None, :, None, None]
+            goal = pos[:, None, None] + vel[:, None, None] * lead + self.goal_scale * out[..., :2]
+            effort = np.clip(_sigmoid(out[..., 2]), MIN_EFFORT, 1.0)
+            spread = MIN_SPREAD + _softplus(out[..., 3:5])
+            return [Intents(goal[j], effort[j], spread[j], encs[j].prob) for j in range(n_paths)]
+
         width, heads, dh = self._width, self.heads, self._dh
 
         # Fast path: all paths share the same ascending times (the standard BallPath.from_samples case)
@@ -1329,7 +1809,7 @@ class Network:
 
         pos = np.stack([np.concatenate([e.scene.attackers.pos, e.scene.defenders.pos]) for e in encs])
         vel = np.stack([np.concatenate([e.scene.attackers.vel, e.scene.defenders.vel]) for e in encs])
-        lead = (np.asarray(KNOT_ENDS) + GOAL_LEAD)[None, None, :, None, None]
+        lead = (np.asarray(KNOT_ENDS) + self.goal_lead)[None, None, :, None, None]
         goal = pos[:, None, None] + vel[:, None, None] * lead + self.goal_scale * out[..., :2]
         effort = np.clip(_sigmoid(out[..., 2]), MIN_EFFORT, 1.0)
         spread = MIN_SPREAD + _softplus(out[..., 3:5])
