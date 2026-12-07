@@ -9,7 +9,11 @@ import pytest
 
 from halo_sport.kscev import (
     BALL_TYPES,
+    CROSSBAR,
+    GOAL_HALF_WIDTH,
+    GOAL_INNER_HEIGHT,
     GOAL_Y,
+    N_SAMPLES,
     PITCH_X,
     SAMPLE_TIMES,
     SPIN_CAP_RPS,
@@ -25,9 +29,11 @@ from halo_sport.kscev import (
     evaluate_shots,
     fit_cell_normalizer,
     integrate_flight,
+    keeper_need_time,
     launch_table,
     load_fitted_constants,
     normal_quantile,
+    off_target_nodes,
     on_target_share,
     pass_failure_cost,
     pass_value,
@@ -211,6 +217,59 @@ def test_on_target_share_falls_smoothly_with_the_spread():
     aim = (GOAL_Y + 3.0, 0.4)
     shares = [on_target_share(aim, s) for s in np.linspace(0.2, 3.0, 30)]
     assert np.all(np.diff(shares) < 0) and 0.0 < shares[-1] < shares[0] < 1.0
+
+
+def test_off_target_nodes_carry_the_mass_beside_and_over_the_goal():
+    aim, sigma = (GOAL_Y + 3.0, 2.0), 1.2
+    nodes = off_target_nodes(aim, sigma)
+    assert sum(w for _, w in nodes) == pytest.approx(1.0 - on_target_share(aim, sigma))
+    inner = GOAL_HALF_WIDTH - 0.11
+    beside = [(y, z) for (y, z), _ in nodes if abs(y - GOAL_Y) > inner]
+    over = [(y, z) for (y, z), _ in nodes if abs(y - GOAL_Y) <= inner]
+    assert len(beside) == 6 and all(z == aim[1] for _, z in beside)
+    assert len(over) == 3 and all(z > CROSSBAR for _, z in over)
+
+
+def test_a_blocker_on_the_line_touches_a_shot_going_wide(engine):
+    """A shot aimed beside the post through a defender is blocked, though it would miss the goal."""
+    scene = _keeper_scene((PITCH_X - 16.0, GOAL_Y))
+    wide = np.array([[PITCH_X - 16.0, GOAL_Y], [PITCH_X, GOAL_Y + 6.0]])
+    t = np.linspace(0.0, 1.0, N_SAMPLES)[:, None]
+    path = np.concatenate([wide[0] + t * (wide[1] - wide[0]) * 1.5, np.full((N_SAMPLES, 1), 0.3)], axis=1)[None]
+    blocker = Team.build([(PITCH_X - 8.0, GOAL_Y + 3.0), (PITCH_X - 0.5, GOAL_Y)], gk=1)
+    out = evaluate_shots(Scene(scene.attackers, blocker, scene.passer), path, engine.consts)
+    assert out.p[0] == 0.0 and out.blocked[0] > 0.5
+    assert out.off_target[0] + out.blocked[0] + out.saved[0] == pytest.approx(1.0)
+
+
+def test_a_ball_that_touches_the_crossbar_is_not_on_target(engine):
+    """The whole ball must pass under the bar: a centre 4 cm under the bar's edge still touches it."""
+    t = np.linspace(0.0, 1.0, N_SAMPLES)[:, None]
+    far = Team.build([(20.0, 60.0), (20.0, 10.0)])
+
+    def at_height(z):
+        xy = np.array([PITCH_X - 10.0, GOAL_Y]) + t * np.array([15.0, 0.0])
+        path = np.concatenate([xy, np.full((N_SAMPLES, 1), z)], axis=1)[None]
+        return evaluate_shots(Scene(Team.build([(PITCH_X - 10.0, GOAL_Y)]), far, 0), path, engine.consts)
+
+    assert at_height(CROSSBAR - 0.04).p[0] == 0.0
+    assert at_height(GOAL_INNER_HEIGHT - 0.01).p[0] == pytest.approx(1.0)
+    wide_open = on_target_share((GOAL_Y, GOAL_INNER_HEIGHT), 0.1)
+    assert wide_open == pytest.approx(0.5, abs=1e-6)
+
+
+def test_the_keeper_meets_the_ball_where_and_when_it_crosses_his_line(engine):
+    """The crossing is interpolated between samples, and the save chance uses that point and time."""
+    t = SAMPLE_TIMES[:N_SAMPLES]
+    x = 90.0 + 30.0 * t
+    path = np.stack([x, GOAL_Y + 0.1 * (x - 90.0), np.full(N_SAMPLES, 0.5)], -1)[None]
+    scene = Scene(Team.build([(90.0, GOAL_Y)]), Team.build([(20.0, 60.0), (104.0, GOAL_Y)], gk=1), 0)
+    out = evaluate_shots(scene, path, engine.consts)
+    assert out.save_t[0] == pytest.approx(14.0 / 30.0)
+    np.testing.assert_allclose(out.save_at[0], [104.0, GOAL_Y + 1.4, 0.5], atol=1e-9)
+    margin = 14.0 / 30.0 - float(keeper_need_time(np.array([1.4]), engine.consts)[0])
+    expected = 1.0 / (1.0 + math.exp(-math.pi / math.sqrt(3) * margin / engine.consts.keeper_timing_scale))
+    assert out.saved[0] == pytest.approx(expected * (1 - out.blocked[0]))
 
 
 def test_shot_probability_bounds(engine):

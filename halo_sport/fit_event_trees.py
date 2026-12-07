@@ -10,7 +10,8 @@ Fits, all on calibration matches only:
 - Contact constants, layer 1: maximum likelihood on the incoming and outgoing ball velocity of IDSSE tracking contacts
   (blocks and parries matched to ``BlockedShot`` and ``SavedShot``; leg deflections of passes from the ball track).
   Layer 2 (Wyscout landing zones) needs the Wyscout open events, which are not on disk.
-- ``q_ctrl``: after a defender's first contact with a failed SkillCorner pass, does his team keep the ball 1 s?
+- ``q_ctrl``: after a defender's first touch of a SkillCorner pass, completed or not, does his team keep the ball 1 s?
+  A touch is a reach with a change of the ball's velocity above the free-flight noise (``first_touch``).
 
 Writes the accepted values under ``event_trees`` in ``halo_sport/fitted/constants.json`` and every number, accepted
 or not, to ``DIR/event_trees_fit.json``.
@@ -31,8 +32,9 @@ import numpy as np
 
 from halo_sport import ball_events
 from halo_sport import tracking_data as td
+from halo_sport.calibration import match_folds
 from halo_sport.contacts import BODY_CENTRE, BODY_SIDE, LEG_HEIGHT, LEG_SIDE, parry_deflection, plane_deflection
-from halo_sport.event_trees import FITTED, TreeConstants, q_ctrl
+from halo_sport.event_trees import FITTED, TreeConstants
 from halo_sport.kscev import EngineConstants
 
 # A fit replaces its DEFAULT only with at least this many samples (the PRD's rule for T_up, used for every fit here).
@@ -335,9 +337,87 @@ def fit_held(saves: list[dict]) -> dict:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def q_ctrl_samples(match: str, track: td.Tracking) -> list[tuple[float, float, bool]]:
-    """``(ball speed, ball height, kept)`` at a defender's first contact with each failed pass: the first frame after
-    the pass a defender is within 1.5 m of a playable ball. ``kept``: his team holds the ball for 1 s from then."""
+# Ball velocity is read over this many frames on each side of a frame.
+TOUCH_WINDOW = 2
+# A frame is free flight when no player is this close to the ball and it moves at least TOUCH_MIN_SPEED.
+FREE_FLIGHT_M = 4.0
+TOUCH_MIN_SPEED = 3.0
+# The touch threshold is this quantile of the velocity change in free flight: the tracking noise a touch must beat.
+TOUCH_NOISE_QUANTILE = 0.95
+# A team keeps a touched ball when it holds it this long from the touch.
+KEPT_S = 1.0
+
+
+def velocity_change(track: td.Tracking, frames: np.ndarray) -> np.ndarray:
+    """``|v_after - v_before|`` of the ball on the ground plane at each frame, each velocity over ``TOUCH_WINDOW``
+    frames; NaN where a frame is missing."""
+    k = TOUCH_WINDOW
+    f = np.asarray(frames)
+    ok = (f >= k) & (f + k < len(track.ball))
+    f = np.clip(f, k, len(track.ball) - k - 1)
+    b = track.ball[:, :2].astype(float)
+    before = (b[f] - b[f - k]) * track.fps / k
+    after = (b[f + k] - b[f]) * track.fps / k
+    return np.where(ok, np.linalg.norm(after - before, axis=-1), np.nan)
+
+
+def free_flight_change(track: td.Tracking) -> np.ndarray:
+    """The ball's velocity changes at the frames it flies free (no player within ``FREE_FLIGHT_M``, playable height,
+    at least ``TOUCH_MIN_SPEED``): the noise of the tracking without a touch."""
+    k = TOUCH_WINDOW
+    f = np.arange(k, len(track.ball) - k)
+    b = track.ball[f].astype(float)
+    d = np.linalg.norm(track.pos[f] - b[:, None, :2], axis=2)
+    nearest = np.min(np.where(np.isfinite(d), d, np.inf), axis=1)
+    speed = np.linalg.norm(track.ball[f, :2] - track.ball[f - k, :2], axis=1) * track.fps / k
+    dv = velocity_change(track, f)
+    keep = np.isfinite(dv) & (nearest > FREE_FLIGHT_M) & (speed >= TOUCH_MIN_SPEED) & (b[:, 2] <= 2.0)
+    return dv[keep]
+
+
+def touch_threshold() -> float:
+    """The ``TOUCH_NOISE_QUANTILE`` of the free-flight velocity change on the SkillCorner calibration matches."""
+    noise = np.concatenate([free_flight_change(td.skillcorner_tracking(m)) for m in td.SC_CALIBRATION])
+    return float(np.quantile(noise, TOUCH_NOISE_QUANTILE))
+
+
+def first_touch(
+    track: td.Tracking, start: int, end: int, team: int, sign: int, consts: EngineConstants, threshold: float
+) -> int | None:
+    """The first frame in ``start..end`` where a detected player of ``team`` touches the ball. Each run of frames in
+    which his team reaches the ball (``td.reaching``) is tested once, at the frame its nearest player is closest: a
+    touch when he is the nearest player of both teams there and the ball's velocity changes by at least
+    ``threshold``. Nearness alone is no touch."""
+    end = min(end, len(track.ball) - TOUCH_WINDOW - 1)
+    f = start
+    while f <= end:
+        mine = (track.team == team) & track.detected[f] & td.reaching(track, f, team, sign, consts)
+        if not mine.any():
+            f += 1
+            continue
+        best, best_d = f, np.inf
+        while f <= end:
+            reach = (track.team == team) & track.detected[f] & td.reaching(track, f, team, sign, consts)
+            if not reach.any():
+                break
+            d = np.linalg.norm(track.pos[f] - track.ball[f, :2], axis=1)
+            if np.nanmin(np.where(reach, d, np.inf)) < best_d:
+                best, best_d = f, float(np.nanmin(np.where(reach, d, np.inf)))
+            f += 1
+        d = np.linalg.norm(track.pos[best] - track.ball[best, :2], axis=1)
+        nearest = int(np.nanargmin(np.where(np.isfinite(d), d, np.inf)))
+        if track.team[nearest] == team and velocity_change(track, np.array([best]))[0] >= threshold:
+            return best
+    return None
+
+
+def q_ctrl_samples(
+    match: str, track: td.Tracking, consts: EngineConstants, threshold: float
+) -> list[tuple[float, float, bool, bool]]:
+    """``(ball speed, ball height, kept, completed)`` at the defenders' first touch (``first_touch``) of every pass
+    with an outcome, completed or not: the engine's interception is a touch, and a touched pass can still reach its
+    receiver. The touch is searched from the release to the start of the next possession. ``kept``: the defenders
+    hold the ball ``KEPT_S`` from the touch."""
     rows = []
     with (td.SKILLCORNER / "matches" / match / f"{match}_dynamic_events.csv").open() as f:
         for row in csv.DictReader(f):
@@ -348,26 +428,18 @@ def q_ctrl_samples(match: str, track: td.Tracking) -> list[tuple[float, float, b
     out = []
     seen = set()
     for i, row in enumerate(rows):
-        if row["end_type"] != "pass" or row["pass_outcome"] != "unsuccessful" or row["event_id"] in seen:
+        if row["end_type"] != "pass" or row["pass_outcome"] not in ("successful", "unsuccessful"):
+            continue
+        if row["event_id"] in seen or row["player_id"] not in team_of or i + 1 >= len(rows):
             continue
         seen.add(row["event_id"])
-        if row["player_id"] not in team_of or i + 1 >= len(rows):
-            continue
         ours = team_of[row["player_id"]]
+        sign = 1 if row["attacking_side"] == "left_to_right" else -1
         start = int(row["frame_end"])
         nxt = int(rows[i + 1]["frame_start"])
         if nxt - start > 5 * track.fps or nxt >= len(track.ball):
             continue
-        contact = None
-        for f in range(start + 1, nxt + 1):
-            b = track.ball[f]
-            if np.isnan(b).any() or b[2] > 2.0:
-                continue
-            d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
-            theirs = (track.team != ours) & (track.team >= 0) & track.detected[f] & (d <= 1.5)
-            if theirs.any():
-                contact = f
-                break
+        contact = first_touch(track, start + 1, nxt, 1 - ours, sign, consts, threshold)
         if contact is None or contact < 2 or np.isnan(track.ball[contact - 2 : contact + 1]).any():
             continue
         v = (track.ball[contact] - track.ball[contact - 2]) * track.fps / 2
@@ -376,32 +448,10 @@ def q_ctrl_samples(match: str, track: td.Tracking) -> list[tuple[float, float, b
             if later["player_id"] not in team_of or team_of[later["player_id"]] == ours:
                 break
             kept_until = int(later["frame_end"])
-        kept = (kept_until - contact) / track.fps >= 1.0
-        out.append((float(np.linalg.norm(v[:2])), float(track.ball[contact, 2]), bool(kept)))
+        kept = (kept_until - contact) / track.fps >= KEPT_S
+        completed = row["pass_outcome"] == "successful"
+        out.append((float(np.linalg.norm(v[:2])), float(track.ball[contact, 2]), bool(kept), completed))
     return out
-
-
-def fit_q_ctrl(samples: list[tuple[float, float, bool]], consts: EngineConstants) -> dict:
-    speed = np.array([s[0] for s in samples])
-    height = np.array([s[1] for s in samples])
-    y = np.array([s[2] for s in samples], float)
-    best = (-np.inf, None)
-    for base in np.arange(0.30, 1.0001, 0.01):
-        for loss in np.arange(0.0, 0.3001, 0.005):
-            tc = TreeConstants(q_ctrl_base=float(base), q_ctrl_speed_loss=float(loss))
-            q = np.clip(q_ctrl(speed, height, np.zeros(len(y), bool), tc, consts), 1e-4, 1 - 1e-4)
-            ll = float(np.sum(y * np.log(q) + (1 - y) * np.log(1 - q)))
-            if ll > best[0]:
-                best = (ll, (float(base), float(loss)))
-    return {
-        "n": len(samples),
-        "kept_rate": float(y.mean()),
-        "base": round(best[1][0], 3),
-        "speed_loss": round(best[1][1], 3),
-        "loglik": best[0],
-        "mean_speed": float(speed.mean()),
-        "mean_height": float(height.mean()),
-    }
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -409,13 +459,104 @@ def fit_q_ctrl(samples: list[tuple[float, float, bool]], consts: EngineConstants
 # --------------------------------------------------------------------------------------------------------------------
 
 
+# Feature sets of the q_ctrl logit, by column (speed, height): the lowest out-of-fold log loss by match picks one, and
+# the constant stays unless another beats it.
+Q_CTRL_MODELS = {"constant": (), "speed": (0,), "height": (1,), "speed+height": (0, 1)}
+
+
+def _q_design(samples, cols: tuple[int, ...]) -> np.ndarray:
+    x = np.array([[s[0] - 10.0, s[1] - 1.0] for s in samples], float).reshape(-1, 2)
+    return np.column_stack([np.ones(len(samples)), x[:, list(cols)]])
+
+
+def _q_logit(samples, cols: tuple[int, ...]) -> np.ndarray:
+    """The maximum-likelihood logit on the columns ``cols``, by Newton steps (a tiny ridge keeps them finite)."""
+    x = _q_design(samples, cols)
+    y = np.array([s[2] for s in samples], float)
+    w = np.zeros(x.shape[1])
+    for _ in range(50):
+        p = 1 / (1 + np.exp(-x @ w))
+        grad = x.T @ (y - p) - 1e-6 * w
+        hess = x.T @ (x * (p * (1 - p))[:, None]) + 1e-6 * np.eye(len(w))
+        w += np.linalg.solve(hess, grad)
+    return w
+
+
+def _q_log_loss(samples, cols: tuple[int, ...], w: np.ndarray) -> float:
+    p = np.clip(1 / (1 + np.exp(-_q_design(samples, cols) @ w)), 1e-9, 1 - 1e-9)
+    y = np.array([s[2] for s in samples], float)
+    return float(-np.mean(y * np.log(p) + (1 - y) * np.log1p(-p)))
+
+
+def fit_q_ctrl(samples: list[tuple[float, float, bool, bool]], matches: np.ndarray) -> dict:
+    """``q_ctrl`` on the touches: each of ``Q_CTRL_MODELS`` scored out of fold over two folds by match; the constant
+    unless another has a lower log loss; the pick refitted on every touch as ``(a, b, c)``."""
+    fold = match_folds(matches)
+    scores = {}
+    for name, cols in Q_CTRL_MODELS.items():
+        loss = 0.0
+        for k in (0, 1):
+            train = [s for s, f in zip(samples, fold, strict=True) if f != k]
+            test = [s for s, f in zip(samples, fold, strict=True) if f == k]
+            loss += _q_log_loss(test, cols, _q_logit(train, cols)) * len(test)
+        scores[name] = loss / len(samples)
+    pick = min(scores, key=lambda n: (scores[n], n != "constant"))
+    cols = Q_CTRL_MODELS[pick]
+    w = _q_logit(samples, cols)
+    coef = np.zeros(3)
+    coef[[0, *[1 + c for c in cols]]] = w
+    y = np.array([s[2] for s in samples], bool)
+    completed = np.array([s[3] for s in samples], bool)
+    return {
+        "n": len(samples),
+        "kept_rate": float(y.mean()),
+        "failed_passes": {"n": int((~completed).sum()), "kept": int(y[~completed].sum())},
+        "completed_passes": {"n": int(completed.sum()), "kept": int(y[completed].sum())},
+        "match_fold_log_loss": scores,
+        "model": pick,
+        "coef": [float(v) for v in coef],
+    }
+
+
+def q_ctrl_fit(consts: EngineConstants) -> tuple[dict, dict]:
+    """``q_ctrl`` on the SkillCorner calibration matches: the touch threshold from their free flight, the touches of
+    every pass, and the fit. Returns the fitted values (none below ``MIN_SAMPLES``) and the report."""
+    threshold = touch_threshold()
+    samples, matches = [], []
+    for m in td.SC_CALIBRATION:
+        found = q_ctrl_samples(m, td.skillcorner_tracking(m), consts, threshold)
+        samples += found
+        matches += [m] * len(found)
+        _say(f"{m}: {len(samples)} q_ctrl samples")
+    report = fit_q_ctrl(samples, np.array(matches)) if samples else {"n": 0}
+    report["touch_threshold"] = threshold
+    fitted = {}
+    if len(samples) >= MIN_SAMPLES:
+        fitted = {"q_ctrl": report["coef"]}
+    return fitted, report
+
+
+def _write_event_trees(fitted: dict) -> None:
+    """Merge ``fitted`` into ``event_trees`` in ``constants.json``; values fitted elsewhere (the clearance) stay."""
+    data = json.loads(FITTED.read_text()) if FITTED.exists() else {}
+    data["event_trees"] = data.get("event_trees", {}) | fitted
+    FITTED.write_text(json.dumps(data, indent=1) + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, default=td.CACHE / "event_trees")
+    parser.add_argument("--only-q-ctrl", action="store_true", help="refit q_ctrl only")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     consts = EngineConstants()
     report: dict = {"min_samples": MIN_SAMPLES}
+    if args.only_q_ctrl:
+        fitted, report["q_ctrl"] = q_ctrl_fit(consts)
+        (args.out / "q_ctrl_fit.json").write_text(json.dumps(report, indent=1, default=float))
+        _write_event_trees(fitted)
+        _say(json.dumps(report, indent=1, default=float))
+        return
 
     dives, dives_parried = [], []
     contacts: list[Contact] = []
@@ -440,7 +581,6 @@ def main() -> None:
         saves += match_saves
         _say(f"{m}: {len(shots)} shots, {len(dives)} dives, {len(contacts)} contacts, {len(saves)} saves")
 
-    samples = []
     for m in td.SC_CALIBRATION:
         track = td.skillcorner_tracking(m)
         for frame, shooter in sc_shots(m, track):
@@ -449,8 +589,7 @@ def main() -> None:
                 t = dive_get_up(track, keeper, frame)
                 if t is not None:
                     dives.append(("skillcorner", m, t))
-        samples += q_ctrl_samples(m, track)
-        _say(f"{m}: {len(dives)} dives, {len(samples)} q_ctrl samples")
+        _say(f"{m}: {len(dives)} dives")
 
     fitted: dict = {}
     t_up = np.array([d[2] for d in dives])
@@ -470,10 +609,8 @@ def main() -> None:
     if len(saves) >= MIN_SAMPLES:
         fitted["held"] = [round(v, 4) for v in report["held"]["coef"]]
 
-    report["q_ctrl"] = fit_q_ctrl(samples, consts) if samples else {"n": 0}
-    if len(samples) >= MIN_SAMPLES:
-        fitted["q_ctrl_base"] = report["q_ctrl"]["base"]
-        fitted["q_ctrl_speed_loss"] = report["q_ctrl"]["speed_loss"]
+    q_fitted, report["q_ctrl"] = q_ctrl_fit(consts)
+    fitted |= q_fitted
 
     passive = [
         c for c in contacts if c.kind == "woodwork" or np.linalg.norm(c.v_out) <= np.linalg.norm(c.v_in) + KICKED
@@ -502,9 +639,7 @@ def main() -> None:
     report["defaults"] = asdict(TreeConstants())
 
     (args.out / "event_trees_fit.json").write_text(json.dumps(report, indent=1, default=float))
-    data = json.loads(FITTED.read_text()) if FITTED.exists() else {}
-    data["event_trees"] = fitted
-    FITTED.write_text(json.dumps(data, indent=1) + "\n")
+    _write_event_trees(fitted)
     _say(json.dumps(report, indent=1, default=float))
 
 

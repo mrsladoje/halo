@@ -1,0 +1,63 @@
+"""The movement model's data guards: training and validation lists never share a match or hold a development or
+held-out match, and its kinematic priors come from training matches only."""
+
+import json
+
+import numpy as np
+import pytest
+
+from halo_sport import movement_data as md
+from halo_sport import tracking_data as td
+from halo_sport.kscev import PITCH_X, PITCH_Y
+from halo_sport.movement import N_PATH, PATH_DT, PATH_FEATURES, PLAYER_FEATURES, SIDE_FEATURE
+
+
+def test_match_lists_refuse_overlap_and_development_and_held_out_matches():
+    md.check_match_lists(md.TRAIN_MATCHES, md.VAL_MATCHES)
+    with pytest.raises(ValueError, match="both"):
+        md.check_match_lists(md.TRAIN_MATCHES + [md.IDSSE_VAL], md.VAL_MATCHES)
+    for banned in (td.SC_DEVELOPMENT[0], td.SC_HELD_OUT[0]):
+        with pytest.raises(ValueError, match="development or held-out"):
+            md.check_match_lists(md.TRAIN_MATCHES + [banned], md.VAL_MATCHES)
+        with pytest.raises(ValueError, match="development or held-out"):
+            md.check_match_lists(md.TRAIN_MATCHES, [banned])
+
+
+def test_default_match_lists_are_disjoint_calibration_matches():
+    calibration = set(td.IDSSE_MATCHES) | set(td.SC_CALIBRATION)
+    assert set(md.TRAIN_MATCHES) | set(md.VAL_MATCHES) == calibration
+    assert not set(md.TRAIN_MATCHES) & set(md.VAL_MATCHES)
+
+
+def test_kinematic_priors_come_from_training_matches_only(tmp_path, monkeypatch):
+    fit = json.loads(md.KINEMATICS.read_text())
+    assert set(fit["matches"]) <= set(md.TRAIN_MATCHES)
+    assert md.IDSSE_VAL not in fit["matches"]
+    leaky = tmp_path / "kinematics.json"
+    leaky.write_text(json.dumps({**fit, "matches": fit["matches"] + [md.IDSSE_VAL]}))
+    monkeypatch.setattr(md, "KINEMATICS", leaky)
+    with pytest.raises(ValueError, match="both"):
+        md.group_kinematics()
+
+
+def test_physics_fit_splits_the_teams_by_the_stored_side_with_fewer_than_eleven_attackers(tmp_path, monkeypatch):
+    """Nine attackers follow the ball one to one and eleven defenders stand still: the fit gives gain 1 and 0, so no
+    defender token is read as an attacker."""
+    n_win, n_att, n_def = 6, 9, 11
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    t = np.arange(N_PATH) * PATH_DT
+    ball = centre + np.stack([2.0 * t, -1.0 * t], axis=1)
+    path = np.zeros((n_win, N_PATH, PATH_FEATURES), np.float32)
+    path[..., :2] = ball / centre - 1
+    feats = np.zeros((n_win, md.N_TOKENS, PLAYER_FEATURES), np.float32)
+    feats[:, :n_att, SIDE_FEATURE] = 1.0
+    feats[:, n_att : n_att + n_def, SIDE_FEATURE] = -1.0
+    mask = np.zeros((n_win, md.N_TOKENS), bool)
+    mask[:, : n_att + n_def] = True
+    target = np.zeros((n_win, md.N_TOKENS, md.N_FUTURE, 2), np.float16)
+    target[:, :n_att] = ball[1 : md.N_FUTURE + 1] - ball[0]
+    np.savez(tmp_path / "planted.npz", mask=mask, target=target, tmask=mask[:, :, None].repeat(md.N_FUTURE, 2),
+             path=path, feats=feats)  # fmt: skip
+    monkeypatch.setattr(md, "OUT_DIR", tmp_path)
+    fit = md.fit_physics(["planted"])
+    np.testing.assert_allclose(fit["gain"], [[1.0, 1.0], [0.0, 0.0]], atol=1e-3)

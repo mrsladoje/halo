@@ -18,6 +18,7 @@ from functools import partial
 
 import numpy as np
 
+from halo_sport import gate1a
 from halo_sport import tracking_data as td
 from halo_sport.kscev import PITCH_X, PITCH_Y, EngineConstants, Scene, Team
 from halo_sport.movement import (
@@ -29,10 +30,12 @@ from halo_sport.movement import (
     POSSESSION_LOOSE,
     POSSESSION_OURS,
     POSSESSION_THEIRS,
+    SIDE_FEATURE,
     TAU_OBS,
     BallPath,
     CalibratedPhysics,
     SceneContext,
+    backward_velocity,
     ball_features,
     history_features,
     path_features,
@@ -54,6 +57,7 @@ SC2019_GROUP = {
     "LM": "wide", "RM": "wide", "LW": "wide", "RW": "wide", "CF": "forward", "LF": "forward", "RF": "forward",
 }  # fmt: skip
 VAL_MATCHES = [IDSSE_VAL, SC_VAL]
+KINEMATICS = FITTED / "movement_kinematics.json"
 
 HZ = 10.0
 ANCHOR_STEP = 2  # frames at 10 Hz: an anchor every 0.2 s
@@ -143,12 +147,14 @@ def _idsse_ball_flags(match: str, n_frames: int) -> tuple[np.ndarray, np.ndarray
     return owner, live
 
 
-def _resample(x: np.ndarray, factor: float, n: int) -> np.ndarray:
-    """Linear interpolation of the rows of ``x`` at ``i * factor``; NaN stays NaN."""
+def resample_past(x: np.ndarray, factor: float, n: int) -> np.ndarray:
+    """The rows of ``x`` at ``i * factor`` from rows at or before it only: the latest row moved on with the slope from
+    the row before it (exact where ``i * factor`` is a whole row); NaN stays NaN."""
     r = np.arange(n) * factor
-    r0 = np.minimum(np.floor(r).astype(int), len(x) - 2)
+    r0 = np.minimum(np.floor(r + 1e-9).astype(int), len(x) - 1)
+    prev = np.maximum(r0 - 1, 0)
     f = (r - r0).reshape((-1,) + (1,) * (x.ndim - 1))
-    return x[r0] * (1 - f) + x[r0 + 1] * f
+    return x[r0] + (x[r0] - x[prev]) * f
 
 
 def idsse_match(match: str) -> Match10:
@@ -158,10 +164,11 @@ def idsse_match(match: str) -> Match10:
     owner_raw, live_raw = _idsse_ball_flags(match, len(tr.pos))
     factor = tr.fps / HZ
     n = int((len(tr.pos) - 2) / factor)
-    pos = _resample(tr.pos[:, cols].astype(float), factor, n)
-    ball = _resample(tr.ball.astype(float), factor, n)
-    near = np.round(np.arange(n) * factor).astype(int)
-    period = np.where(tr.period[near] == tr.period[np.minimum(near + 1, len(tr.pos) - 1)], tr.period[near], 0)
+    pos = resample_past(tr.pos[:, cols].astype(float), factor, n)
+    ball = resample_past(tr.ball.astype(float), factor, n)
+    # The latest raw frame at or before each 10 Hz time: flags never come from a later frame.
+    near = np.floor(np.arange(n) * factor + 1e-9).astype(int)
+    period = np.where(tr.period[near] == tr.period[np.maximum(near - 1, 0)], tr.period[near], 0)
     team = np.array([roster[p] for p in tr.player_ids[cols]], np.int8)
     return Match10(
         match, "idsse", pos, ~np.isnan(pos[..., 0]), ball, period, live_raw[near], owner_raw[near], team,
@@ -355,9 +362,32 @@ def slot_offsets(m: Match10, lpt: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return out, used
 
 
+def check_match_lists(train, val) -> None:
+    """Raise when a training and a validation list share a match, or when either holds a development or held-out
+    match: the movement model never fits or selects on those."""
+    shared = set(train) & set(val)
+    if shared:
+        raise ValueError(f"matches {sorted(shared)} are in both the training and the validation lists")
+    banned = (set(train) | set(val)) & (set(td.SC_DEVELOPMENT) | set(td.SC_HELD_OUT))
+    if banned:
+        raise ValueError(f"matches {sorted(banned)} are development or held-out matches; use calibration matches")
+
+
+def fit_kinematics() -> dict:
+    """Position-group kinematic priors from the IDSSE training matches only (no validation match), written to
+    ``KINEMATICS``."""
+    matches = [m for m in td.IDSSE_MATCHES if m in TRAIN_MATCHES]
+    means, report = gate1a.group_kinematics(matches)
+    fit = {"matches": matches, "group_kinematics": {g: list(v) for g, v in means.items()}, "groups": report}
+    KINEMATICS.write_text(json.dumps(fit, indent=1) + "\n")
+    return fit
+
+
 def group_kinematics() -> dict[str, tuple[float, float, float]]:
-    with (FITTED / "constants.json").open() as f:
-        return {k: tuple(v) for k, v in json.load(f)["group_kinematics"].items()}
+    """The movement model's kinematic priors (``fit_kinematics``); refuses a file fitted on a validation match."""
+    fit = json.loads(KINEMATICS.read_text())
+    check_match_lists(fit["matches"], VAL_MATCHES)
+    return {k: tuple(v) for k, v in fit["group_kinematics"].items()}
 
 
 def _team(xy: np.ndarray, vel: np.ndarray, kin: np.ndarray, is_gk: np.ndarray) -> Team:
@@ -442,7 +472,7 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     xyz = np.column_stack([fut_xy, fut[:, 2]])
     poss = np.where(m.owner[a : a + N_FUTURE + 1] == team, POSSESSION_OURS,
                     np.where(m.owner[a : a + N_FUTURE + 1] >= 0, POSSESSION_THEIRS, POSSESSION_LOOSE))  # fmt: skip
-    path = BallPath(np.arange(N_PATH) * PATH_DT, xyz, np.gradient(xyz, PATH_DT, axis=0), poss.astype(np.int64))
+    path = BallPath(np.arange(N_PATH) * PATH_DT, xyz, backward_velocity(xyz, PATH_DT), poss.astype(np.int64))
     tgt = (m.pos[a + 1 : a + N_FUTURE + 1, cols] - centre) * sign + centre
     tmask = m.detected[a + 1 : a + N_FUTURE + 1, cols] & ~np.isnan(tgt[..., 0])
     return Window(
@@ -534,9 +564,9 @@ def fit_physics(matches) -> dict:
         with np.load(OUT_DIR / f"{match}.npz") as z:
             mask, tgt, tmask, path = z["mask"], z["target"].astype(float), z["tmask"], z["path"]
             ball = (path[..., :2] + 1) * centre
-            att = np.arange(N_TOKENS) < MAX_TEAM
+            att = z["feats"][..., SIDE_FEATURE] > 0
             for side, team in ((0, att), (1, ~att)):
-                m = (mask & team[None])[:, :, None] & tmask
+                m = (mask & team)[:, :, None] & tmask
                 shift = (tgt * m[..., None]).sum(1) / np.maximum(m.sum(1), 1)[..., None]
                 rows[side].append((shift, ball))
     gain = np.zeros((2, 2))

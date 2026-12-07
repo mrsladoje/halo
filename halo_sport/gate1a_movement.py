@@ -54,7 +54,6 @@ from halo_sport.kscev import (
     Option,
     OptionLabel,
     Scene,
-    fitted_constants,
     load_fitted_constants,
 )
 from halo_sport.movement import Draw, MovementModel, PassFutures
@@ -203,7 +202,7 @@ def fitted_engine() -> Engine:
     if not _ENGINE:
         consts = EngineConstants()
         if FITTED.exists():
-            consts = fitted_constants(json.loads(FITTED.read_text()))
+            consts = load_fitted_constants()
         _ENGINE.append(Engine(consts))
     return _ENGINE[0]
 

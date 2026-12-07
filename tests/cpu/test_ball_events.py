@@ -3,11 +3,11 @@
 import numpy as np
 import pytest
 
-from halo_sport.ball_events import detect, match_labels, window_frames
+from halo_sport.ball_events import detect, detect_contacts, match_labels, window_frames
 from halo_sport.tracking_data import Tracking
 
 
-def _track(ball_xy: np.ndarray, players: np.ndarray, fps: float, z: np.ndarray | None = None) -> Tracking:
+def _track(ball_xy: np.ndarray, players: np.ndarray, fps: float, z: np.ndarray | None = None, team=(0, 1)) -> Tracking:
     n = len(ball_xy)
     ball = np.zeros((n, 3), np.float32)
     ball[:, :2] = ball_xy
@@ -23,7 +23,7 @@ def _track(ball_xy: np.ndarray, players: np.ndarray, fps: float, z: np.ndarray |
         pos=players.astype(np.float32),
         detected=np.ones((n, m), bool),
         player_ids=np.array([str(i) for i in range(m)]),
-        team=np.array([0, 1][:m], np.int8),
+        team=np.array(team[:m], np.int8),
         is_gk=np.zeros(m, bool),
         group=np.array([""] * m),
     )
@@ -65,6 +65,17 @@ def test_a_deflection_is_a_contact_with_the_nearest_player():
     track = _track(ball, _players(len(ball), (hit[0], hit[1] + 3.0), (hit[0] + 0.5, hit[1] - 0.8)), fps)
     events = detect(track)
     assert [(e.kind, e.player) for e in events] == [("contact", 1)]
+
+
+def test_an_official_next_to_the_ball_takes_no_kick_or_contact():
+    fps = 25.0
+    ball = _path(fps, [(1.0, (0.0, 0.0)), (1.0, (15.0, 0.0))])
+    players = _players(len(ball), (30.0, 34.3), (30.0, 35.2))
+    track = _track(ball, players, fps, team=(-1, 1))
+    assert [e.player for e in detect(track)] == [1]
+    assert {c.player for c in detect_contacts(track)} == {1}
+    track = _track(ball, _players(len(ball), (30.0, 34.3), (60.0, 10.0)), fps, team=(-1, 1))
+    assert detect(track) == [] and detect_contacts(track) == []
 
 
 def test_no_event_without_a_player_or_a_large_enough_change():
