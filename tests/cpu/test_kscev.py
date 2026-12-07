@@ -21,6 +21,7 @@ from halo_sport.kscev import (
     Team,
     ValueModel,
     _spin_vectors,
+    candidate_launches,
     defenders_beaten,
     evaluate_shots,
     fit_cell_normalizer,
@@ -31,8 +32,10 @@ from halo_sport.kscev import (
     on_target_share,
     pass_failure_cost,
     pass_value,
+    perturbed_launch_paths,
     pitch_control,
     pitch_control_disc,
+    place_paths,
     reach_time,
     reach_time_pairs,
     simulate_reach_time,
@@ -338,6 +341,34 @@ def test_spin_never_exceeds_the_cap():
 # players (the braking slices of the reach-time model). This bound guards against regressions until the target is
 # met or changed.
 DECISION_BUDGET_S = 0.050
+
+
+def test_ground_execution_nodes_along_the_path_take_their_own_launch_speed():
+    consts = EngineConstants()
+    origin, aim = np.array([30.0, 34.0]), np.array([50.0, 34.0])
+    idx = candidate_launches("ground", 20.0, consts)
+    launch = int(idx[len(idx) // 2])
+    targets = np.array([[46.54, 34.0], [50.0, 34.0], [53.46, 34.0]])
+    paths = perturbed_launch_paths("ground", launch, origin, aim, targets, consts)
+    nominal = place_paths("ground", np.array([launch]), origin, aim, consts)
+    np.testing.assert_allclose(paths.pos[1], nominal.pos[0])
+    assert paths.speed[0, 0] < paths.speed[1, 0] < paths.speed[2, 0]
+    # Each node is at its own target when the nominal ball is at the aim.
+    t_aim = np.interp(20.0, np.hypot(*(nominal.pos[0, :, :2] - origin).T), SAMPLE_TIMES)
+    at = [np.interp(t_aim, SAMPLE_TIMES, np.hypot(*(paths.pos[r, :, :2] - origin).T)) for r in range(3)]
+    np.testing.assert_allclose(at, [16.54, 20.0, 23.46], atol=0.1)
+
+
+def test_a_longer_chip_is_kicked_harder_not_stretched():
+    consts = EngineConstants()
+    origin, aim = np.array([30.0, 34.0]), np.array([48.0, 34.0])
+    grid, _ = launch_table("lofted:chip", consts)
+    idx = candidate_launches("lofted:chip", 18.0, consts)
+    launch = int(idx[np.argmin(grid[idx, 0])])
+    targets = np.array([[46.0, 34.0], [48.0, 34.0], [50.0, 34.0]])
+    paths = perturbed_launch_paths("lofted:chip", launch, origin, aim, targets, consts)
+    assert paths.speed[0, 0] < paths.speed[1, 0] < paths.speed[2, 0]
+    assert paths.speed[1, 0] == pytest.approx(grid[launch, 0])
 
 
 def test_one_decision_with_eight_options_is_fast(engine):

@@ -752,32 +752,77 @@ def place_paths(
     A landing-aimed ball is scaled horizontally so its first landing is exactly at the aim distance; a curved ball is
     rotated so the point of its path at the aim distance lies on the aim direction.
     """
-    ball = BALL_TYPES[ball_name]
     _, traj = launch_table(ball_name, consts)
-    local = traj.pos[idx].copy()
-    delta = np.broadcast_to(np.asarray(aim, float) - origin, (len(idx), 2))
+    return _place(
+        BALL_TYPES[ball_name], traj.pos[idx], traj.speed[idx], traj.bouncing[idx], traj.landing[idx], origin, aim
+    )
+
+
+def _place(ball: BallType, path, speed, bouncing, landing, origin: np.ndarray, aim: np.ndarray) -> PlacedPaths:
+    """``place_paths`` for local paths given directly."""
+    local = path.copy()
+    delta = np.broadcast_to(np.asarray(aim, float) - origin, (len(local), 2))
     dist = np.hypot(delta[:, 0], delta[:, 1])
     rot = np.arctan2(delta[:, 1], delta[:, 0])
     if ball.aim_is_landing:
-        scale = dist / traj.landing[idx]
-        local[..., :2] *= scale[:, None, None]
+        local[..., :2] *= (dist / landing)[:, None, None]
     if ball.spin_kind.startswith("side") and not ball.aim_is_landing:
         d = _distance_along(local)
         k = np.argmax(d >= dist[:, None], axis=1)
-        pt = local[np.arange(len(idx)), k]
+        pt = local[np.arange(len(local)), k]
         rot -= np.arctan2(pt[:, 1], pt[:, 0])
     elif ball.aim_is_landing and ball.spin_kind.startswith("side"):
-        lateral = traj.pos[idx]
-        d = _distance_along(lateral)
-        k = np.argmax(d >= traj.landing[idx][:, None] - 1e-6, axis=1)
-        pt = local[np.arange(len(idx)), k]
+        d = _distance_along(path)
+        k = np.argmax(d >= landing[:, None] - 1e-6, axis=1)
+        pt = local[np.arange(len(local)), k]
         rot -= np.arctan2(pt[:, 1], pt[:, 0])
     c, s = np.cos(rot)[:, None], np.sin(rot)[:, None]
     world = np.empty_like(local)
     world[..., 0] = origin[0] + c * local[..., 0] - s * local[..., 1]
     world[..., 1] = origin[1] + s * local[..., 0] + c * local[..., 1]
     world[..., 2] = local[..., 2]
-    return PlacedPaths(world, traj.speed[idx], traj.bouncing[idx])
+    return PlacedPaths(world, speed, bouncing)
+
+
+def perturbed_launch_paths(
+    ball_name: str, launch: int, origin: np.ndarray, aim: np.ndarray, targets: np.ndarray, consts: EngineConstants
+) -> PlacedPaths:
+    """Launch ``launch`` (aimed at ``aim``) solved again for each of ``targets`` at the same launch angle, and placed.
+
+    The launch speed is solved so that a landing-aimed ball lands at the target and any other ball is at the target
+    when the chosen launch is at ``aim``: a longer target takes a faster ball, not a stretched one. The speed is
+    interpolated between the two launches of the table that bracket it, so a target at the aim gives the launch itself;
+    past the fastest launch of that angle the path is stretched.
+    """
+    ball = BALL_TYPES[ball_name]
+    grid, traj = launch_table(ball_name, consts)
+    rows = np.flatnonzero(grid[:, 1] == grid[launch, 1])
+    dist = float(np.hypot(*(np.asarray(aim, float) - origin)))
+    if ball.aim_is_landing:
+        reach = traj.landing[rows]
+    else:
+        t_aim = float(np.interp(dist, _distance_along(traj.pos[launch]), SAMPLE_TIMES))
+        k = min(int(t_aim / DT_SAMPLE), N_SAMPLES - 2)
+        w = t_aim / DT_SAMPLE - k
+        along = _distance_along(traj.pos[rows])
+        reach = (1 - w) * along[:, k] + w * along[:, k + 1]
+    reach = np.maximum.accumulate(reach)
+    here = int(np.flatnonzero(rows == launch)[0])
+    want = reach[here] * np.hypot(*(np.asarray(targets, float) - origin).T) / max(dist, 1e-9)
+    at = np.interp(want, reach, np.arange(len(rows), dtype=float))
+    lo = np.minimum(np.floor(at).astype(int), max(len(rows) - 2, 0))
+    hi = np.minimum(lo + 1, len(rows) - 1)
+    w = (at - lo)[:, None]
+    a, b = rows[lo], rows[hi]
+    return _place(
+        ball,
+        (1 - w)[..., None] * traj.pos[a] + w[..., None] * traj.pos[b],
+        (1 - w) * traj.speed[a] + w * traj.speed[b],
+        np.where(w < 0.5, traj.bouncing[a], traj.bouncing[b]),
+        (1 - w[:, 0]) * traj.landing[a] + w[:, 0] * traj.landing[b],
+        origin,
+        targets,
+    )
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1542,7 +1587,7 @@ class Engine:
         return self.label(scene, [option], future)[0]
 
     def _quadrature_paths(self, ball_name, launch_idx, origin, aim, sigma) -> PlacedPaths:
-        """One launch aimed at the 9 quadrature points around ``aim`` (lateral by along-path offsets)."""
+        """One launch re-solved for the 9 quadrature points around ``aim`` (lateral by along-path offsets)."""
         delta = aim - origin
         dist = float(np.hypot(*delta))
         along = delta / max(dist, 1e-9)
@@ -1550,7 +1595,7 @@ class Engine:
         targets = aim + QUAD_OFFSETS[:, :1] * sigma * lateral + QUAD_OFFSETS[:, 1:] * sigma * along
         too_close = np.hypot(*(targets - origin).T) < 1.0
         targets[too_close] = origin + along
-        return place_paths(ball_name, np.full(len(targets), launch_idx), origin, targets, self.consts)
+        return perturbed_launch_paths(ball_name, launch_idx, origin, aim, targets, self.consts)
 
     def _label_passes(self, scene: Scene, options: list[Option], future: SceneFuture | None) -> list[OptionLabel]:
         """Pass labels: choose each option's launch on its nominal paths, then average ``P`` over execution error."""
