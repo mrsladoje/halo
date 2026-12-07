@@ -2,6 +2,7 @@
 
 import math
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -12,7 +13,9 @@ from halo_sport.contacts import (
     POST_RADIUS,
     POST_Y,
     ContactConstants,
+    DeflectedPaths,
     deflected_paths,
+    run_on,
     woodwork_hit,
 )
 from halo_sport.event_trees import (
@@ -42,7 +45,7 @@ from halo_sport.kscev import (
     ValueModel,
     integrate_flight,
 )
-from halo_sport.scene_future import FrameFuture
+from halo_sport.scene_future import FrameFuture, on_tree_grid
 
 FAR_AWAY = (5.0, 5.0)
 
@@ -164,17 +167,21 @@ def _shot_with_futures(monkeypatch, distance):
     scene = _keeper_scene(shooter, attackers=[(102.5, 42.5)], keeper=(PITCH_X - 1.5, GOAL_Y))
 
     class Recorded(FrameFuture):
+        def __init__(self, sc, tag):
+            super().__init__(sc)
+            self.tag = tag
+
         def at(self, t):
-            reads.append(float(t))
+            reads.append((self.tag, float(t)))
             return super().at(t)
 
     def futures(sc, ps):
         plans.extend(ps)
-        return [Recorded(sc) for _ in ps]
+        return [Recorded(sc, len(plans) - len(ps) + i) for i in range(len(ps))]
 
-    def rebound(sc, points, times, keeper, consts):
-        calls.append((len(points), float(times[0]), keeper))
-        return np.full(len(points), 0.2)
+    def rebound(eng, sc, point, t, keeper):
+        calls.append((np.shape(point), float(t), keeper))
+        return 0.2
 
     monkeypatch.setattr(event_trees, "rebound_shot_p", rebound)
     trees = event_trees.EventTrees(TreeConstants(held=(-20.0, 0.0, 0.0)))
@@ -182,26 +189,145 @@ def _shot_with_futures(monkeypatch, distance):
     return engine.label_option(scene, Option("shot:placed", (GOAL_Y + 1.6, 0.4))), plans, reads, calls
 
 
-def test_a_shot_reads_the_engine_future_and_each_rebound_its_own_time_and_keeper(monkeypatch):
-    """With ``Engine.futures``, a shot asks for the future of its nominal path (no receiver: the ball stays loose).
-    Each rebound point is scored once, against the scene at its own recovery time and its own path's keeper."""
+def test_each_shot_branch_reads_the_future_of_its_own_execution_path(monkeypatch):
+    """With ``Engine.futures``, a shot asks one future per execution path a branch comes off (no receiver: the ball
+    stays loose), not one for the nominal path. The branches read several of them; each rebound point is scored once,
+    at its own recovery time (read on the tree grid) and with its own path's keeper."""
     label, plans, reads, calls = _shot_with_futures(monkeypatch, 14.0)
     assert label.fail_modes["saved"] > 0.3
-    assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
-    assert calls and all(n == 1 for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
+    assert len(plans) > 1 and all(p.receiver == -1 and p.path[p.arrival, 0] >= PITCH_X for p in plans)
+    assert len({tuple(p.path[p.arrival, 1:].round(3)) for p in plans}) == len(plans)
+    assert len({tag for tag, _ in reads}) > 1
+    assert (
+        calls
+        and all(n == (2,) for n, _, _ in calls)
+        and {float(on_tree_grid(t)) for _, t, _ in calls} <= {t for _, t in reads}
+    )
     # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1
 
 
-def test_a_close_shot_reads_the_engine_future_too(monkeypatch):
-    """From 10 m the shot also asks for its future, and its parried balls each keep their own dive."""
+def test_a_close_shot_reads_the_engine_futures_too(monkeypatch):
+    """From 10 m the shot also asks for the futures of its execution paths, and its parried balls each keep their
+    own dive."""
     _, plans, reads, calls = _shot_with_futures(monkeypatch, 10.0)
-    assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
-    assert calls and all(n == 1 for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
-    # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
+    assert len(plans) > 1 and all(p.receiver == -1 and p.path[p.arrival, 0] >= PITCH_X for p in plans)
+    assert (
+        calls
+        and all(n == (2,) for n, _, _ in calls)
+        and {float(on_tree_grid(t)) for _, t, _ in calls} <= {t for _, t in reads}
+    )
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1
+
+
+def test_a_race_costs_each_path_against_its_own_future():
+    """Two equal loose balls at the same place, one read against a future with a defender on the ball, one against a
+    future with nobody near: the race cost is the mean of the two single-future costs."""
+    consts = EngineConstants()
+    pos = np.tile(np.array([60.0, 34.0, 0.0]), (1, len(RACE_SAMPLES), 1))
+    near = FrameFuture(_scene([(40.0, 34.0)], [(60.5, 34.0)]))
+    far = FrameFuture(_scene([(40.0, 34.0)], [(90.0, 60.0)]))
+
+    def balls(futures):
+        n = len(futures)
+        times = 1.0 + RACE_SAMPLES[None].repeat(n, 0) * 0.05
+        return LooseBalls(np.repeat(pos, n, 0), times, np.ones(n), np.full(n, 1.0 / n), np.zeros(n, bool),
+                          [None] * n, futures)  # fmt: skip
+
+    model = ValueModel()
+    both = race_cost(loose_ball_race(near, balls([near, far]), consts), "pass", consts, model)
+    alone = [race_cost(loose_ball_race(f, balls([f]), consts), "pass", consts, model) for f in (near, far)]
+    assert alone[0] != pytest.approx(alone[1])
+    assert both == pytest.approx(0.5 * (alone[0] + alone[1]))
+
+
+class _CountingFuture(FrameFuture):
+    """A batching future that counts its batches and every time read before its batch (a cache miss)."""
+
+    def __init__(self, scene):
+        super().__init__(scene)
+        object.__setattr__(self, "ready", set())
+        object.__setattr__(self, "batches", [])
+        object.__setattr__(self, "misses", [])
+        object.__setattr__(self, "reads", [])
+
+    calls: list[int] = []  # per class-level batch with new times, the futures that get new times
+
+    @classmethod
+    def prefetch_batch(cls, futures, times):
+        new = 0
+        for f, ts in zip(futures, times, strict=True):
+            f.batches.append(sorted({float(t) for t in np.ravel(ts)}))
+            new += not f.ready.issuperset(f.batches[-1])
+            f.ready.update(f.batches[-1])
+        if new:
+            cls.calls.append(new)
+
+    def at(self, t):
+        if t > 0.0:
+            self.reads.append(float(t))
+            if float(t) not in self.ready:
+                self.misses.append(float(t))
+        return super().at(t)
+
+
+def test_the_trees_prefetch_every_time_they_read_from_a_batching_future(monkeypatch):
+    """A pass and a shot with ``Engine.futures``: the trees read their futures only at times they asked for in a
+    batch first, so a learned future runs its reach check once per batch, not once per time."""
+    made = []
+
+    def futures(sc, plans):
+        made.extend(_CountingFuture(sc) for _ in plans)
+        return made[-len(plans) :]
+
+    engine = Engine(EngineConstants(), ValueModel(), event_trees.EventTrees(TreeConstants()), futures)
+    scene = _keeper_scene((PITCH_X - 16.0, GOAL_Y), attackers=[(PITCH_X - 30.0, 20.0), (102.5, 42.5)],
+                          defenders=[(PITCH_X - 23.0, 27.0), (PITCH_X - 12.0, GOAL_Y + 1.0)])  # fmt: skip
+    engine.label(scene, [Option("ground", (PITCH_X - 30.0, 20.0)), Option("shot:placed", (GOAL_Y + 1.6, 0.4))])
+    assert len(made) > 2 and sum(len(f.reads) for f in made) > 20
+    # The trees read and batch on the 0.1 s grid, so branches whose times round alike share a scene; the one read
+    # off it is V's at the pass arrival, outside the trees.
+    on_grid = [[t for t in f.reads if t == round(t * 10) / 10] for f in made]
+    assert [[t for t in g if t not in f.ready] for f, g in zip(made, on_grid, strict=True)] == [[] for _ in made]
+    assert all(t == round(t * 10) / 10 for f in made for b in f.batches for t in b)
+    assert all(len(f.reads) - len(g) <= 1 for f, g in zip(made, on_grid, strict=True))
+    assert sum(map(len, on_grid)) > 20
+
+
+def test_the_pass_trees_of_all_options_share_their_batches(monkeypatch):
+    """The pass trees of every option run in one call: three passes compute their futures' scenes in as many
+    batches as one pass, and the batches hold the futures of all three."""
+    scene = _keeper_scene((60.0, 34.0), attackers=[(75.0, 20.0), (78.0, 48.0), (85.0, 34.0)],
+                          defenders=[(68.0, 27.0), (70.0, 42.0), (80.0, 34.0)])  # fmt: skip
+    options = [Option("ground", (75.0, 20.0)), Option("ground", (78.0, 48.0)), Option("driven", (85.0, 34.0))]
+    runs = []
+    for opts in (options[:1], options):
+        monkeypatch.setattr(_CountingFuture, "calls", [])
+        engine = Engine(EngineConstants(), ValueModel(), event_trees.EventTrees(TreeConstants()),
+                        lambda sc, plans: [_CountingFuture(sc) for _ in plans])  # fmt: skip
+        engine.label(scene, opts)
+        runs.append(_CountingFuture.calls)
+    assert len(runs[0]) >= 3 and len(runs[1]) == len(runs[0])
+    assert max(runs[1]) == 3
+
+
+def test_a_rebound_shot_scores_as_the_engine_scores_a_shot_from_there():
+    """A rebound won 10 m out is the engine's placed shot from that point, with the nearest attacker as shooter; a
+    keeper still down from his dive lies where he landed and comes late."""
+    engine = Engine(EngineConstants())
+    point = (PITCH_X - 10.0, GOAL_Y + 1.0)
+    scene = _keeper_scene((60.0, 30.0), attackers=[(PITCH_X - 12.0, GOAL_Y)], keeper=(PITCH_X - 0.5, GOAL_Y))
+    shooter = _keeper_scene(point, attackers=[(60.0, 30.0)], keeper=(PITCH_X - 0.5, GOAL_Y))
+    standard = engine.label_option(shooter, Option("shot:placed")).p
+    assert event_trees.rebound_shot_p(engine, scene, point, 1.0, None) == pytest.approx(standard, abs=1e-12)
+    keeper = KeeperState((PITCH_X - 0.5, GOAL_Y), -2.0, EngineConstants(), 1.0)
+    down = event_trees.rebound_shot_p(engine, scene, point, keeper.free_time - 0.3, keeper)
+    landed = replace(shooter.defenders, pos=shooter.defenders.pos.copy())
+    landed.pos[-1] = keeper.landing
+    assert down == pytest.approx(engine.shot_p(replace(shooter, defenders=landed), keeper_delay=0.3), abs=1e-9)
+    assert down > standard
 
 
 def _shot_tree(scene, option):
@@ -237,6 +363,33 @@ def test_the_woodwork_takes_only_the_mass_nobody_touched():
     assert share(blocked, "blocked") > 0.5
     # The old tree gave the woodwork the whole wide mass left (0.022 here), about 3.5 times this bound.
     assert woodwork(blocked) < 1.1 * woodwork(free) * (1 - share(blocked, "blocked"))
+
+
+def test_the_woodwork_takes_no_mass_that_no_path_carries_to_it():
+    """A shot at the post with every off-target path taken out (their weight left as missed nodes): wide mass stays,
+    but no surviving path crosses by the woodwork, so the woodwork gets none of it."""
+    option = Option("shot:placed", (GOAL_Y + 3.6, 0.5))
+    trees = event_trees.EventTrees(TreeConstants())
+    seen = []
+    original = trees.shot_tree
+
+    def record(engine, sc, future, shot):
+        seen.append((engine, sc, future, shot))
+        return original(engine, sc, future, shot)
+
+    trees.shot_tree = record
+    Engine(EngineConstants(), ValueModel(), trees).label_option(_keeper_scene((PITCH_X - 16.0, GOAL_Y)), option)
+    engine, sc, future, shot = seen[0]
+    out = shot.outcome
+    keep = out.off_target < 0.5
+    gone = float(shot.weights[~keep].sum())
+    assert gone > 0.05
+    rows = {f: getattr(out, f)[keep] for f in out.__dataclass_fields__}
+    probe = replace(shot, paths=shot.paths[keep], weights=shot.weights[keep], outcome=replace(out, **rows),
+                    missed=shot.missed + gone)  # fmt: skip
+    tree = original(engine, sc, future, probe)
+    assert sum(m for name, m, _ in tree.settled if name == "wide") > 0.05
+    assert not any(name == "woodwork" for name, *_ in tree.loose)
 
 
 def test_keeper_state_machine_and_get_up_delay():
@@ -306,6 +459,28 @@ def test_post_hit_reflects_by_the_cylinder_geometry():
     assert np.linalg.norm(hit.contact[0, :2] - [PITCH_X, POST_Y[0]]) == pytest.approx(reach)
     # Wide of the reach: no contact.
     assert not woodwork_hit(POST_Y[0] - reach - 0.01, 1.0, [25.0, 0.0, 0.0], cc).hit[0]
+
+
+def test_an_oblique_ball_meets_the_post_before_it_crosses_the_line():
+    """A ball running almost along the line crosses it 0.46 m inside the post, but its path passes 0.112 m from the
+    post's axis on the way, inside the 0.17 m reach: it hits the post on the field side."""
+    cc = ContactConstants()
+    v = np.array([5.0, 20.0, 0.0])
+    lateral = 0.112 * np.linalg.norm(v[:2]) / v[0]
+    hit = woodwork_hit(POST_Y[0] + lateral, 1.0, v, cc)
+    assert hit.hit[0]
+    assert hit.contact[0, 0] < PITCH_X
+    assert np.hypot(hit.contact[0, 0] - PITCH_X, hit.contact[0, 1] - POST_Y[0]) == pytest.approx(
+        POST_RADIUS + BALL_RADIUS
+    )
+    assert hit.v_out[0, 0] < 0  # it comes back off the post
+
+
+def test_a_deflection_starts_at_its_own_contact_height():
+    """The table reads the contact height between its rows: a ball off the bar's underside at 2.28 m starts there,
+    not at the 2.5 m row."""
+    paths = deflected_paths([[PITCH_X - 0.2, GOAL_Y, 2.28]], [[-8.0, 0.0, 0.0]], EngineConstants())
+    assert paths.pos[0, 0, 2] == pytest.approx(2.28, abs=0.01)
 
 
 def test_a_post_reflection_into_the_goal_is_a_goal():
@@ -382,6 +557,33 @@ def test_a_fast_ball_runs_on_past_the_horizon_until_it_rests():
     assert paths.speed[0, -1] < paths.speed[0, len(SAMPLE_TIMES) - 1] / 2
     steps = np.linalg.norm(np.diff(paths.pos[0], axis=0), axis=1)
     assert steps.max() < 30.0 * 0.05 + 1e-6  # no jump where one lookup joins the next
+
+
+def test_a_ball_at_its_last_sample_runs_on_with_its_own_velocity():
+    """A ground ball whose path has only its last sample left (4.95 m/s at 5 s) has no step to read a heading from:
+    with its velocity it rolls on about 14.4 m, not stops where it is."""
+    one = DeflectedPaths(np.array([[[50.0, 34.0, 0.0]]]), np.array([[4.95]]))
+    out = run_on(one, EngineConstants(), np.array([[4.95, 0.0, 0.0]]))
+    assert out.pos[0, -1, 0] - 50.0 == pytest.approx(14.44, abs=0.1) and out.speed[0, -1] == 0.0
+
+
+def test_the_unclaimed_ball_runs_on_with_the_velocity_at_the_end_of_its_path(monkeypatch):
+    seen = []
+
+    def spy(paths, consts, v_end=None):
+        seen.append((paths, v_end))
+        return run_on(paths, consts, v_end)
+
+    monkeypatch.setattr(event_trees, "run_on", spy)
+    scene = _scene(
+        [(20.0, 34.0), (60.0, 34.0), (1.0, GOAL_Y)], [(40.0, 35.5), (100.0, 60.0), (104.0, GOAL_Y)], att_gk=2, def_gk=2
+    )
+    tree_engine().label_option(scene, Option("ground", (60.0, 34.0)))
+    assert seen
+    for paths, v_end in seen:
+        assert v_end is not None
+        assert np.linalg.norm(v_end[0]) == pytest.approx(paths.speed[0, -1], rel=0.05)
+        assert v_end[0, 0] > 0 and abs(v_end[0, 1]) < 1e-6
 
 
 @pytest.mark.parametrize("end", ["far", "own"])

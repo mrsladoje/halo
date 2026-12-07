@@ -459,23 +459,26 @@ class Network:
         self.goal_scale = float(config["goal_scale"])
         self.history = bool(config.get("history", 0))
 
-    def encode(self, scene: Scene, context: SceneContext) -> Encoded:
+    def encode(self, scenes: list[Scene], contexts: list[SceneContext]) -> list[Encoded]:
+        """The encoder over scenes with the same number of players, in one batch."""
         w = self.w
-        feats = player_features(scene, context)
-        if self.history:
-            feats = np.hstack([feats, history_features(scene, context)])
-        players = feats.astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
-        ball = ball_features(scene, context).astype(np.float32) @ w["embed.ball.w"] + w["embed.ball.b"]
-        x = np.concatenate([players, ball[None]])
+        feats = []
+        for scene, context in zip(scenes, contexts, strict=True):
+            f = player_features(scene, context)
+            feats.append(np.hstack([f, history_features(scene, context)]) if self.history else f)
+        players = np.stack(feats).astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
+        balls = np.stack([ball_features(s, c) for s, c in zip(scenes, contexts, strict=True)]).astype(np.float32)
+        ball = balls @ w["embed.ball.w"] + w["embed.ball.b"]
+        x = np.concatenate([players, ball[:, None]], axis=1)
         for i in range(self.enc_layers):
             h = _layer_norm(x, w[f"enc.{i}.ln1.w"], w[f"enc.{i}.ln1.b"])
             x = x + _attention(h, h, w, f"enc.{i}.attn", self.heads)
             x = x + _feed_forward(_layer_norm(x, w[f"enc.{i}.ln2.w"], w[f"enc.{i}.ln2.b"]), w, f"enc.{i}.ff")
         x = _layer_norm(x, w["enc.ln.w"], w["enc.ln.b"])
-        logits = (x.mean(axis=0) @ w["mode.w"] + w["mode.b"]).astype(float)
-        logits = logits - logits.max()
-        prob = np.exp(logits) / np.exp(logits).sum()
-        return Encoded(x[:-1], prob, scene)
+        logits = (x.mean(axis=1) @ w["mode.w"] + w["mode.b"]).astype(float)
+        logits = logits - logits.max(axis=1, keepdims=True)
+        prob = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)
+        return [Encoded(x[j, :-1], prob[j], scene) for j, scene in enumerate(scenes)]
 
     def decode(self, encs: list[Encoded], paths: list[BallPath]) -> list[Intents]:
         """Intents for each ball path ``paths[j]`` of scene ``encs[j]`` (all with the same players), in one batch.
@@ -594,19 +597,34 @@ class PlannedFuture:
             prefetch([self], [[t]])
         return self._cache[t]
 
+    @classmethod
+    def prefetch_batch(cls, futures: list[PlannedFuture], times: list[np.ndarray]) -> None:
+        """``prefetch`` of each future at its ``times``, one batch per scene (``scene_future.BatchedFuture``)."""
+        by_scene: dict[int, tuple[list, list]] = {}
+        for f, ts in zip(futures, times, strict=True):
+            fs, tss = by_scene.setdefault(id(f.scene), ([], []))
+            fs.append(f)
+            tss.append(sorted({float(t) for t in np.ravel(ts)}))
+        for fs, tss in by_scene.values():
+            prefetch(fs, tss)
+
     def covariance(self, t: float) -> np.ndarray:
         """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``: per
         scene mode, the intent noise carried through the kinematics (rollouts at ``SIGMA_POINTS``, after the contest
-        overrides) plus ``OBS_NOISE``, and the spread of the mode positions, weighted by the mode probabilities. Only
-        for futures built with ``covariance=True``."""
+        overrides, held by the same pitch and reach checks as ``at``) plus ``OBS_NOISE``, and the spread of the mode
+        positions, weighted by the mode probabilities. Only for futures built with ``covariance=True``."""
         if self.mixture is None:
             raise ValueError("build the future with MovementModel.futures(..., covariance=True)")
         tracks, prob = self.mixture
         tt = min(t, (tracks.shape[2] - 1) * DT)
         at = np.stack([[_interp_steps(tr, tt) for tr in mode] for mode in tracks])  # (M, P, n, 2)
+        n = at.shape[2]
+        team = _joint_team(self.scene)
+        who = np.tile(np.arange(n), at.shape[0] * at.shape[1])
+        at = _checked(team, who, at.reshape(-1, 2), np.full(len(who), t), self.consts.reaction).reshape(at.shape)
         dx = (at[:, 1] - at[:, 2]) / 2
         dy = (at[:, 3] - at[:, 4]) / 2
-        mu = at[:, 0] - self.raw(t)[0]
+        mu = at[:, 0] - _checked(team, np.arange(n), self.raw(t)[0], np.full(n, t), self.consts.reaction)
         cov = np.einsum("m,mni,mnj->nij", prob, mu, mu)
         cov += np.einsum("m,mni,mnj->nij", prob, dx, dx) + np.einsum("m,mni,mnj->nij", prob, dy, dy)
         cov[:, 0, 0] += OBS_NOISE**2
@@ -661,8 +679,8 @@ def plan_futures(
 
 def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     """Compute and cache ``Ŝ(t)`` for every future and each of its ``times`` (all of one scene), with one batched
-    reach check. A player the pitch or reach check moves gets the velocity of his checked positions: the backward
-    difference over ``DT`` (from the frame when ``t <= DT``)."""
+    reach check. A player the pitch or reach check moves at ``t`` or at ``t - DT`` gets the velocity of his checked
+    positions: the backward difference over ``DT`` (from the frame when ``t <= DT``)."""
     rows = [(f, t) for f, ts in zip(futures, times, strict=True) for t in ts if t > 0.0 and t not in f._cache]
     if not rows:
         return
@@ -674,16 +692,17 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     free = np.stack([r[0] for r in raw]).reshape(-1, 2)
     t_of = np.repeat([t for _, t in rows], n)
     who = np.tile(np.arange(n), len(rows))
-    pos = _checked(team, who, free, t_of, consts.reaction)
     vel = np.stack([r[1] for r in raw]).reshape(-1, 2)
-    moved = np.flatnonzero((pos != free).any(axis=1))
-    if len(moved):
-        row = moved // n
-        t_prev = np.maximum(t_of[moved] - DT, 0.0)
-        prev_free = np.stack([rows[j][0].raw(float(tp))[0][i] for j, i, tp in zip(row, who[moved], t_prev, strict=True)])
-        prev = np.where((t_prev > 0.0)[:, None], prev_free, team.pos[who[moved]])
-        prev = _checked(team, who[moved], prev, t_prev, consts.reaction)
-        vel[moved] = (pos[moved] - prev) / (t_of[moved] - t_prev)[:, None]
+    t_prev = np.maximum(t_of - DT, 0.0)
+    prev_free = np.concatenate([f.raw(max(t - DT, 0.0))[0] for f, t in rows])
+    prev_free = np.where((t_prev > 0.0)[:, None], prev_free, team.pos[who])
+    both = _checked(
+        team, np.concatenate([who, who]), np.concatenate([free, prev_free]), np.concatenate([t_of, t_prev]),
+        consts.reaction,
+    )  # fmt: skip
+    pos, prev = both[: len(free)], both[len(free) :]
+    moved = np.flatnonzero((pos != free).any(axis=1) | (prev != prev_free).any(axis=1))
+    vel[moved] = (pos[moved] - prev[moved]) / (t_of[moved] - t_prev[moved])[:, None]
     pos = pos.reshape(len(rows), n, 2)
     vel = vel.reshape(len(rows), n, 2)
     for j, (f, t) in enumerate(rows):
@@ -776,7 +795,8 @@ class MovementModel:
 
     def encode(self, scene: Scene, context: SceneContext | None = None) -> tuple[Encoded, Encoded]:
         context = context or SceneContext.from_scene(scene)
-        return self.network.encode(scene, context), self.network.encode(mirror_scene(scene), context.mirrored())
+        own, mirrored = self.network.encode([scene, mirror_scene(scene)], [context, context.mirrored()])
+        return own, mirrored
 
     def intents(self, encoded: tuple[Encoded, Encoded], paths: list[BallPath]) -> list[Intents]:
         """Mirror-averaged intents for each ball path of one scene."""
@@ -950,8 +970,9 @@ def contest_players(
     path point that carries most of his interception mass, or the arrival point when his contest there is larger).
 
     ``path`` ``(N_SAMPLES, 3)`` and ``samples`` are the ones ``evaluate_passes`` used, and ``intercept`` its chance
-    that a defender is first to the ball at each sample (``PassOutcome.intercept``): a defender's interception mass is
-    his share of it, so the loose-ball and miscontrol mass at the arrival is nobody's interception.
+    that a defender is first to the ball at each sample (``PassOutcome.intercept``): a defender's interception share is
+    his part of that mass up to the arrival over the whole of it, so the loose-ball and miscontrol mass at the arrival
+    is nobody's interception, and a lone interceptor is chased however small the pass's interception chance.
     """
     xy = path[samples, :2]
     z = path[samples, 2]
@@ -968,7 +989,8 @@ def contest_players(
     total = chance.sum(axis=0)
     owned = np.where(total > 1e-12, chance / np.maximum(total, 1e-12), 0.0) * intercept[None]
     owned[:, k_arr + 1 :] = 0.0
-    inter_share = owned.sum(axis=1)
+    total_int = float(intercept[: k_arr + 1].sum())
+    inter_share = owned.sum(axis=1) / total_int if total_int > 1e-12 else np.zeros(len(dfn))
     t_rec = float(reach_time(_single(scene.attackers, receiver), arr_xy[None], consts.reaction)[0, 0])
     first_share = (1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)) * playable[:, k_arr]
     out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])))]

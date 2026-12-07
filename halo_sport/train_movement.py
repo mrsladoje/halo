@@ -552,7 +552,9 @@ def main() -> None:
     b.add_argument("--rebuild", action="store_true", help="rebuild windows already cached")
     b.add_argument("--pretrain", action="store_true", help="also the SkillCorner 2019/20 matches")
     b.add_argument("--train", nargs="*", help="the training list the kinematic priors come from")
-    sub.add_parser("physics")
+    b.add_argument("--val", nargs="*", help="the validation list of that split")
+    p = sub.add_parser("physics")
+    p.add_argument("--train", nargs="*", help="the training list the physics is fitted on")
     t = sub.add_parser("train")
     t.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     t.add_argument("--tau-obs", type=float, default=DEFAULT_CONFIG["tau_obs"])
@@ -584,12 +586,14 @@ def main() -> None:
     t.add_argument("--card", default=str(CARD))
     args = ap.parse_args()
     if args.cmd == "build":
+        train_m, val_m = args.train or TRAIN_MATCHES, args.val or VAL_MATCHES
         if args.rebuild or not KINEMATICS.exists():
-            fit_kinematics(args.train or TRAIN_MATCHES)
-        build_all(TRAIN_MATCHES + VAL_MATCHES + (list(SC2019_MATCHES) if args.pretrain else []), args.rebuild)
+            fit_kinematics(train_m, val_m)
+        build_all(train_m + val_m + (list(SC2019_MATCHES) if args.pretrain else []), args.rebuild)
     elif args.cmd == "physics":
-        fit = fit_physics(TRAIN_MATCHES)
-        fit |= fit_physics_blend(TRAIN_MATCHES, fit["gain"], fit["delay"])
+        train_m = args.train or TRAIN_MATCHES
+        fit = fit_physics(train_m)
+        fit |= fit_physics_blend(train_m, fit["gain"], fit["delay"])
         PHYSICS.write_text(json.dumps(fit, indent=1) + "\n")
         _say(json.dumps(fit))
     else:

@@ -89,6 +89,33 @@ def test_the_blocker_counts_only_after_his_own_contact_and_a_dead_ball_ends_the_
     assert es._recovery(tr, alive, 0, 2, 1, 1, EngineConstants()) is None
 
 
+def test_shot_aim_reads_the_launch_before_a_block():
+    """A shot from (85, 30) at 20 m/s along +x and 2 m/s along +y, blocked 0.08 s later: the ball comes back at 10
+    m/s. The launch comes from the flight before the block, so the shot keeps its aim."""
+    n = 40
+    t = np.arange(n) / FPS
+    ball = np.stack([85.0 + 20.0 * t, 30.0 + 2.0 * t, np.full(n, 0.3)], -1)
+    hit = 2
+    back = t[hit:] - t[hit]
+    ball[hit:, 0] = ball[hit, 0] - 10.0 * back
+    ball[hit:, 1] = ball[hit, 1] - 1.0 * back
+    tr = _track(ball, np.full((n, 3, 2), 50.0))
+    aim = es.shot_aim(tr, 0, 1)
+    assert aim is not None
+    speed, (y, _) = aim
+    assert y == pytest.approx(32.0, abs=0.05)
+    assert speed == pytest.approx(np.hypot(20.0, 2.0), rel=0.05)
+
+
+def test_a_share_with_no_real_event_is_reported_unavailable():
+    """A branch no real event takes (no rebound goal among the recoveries, say) has no simulated mean or interval;
+    the log says so instead of failing."""
+    empty = es._share([])
+    assert "unavailable" in es.share_line("rebound_goal", empty)
+    full = es._share([(True, 0.4, "m1"), (False, 0.4, "m1"), (False, 0.4, "m2")])
+    assert "simulated 0.400, measured 1/3" in es.share_line("corner_after_shot", full)
+
+
 def test_a_ball_above_the_playable_height_is_not_reached_except_by_the_keeper_in_his_box():
     """The engine's height rule on the measured side: at 2.4 m only the defending keeper inside his own box reaches
     the ball; the same ball outside the box, or at an outfield player, passes over."""
@@ -196,8 +223,10 @@ def test_pass_shares_split_the_tree_masses():
 
 
 def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_deflection_does():
-    """The clearance takes ``c`` of the uncontrolled mass only: the clean mass is the whole ``w q``. Each cleared ball
-    leaves the pitch where a deflected path of the touch crosses a line, never at a nearest-line guess."""
+    """The clearance takes ``c`` of the uncontrolled mass only: the clean mass is the whole ``w q``. It takes from
+    each deflected path that leaves the pitch, at that path's own mass: here one of the four equal paths (1.74% of
+    6.95% uncontrolled) leaves, so even a sure clearance takes 1.74%. Each cleared ball leaves where its path
+    crosses a line, never at a nearest-line guess."""
     scene = Scene(
         Team.build([(50.0, 34.0), (70.0, 34.0)]), Team.build([(60.0, 35.0), (100.0, 60.0), (104.0, GOAL_Y)], gk=2), 0
     )
@@ -208,10 +237,14 @@ def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_def
     tree = EventTrees(clearing).pass_trees(*trees.pass_inputs[0])
     c = 1.0 / (1.0 + np.exp(1.0))
     uncontrolled = bare.loose_mass[0][0]
-    assert bare.clearable[0] == pytest.approx(uncontrolled) and uncontrolled > 1e-3
+    n = TreeConstants().deflection_samples
+    assert uncontrolled == pytest.approx(0.0695, abs=5e-4) and len(bare.clear_mass) == 1
+    assert bare.clearable[0] == pytest.approx(uncontrolled / n)
     assert tree.clean_mass.sum() == pytest.approx(bare.clean_mass.sum())
-    assert tree.clear_mass.sum() == pytest.approx(c * uncontrolled)
-    assert tree.loose_mass[0][0] == pytest.approx((1 - c) * uncontrolled)
+    assert tree.clear_mass.sum() == pytest.approx(c * uncontrolled / n)
+    assert tree.loose_mass[0][0] == pytest.approx(uncontrolled - c * uncontrolled / n)
+    sure = EventTrees(TreeConstants(clearance=(20.0, 0.0, 0.0, 0.0))).pass_trees(*trees.pass_inputs[0])
+    assert sure.clear_mass.sum() == pytest.approx(uncontrolled / n)
     # Every exit is on a line of the pitch, and the costs read them as the opponent's last touch.
     x, y = tree.clear_points.T
     on_line = np.isclose(x, 0) | np.isclose(x, PITCH_X) | np.isclose(y, 0) | np.isclose(y, PITCH_Y)
@@ -219,7 +252,7 @@ def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_def
     assert set(tree.clear_line) <= {"far_line", "own_line", "side_line", "goal_for", "goal_against"}
     got, before = es.pass_shares(tree), es.pass_shares(bare)
     assert got["out_of_play_pass"] > before["out_of_play_pass"]
-    assert before["clearable"] == pytest.approx(uncontrolled / (bare.clean_mass.sum() + uncontrolled))
+    assert before["clearable"] == pytest.approx(uncontrolled / n / (bare.clean_mass.sum() + uncontrolled))
     reached = bare.clean_mass.sum() + uncontrolled
     assert before["defender_touch"] == pytest.approx(reached / (reached + sum(bare.loose_mass[0][1:])))
 

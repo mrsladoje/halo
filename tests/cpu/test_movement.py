@@ -49,7 +49,7 @@ from halo_sport.movement import (
     random_weights,
     rollout,
 )
-from halo_sport.scene_future import PITCH_MARGIN, FrameFuture
+from halo_sport.scene_future import PITCH_MARGIN, BatchedFuture, FrameFuture, prefetch_times
 
 CONSTS = EngineConstants(reaction=0.0)
 TIMES = (0.05, 0.1, 0.2, 0.3, 0.45, 0.8, 1.3, 2.0, 2.7, 3.5, 4.0)
@@ -244,6 +244,17 @@ def test_contest_set_holds_the_receiver_and_the_defender_in_the_lane():
     assert SAMPLE_TIMES[out.arrival[0]] > 0
 
 
+
+@pytest.mark.parametrize("model", MODELS)
+def test_the_batched_encoder_matches_one_scene_at_a_time(model):
+    scene = _scene(3)
+    context = SceneContext.from_scene(scene)
+    both = model.network.encode([scene, mirror_scene(scene)], [context, context.mirrored()])
+    for enc, (s, c) in zip(both, ((scene, context), (mirror_scene(scene), context.mirrored())), strict=True):
+        alone = model.network.encode([s], [c])[0]
+        np.testing.assert_allclose(enc.tokens, alone.tokens, atol=1e-5)
+        np.testing.assert_allclose(enc.prob, alone.prob, atol=1e-6)
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
 
@@ -277,6 +288,19 @@ def test_a_shot_plan_gets_a_future_with_the_ball_loose(source):
     future = PassFutures(source, CONSTS)(scene, [plan])[0]
     later = future.at(1.0)
     assert len(later.attackers) == len(scene.attackers) and np.isfinite(later.defenders.pos).all()
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_learned_future_computes_the_times_it_is_given_in_one_batch(model, monkeypatch):
+    """``prefetch_times`` reaches the learned future: one batched check fills every time, and reads then hit it."""
+    scene = _scene(9)
+    future = model.futures(scene, [_path(scene, (70.0, 40.0))])[0]
+    assert isinstance(future, BatchedFuture)
+    prefetch_times(future, np.array([1.0, 0.3, 1.0, 2.5]))
+    assert sorted(future._cache) == [0.3, 1.0, 2.5]
+    batched = future.at(2.5)
+    monkeypatch.setattr("halo_sport.movement.prefetch", lambda *a: pytest.fail("a prefetched time is checked again"))
+    assert future.at(2.5) is batched and future.at(0.3) is not None
 
 
 @pytest.mark.parametrize("model", MODELS)
@@ -350,7 +374,7 @@ def test_pytorch_twin_matches_the_numpy_network(history):
         rng.normal(0, 8, (11, 2)), rng.normal(0, 8, (11, 2)), 3.0, past_disp=rng.normal(0, 3, (22, 2))
     )
     path = _path(scene, (85.0, 15.0), 1.2)
-    it = net_n.decode([net_n.encode(scene, context)], [path])[0]
+    it = net_n.decode(net_n.encode([scene], [context]), [path])[0]
 
     vis = knot_visibility(path.times, config["tau_obs"])
     feats = player_features(scene, context)

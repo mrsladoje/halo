@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -342,11 +343,14 @@ class Team:
 
 @dataclass
 class Scene:
-    """One decision moment: ``attackers[passer]`` has the ball at its feet."""
+    """One decision moment: ``attackers[passer]`` has the ball at its feet. ``offside_line`` fixes the offside line
+    (a scene whose defenders were moved after the release keeps the release's line); ``None`` reads it from the
+    defenders."""
 
     attackers: Team
     defenders: Team
     passer: int
+    offside_line: float | None = None
 
     @property
     def ball(self) -> np.ndarray:
@@ -711,7 +715,7 @@ def launch_table(ball_name: str, consts: EngineConstants) -> tuple[np.ndarray, T
     return grid, integrate_flight(grid[:, 0], grid[:, 1], spin, ball, consts)
 
 
-def same_side_of_bar(z: np.ndarray, aim_z: float) -> np.ndarray:
+def same_side_of_bar(z: np.ndarray, aim_z) -> np.ndarray:
     """Whether each crossing height ``z`` is on the side of ``GOAL_INNER_HEIGHT`` its aim is: a path solved for a
     node over the bar must not score, and one under it must not go over."""
     return (np.asarray(z) <= GOAL_INNER_HEIGHT) == (aim_z <= GOAL_INNER_HEIGHT)
@@ -726,43 +730,59 @@ def shot_angle_table(ball_name: str, speed: float, consts: EngineConstants) -> T
     return integrate_flight(np.full(len(SHOT_NODE_ANGLES), speed), SHOT_NODE_ANGLES, spin, ball, consts)
 
 
-def shot_node_path(
-    ball_name: str, speed: float, origin: np.ndarray, aim_yz: tuple[float, float], consts: EngineConstants
-) -> np.ndarray | None:
-    """The path ``(S, 3)`` at ``speed`` whose centre crosses the goal line at ``aim_yz``: the angle of
-    ``shot_angle_table`` whose height at the line (interpolated) is nearest, or ``None`` when no angle crosses within
-    ``SHOT_HEIGHT_TOLERANCE`` of it on the aim's side of the bar (``same_side_of_bar``)."""
+def _distance_along(path: np.ndarray) -> np.ndarray:
+    return np.hypot(path[..., 0], path[..., 1])
+
+
+@cache
+def _shot_angle_lookup(ball_name: str, speed: float, consts: EngineConstants) -> tuple[np.ndarray, np.ndarray, float]:
+    """``shot_angle_table`` flattened for a search of all angles at once: horizontal distance along each launch,
+    offset per launch by ``stride`` so the flat array stays sorted (every distance is non-decreasing along a
+    launch), the heights, and the stride."""
+    pos = shot_angle_table(ball_name, speed, consts).pos
+    d = _distance_along(pos)
+    stride = float(d.max()) + 1.0
+    return (d + stride * np.arange(len(d))[:, None]).ravel(), np.ascontiguousarray(pos[..., 2]).ravel(), stride
+
+
+def shot_node_paths(
+    ball_name: str, speed: float, origin: np.ndarray, aims: np.ndarray, consts: EngineConstants
+) -> tuple[np.ndarray, np.ndarray]:
+    """For each aim ``(y, z)`` of ``aims`` ``(n, 2)``, the path ``(S, 3)`` at ``speed`` whose centre crosses the goal
+    line there: the angle of ``shot_angle_table`` whose height at the line (interpolated) is nearest. Returns the
+    paths ``(n, S, 3)`` and whether each was found; an aim with no angle within ``SHOT_HEIGHT_TOLERANCE`` on its side
+    of the bar (``same_side_of_bar``) is not."""
     traj = shot_angle_table(ball_name, float(speed), consts)
-    target = np.array([PITCH_X, aim_yz[0]])
-    delta = target - origin
-    dist = float(np.hypot(*delta))
-    d = _distance_along(traj.pos)
-    reached = (d >= dist).any(axis=1)
-    k1 = np.maximum(np.argmax(d >= dist, axis=1), 1)
-    rows = np.arange(len(d))
-    frac = np.clip((dist - d[rows, k1 - 1]) / np.maximum(d[rows, k1] - d[rows, k1 - 1], 1e-9), 0, 1)
-    z_at = traj.pos[rows, k1 - 1, 2] + frac * (traj.pos[rows, k1, 2] - traj.pos[rows, k1 - 1, 2])
-    err = np.where(reached & same_side_of_bar(z_at, aim_yz[1]), np.abs(z_at - aim_yz[1]), np.inf)
-    best = int(np.argmin(err))
-    if err[best] > SHOT_HEIGHT_TOLERANCE:
-        return None
-    rot = math.atan2(delta[1], delta[0])
-    c, s = math.cos(rot), math.sin(rot)
+    aims = np.asarray(aims, float).reshape(-1, 2)
+    delta = np.stack([np.full(len(aims), PITCH_X), aims[:, 0]], -1) - origin
+    dist = np.hypot(delta[:, 0], delta[:, 1])
+    flat_d, flat_z, stride = _shot_angle_lookup(ball_name, float(speed), consts)
+    n_angles, n_samples = traj.pos.shape[:2]
+    base = n_samples * np.arange(n_angles)[None]
+    # The first sample of each launch at or past ``dist``: one search of the sorted flat distances.
+    k1 = np.searchsorted(flat_d, dist[:, None] + stride * np.arange(n_angles)[None]) - base
+    reached = k1 < n_samples
+    i1 = base + np.clip(k1, 1, n_samples - 1)
+    d0, d1 = flat_d[i1 - 1], flat_d[i1]
+    frac = np.clip((dist[:, None] + stride * np.arange(n_angles)[None] - d0) / np.maximum(d1 - d0, 1e-9), 0, 1)
+    z0, z1 = flat_z[i1 - 1], flat_z[i1]
+    z_at = z0 + frac * (z1 - z0)
+    err = np.where(reached & same_side_of_bar(z_at, aims[:, 1:]), np.abs(z_at - aims[:, 1:]), np.inf)
+    best = np.argmin(err, axis=1)
+    found = err[np.arange(len(aims)), best] <= SHOT_HEIGHT_TOLERANCE
+    rot = np.arctan2(delta[:, 1], delta[:, 0])
+    c, s = np.cos(rot)[:, None], np.sin(rot)[:, None]
     local = traj.pos[best]
     world = np.empty_like(local)
-    world[:, 0] = origin[0] + c * local[:, 0] - s * local[:, 1]
-    world[:, 1] = origin[1] + s * local[:, 0] + c * local[:, 1]
-    world[:, 2] = local[:, 2]
-    return world
+    world[..., 0] = origin[0] + c * local[..., 0] - s * local[..., 1]
+    world[..., 1] = origin[1] + s * local[..., 0] + c * local[..., 1]
+    world[..., 2] = local[..., 2]
+    return world, found
 
 
 # --------------------------------------------------------------------------------------------------------------------
 # Placing a launch on the pitch
 # --------------------------------------------------------------------------------------------------------------------
-
-
-def _distance_along(path: np.ndarray) -> np.ndarray:
-    return np.hypot(path[..., 0], path[..., 1])
 
 
 def _time_at_distance(traj: Trajectories, idx: np.ndarray, dist: float) -> np.ndarray:
@@ -1039,7 +1059,8 @@ def offside_mask(scene: Scene, tolerance: float = 0.0) -> np.ndarray:
     """Attackers in an offside position at the moment of the pass (opponent half, ahead of ball and second-last),
     by more than ``tolerance`` metres."""
     x = scene.attackers.pos[:, 0] - tolerance
-    mask = (x > PITCH_X / 2) & (x > scene.ball[0]) & (x > second_last_defender_x(scene))
+    line = second_last_defender_x(scene) if scene.offside_line is None else scene.offside_line
+    mask = (x > PITCH_X / 2) & (x > scene.ball[0]) & (x > line)
     mask[scene.passer] = False
     return mask
 
@@ -1256,16 +1277,19 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     z_goal = z[rows, k0] + frac * (z[rows, k1] - z[rows, k0])
     on_target = crosses & (np.abs(y_goal - GOAL_Y) <= GOAL_INNER_HALF_WIDTH) & (z_goal <= GOAL_INNER_HEIGHT)
 
-    t = SAMPLE_TIMES[None, : paths.shape[1]]
-    before_goal = (np.arange(paths.shape[1])[None] < cross[:, None]) | ~crosses[:, None]
+    # A block needs a sample before the goal line: read only up to the latest crossing.
+    s_end = max(int(cross.max()), 1) if crosses.all() else paths.shape[1]
+    t = SAMPLE_TIMES[None, :s_end]
+    before_goal = (np.arange(s_end)[None] < cross[:, None]) | ~crosses[:, None]
     before_goal[:, 0] = False
     dfn = scene.defenders
     outfield = ~dfn.is_gk
-    d_perp = np.linalg.norm(dfn.pos[outfield][:, None, None, :] - xy[None], axis=-1)
+    near_z = z[None, :, :s_end] <= consts.playable_height
+    d_perp = np.linalg.norm(dfn.pos[outfield][:, None, None, :] - xy[None, :, :s_end], axis=-1)
     move = np.maximum(0.0, d_perp - consts.block_reach)
     t_need = consts.block_reaction + move / consts.block_lunge_speed
-    in_way = (d_perp <= consts.block_body) & (z[None] <= consts.playable_height)
-    timed = _logistic(t - t_need, consts.block_timing_scale) * (z[None] <= consts.playable_height)
+    in_way = (d_perp <= consts.block_body) & near_z
+    timed = _logistic(t - t_need, consts.block_timing_scale) * near_z
     chance = np.where(before_goal[None], np.maximum(np.where(in_way, consts.block_body_chance, 0.0), timed), 0.0)
     block = 1.0 - np.prod(1.0 - chance.max(axis=2), axis=0) if outfield.any() else np.zeros(n)
     blocker = np.zeros(n, int)
@@ -1304,13 +1328,15 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     )
 
 
-def on_target_share(aim: tuple[float, float], sigma: float) -> float:
+def on_target_share(aim, sigma) -> np.ndarray:
     """The share of a normal spread ``sigma`` around ``aim`` ``(y, z)`` that crosses between the posts and under the
-    bar."""
-    lateral = normal_cdf((GOAL_Y + GOAL_INNER_HALF_WIDTH - aim[0]) / sigma) - normal_cdf(
-        (GOAL_Y - GOAL_INNER_HALF_WIDTH - aim[0]) / sigma
+    bar, elementwise over aims ``(..., 2)`` and spreads ``(...)``."""
+    aim = np.asarray(aim, float)
+    sigma = np.asarray(sigma, float)
+    lateral = normal_cdf((GOAL_Y + GOAL_INNER_HALF_WIDTH - aim[..., 0]) / sigma) - normal_cdf(
+        (GOAL_Y - GOAL_INNER_HALF_WIDTH - aim[..., 0]) / sigma
     )
-    return float(lateral * normal_cdf((GOAL_INNER_HEIGHT - aim[1]) / sigma))
+    return lateral * normal_cdf((GOAL_INNER_HEIGHT - aim[..., 1]) / sigma)
 
 
 def off_target_nodes(aim: tuple[float, float], sigma: float) -> list[tuple[tuple[float, float], float]]:
@@ -1672,7 +1698,7 @@ class PassPlan:
 
 
 def shot_plan(path: np.ndarray) -> PassPlan:
-    """The plan of a shot's nominal path for ``Engine.futures``: no receiver and no loss weights; it ends where the
+    """The plan of one shot path for ``Engine.futures``: no receiver and no loss weights; it ends where the
     ball crosses the goal line."""
     over = path[:, 0] >= PITCH_X
     arrival = int(np.argmax(over)) if over.any() else len(path) - 1
@@ -1692,11 +1718,29 @@ class ShotContext:
     sigma: float
 
 
+@dataclass(frozen=True)
+class _ShotSpread:
+    """A shot's launch choice and its spread: the context the event trees read, the calibrated ``P``, the failure
+    modes, the launch ``(speed, angle)`` and the share of the spread on target."""
+
+    shot: ShotContext
+    p: float
+    modes: dict[str, float]
+    launch: tuple[float, float]
+    on_target: float
+
+
 class FailureTrees(Protocol):
     """The event trees that give ``C`` (PRD §6.1); ``halo_sport.event_trees.EventTrees`` implements them."""
 
     def pass_costs(
-        self, engine: Engine, scene: Scene, future: SceneFuture | None, placed: PlacedPaths, outcome: PassOutcome, rows
+        self,
+        engine: Engine,
+        scene: Scene,
+        futures: Sequence[SceneFuture | None],
+        placed: PlacedPaths,
+        outcome: PassOutcome,
+        rows,
     ) -> np.ndarray: ...
 
     def shot_cost(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> float: ...
@@ -1705,7 +1749,7 @@ class FailureTrees(Protocol):
 class Engine:
     """Labels options of a scene; holds the constants, the value model, the event trees that give ``C``, and
     optionally ``futures``: a callable ``futures(scene, plans: list[PassPlan]) -> list[SceneFuture]`` whose ``Ŝ(t)``
-    each pass option's ``V``, ``C`` and event trees read.
+    each pass option's ``V``, ``C`` and event trees read, and each shot execution path's failure branches.
 
     Without ``trees``, ``C`` comes from the closed-form loss points and shot outcome shares.
     """
@@ -1808,15 +1852,7 @@ class Engine:
                 for r in centre
             ]
             futures = self.futures(scene, plans)
-        tree_c = None
-        if self.trees is not None:
-            if future is None and self.futures is not None:
-                tree_c = np.array([
-                    self.trees.pass_costs(self, scene, f, q_placed, quad, centre[k : k + 1])[0]
-                    for k, f in enumerate(futures)
-                ])  # fmt: skip
-            else:
-                tree_c = self.trees.pass_costs(self, scene, future, q_placed, quad, centre)
+        tree_c = None if self.trees is None else self.trees.pass_costs(self, scene, futures, q_placed, quad, centre)
         for k, ((i, *_), (_, launch), p) in enumerate(zip(live, picks, q_p, strict=True)):
             row = int(centre[k])
             c = None if tree_c is None else float(tree_c[k])
@@ -1865,53 +1901,85 @@ class Engine:
             launch=(float(launch[0]), float(launch[1])),
         )
 
-    def _shot_paths(
-        self, ball: BallType, origin: np.ndarray, aim_yz: tuple[float, float]
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """For each speed of the ball type, the launch angle whose path crosses the goal line nearest to ``aim_yz``.
-        These nominal paths pick the aim and the launch; ``P`` comes from the spread's nodes (``shot_node_path``)."""
+    def _shot_paths(self, ball: BallType, origin: np.ndarray, aims) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """For each aim ``(y, z)`` of ``aims`` and each speed of the ball type, the launch angle whose path crosses
+        the goal line nearest to the aim on its side of the bar: the aim's index, the launch row and the placed path of each, by aim and then
+        by speed. These nominal paths pick the aim and the launch; ``P`` comes from the spread's nodes
+        (``shot_node_paths``)."""
         grid, traj = launch_table(ball.name, self.consts)
-        target = np.array([PITCH_X, aim_yz[0]])
-        dist = float(np.hypot(*(target - origin)))
-        d = _distance_along(traj.pos)
-        k = np.argmax(d >= dist, axis=1)
-        reached = (d >= dist).any(axis=1)
-        z_at = traj.pos[np.arange(len(grid)), k, 2]
-        err = np.where(reached & same_side_of_bar(z_at, aim_yz[1]), np.abs(z_at - aim_yz[1]), np.inf)
-        chosen = []
-        for speed in np.unique(grid[:, 0]):
-            rows = np.where(grid[:, 0] == speed)[0]
-            best = rows[np.argmin(err[rows])]
-            if np.isfinite(err[best]):
-                chosen.append(best)
-        idx = np.array(chosen, int)
+        aims = np.asarray(aims, float).reshape(-1, 2)
+        targets = np.stack([np.full(len(aims), PITCH_X), aims[:, 0]], -1)
+        dist = np.hypot(targets[:, 0] - origin[0], targets[:, 1] - origin[1])
+        past = _distance_along(traj.pos)[None] >= dist[:, None, None]
+        k = np.argmax(past, axis=2)
+        z_at = traj.pos[np.arange(len(grid))[None], k, 2]
+        err = np.where(past.any(axis=2) & same_side_of_bar(z_at, aims[:, 1:]), np.abs(z_at - aims[:, 1:]), np.inf)
+        _, group = np.unique(grid[:, 0], return_inverse=True)
+        aim_at, idx = [], []
+        for g in range(group.max() + 1):
+            rows = np.flatnonzero(group == g)
+            best = rows[np.argmin(err[:, rows], axis=1)]
+            ok = np.isfinite(err[np.arange(len(aims)), best])
+            aim_at.append(np.flatnonzero(ok))
+            idx.append(best[ok])
+        aim_at, idx = np.concatenate(aim_at), np.concatenate(idx)
+        order = np.argsort(aim_at, kind="stable")
+        aim_at, idx = aim_at[order], idx[order]
         if len(idx) == 0:
-            return idx, np.zeros((0, N_SAMPLES, 3))
-        return idx, place_paths(ball.name, idx, origin, target, self.consts).pos
+            return aim_at, idx, np.zeros((0, N_SAMPLES, 3))
+        return aim_at, idx, place_paths(ball.name, idx, origin, targets[aim_at], self.consts).pos
+
+    def shot_p(self, scene: Scene, keeper_delay: float = 0.0) -> float:
+        """``P`` of a placed shot from ``scene.ball`` at its best aim, as ``label`` gives it, with the goalkeeper
+        ``keeper_delay`` seconds late (a keeper still on the ground)."""
+        spread = self._shot_spread(scene, Option("shot:placed"), BALL_TYPES["shot:placed"], keeper_delay)
+        return 0.0 if spread is None else spread.p
 
     def _label_shot(self, scene: Scene, option: Option, ball: BallType, future: SceneFuture | None) -> OptionLabel:
-        """Shot label: the aim and speed with the highest nominal ``P`` times the share of the spread on target, then
-        ``P`` and the failure modes averaged over execution error in the goal plane."""
+        """Shot label: ``P`` and the failure modes of ``_shot_spread``, and ``C`` from the event trees or the
+        closed-form outcome shares."""
+        spread = self._shot_spread(scene, option, ball)
+        if spread is None:
+            return OptionLabel(0.0, 0.0, 0.0, 0.0, True, feasible=False)
+        p, modes = spread.p, spread.modes
+        if self.trees is None:
+            c = shot_cost(scene, modes, self.consts, self.model)
+        else:
+            c = self.trees.shot_cost(self, scene, future, spread.shot)
+        return OptionLabel(
+            p,
+            GOAL_VALUE,
+            c,
+            p * GOAL_VALUE - (1 - p) * c,
+            True,
+            launch=spread.launch,
+            fail_modes=modes,
+            spread_off_target=1.0 - spread.on_target,
+        )
+
+    def _shot_spread(
+        self, scene: Scene, option: Option, ball: BallType, keeper_delay: float = 0.0
+    ) -> _ShotSpread | None:
+        """The aim and speed with the highest nominal ``P`` times the share of the spread on target, then ``P`` and
+        the failure modes averaged over execution error in the goal plane; ``None`` when no launch reaches an aim.
+        ``keeper_delay`` makes the goalkeeper that many seconds late."""
         consts = self.consts
         origin = scene.ball.astype(float)
         aims = [option.aim] if option.aim is not None else default_shot_aims()
-        found = [(aim, *self._shot_paths(ball, origin, aim)) for aim in aims]
-        found = [(aim, idx, paths) for aim, idx, paths in found if len(idx)]
-        if not found:
-            return OptionLabel(0.0, 0.0, 0.0, 0.0, True, feasible=False)
-        candidates = np.concatenate([paths for _, _, paths in found])
-        nominal = evaluate_shots(scene, candidates, consts)
+        aim_at, rows, candidates = self._shot_paths(ball, origin, aims)
+        if not len(rows):
+            return None
+        nominal = evaluate_shots(scene, candidates, consts, keeper_delay=keeper_delay)
         grid, _ = launch_table(ball.name, consts)
         pressed = under_pressure(scene, consts)
-        aim_of = [aim for aim, idx, _ in found for _ in idx]
-        rows = np.concatenate([idx for _, idx, _ in found])
+        aim_of = [aims[i] for i in aim_at]
         spread = [
             execution_spread(ball.name, float(np.hypot(PITCH_X - origin[0], aim[0] - origin[1])), grid[r, 0], pressed,
                              consts)
             for aim, r in zip(aim_of, rows, strict=True)
         ]  # fmt: skip
-        share = [on_target_share(aim, sigma) for aim, sigma in zip(aim_of, spread, strict=True)]
-        pick = int(np.argmax(nominal.p * np.array(share)))
+        share = on_target_share(np.array(aim_of, float), np.array(spread))
+        pick = int(np.argmax(nominal.p * share))
         aim, launch, sigma, on_target = aim_of[pick], grid[int(rows[pick])], spread[pick], share[pick]
 
         # The spread over the goal plane: nodes inside the goal mouth, and nodes on the share off target.
@@ -1922,21 +1990,17 @@ class Engine:
             ((float(ys[i]), float(zs[j])), w) for (i, j), w in zip(QUAD_INDEX, QUAD_WEIGHTS * on_target, strict=True)
         ]
         nodes += off_target_nodes(aim, sigma)
-        weights, q_paths = [], []
-        missed = 0.0
         # Each node is the chosen launch speed solved for its own crossing; a node no angle reaches is a miss.
-        for (y, z), w in nodes:
-            path = shot_node_path(ball.name, launch[0], origin, (y, max(0.05, z)), consts)
-            if path is None:
-                missed += float(w)
-                continue
-            q_paths.append(path)
-            weights.append(w)
+        node_aims = np.array([(y, max(0.05, z)) for (y, z), _ in nodes])
+        node_w = np.array([w for _, w in nodes], float)
+        paths, found = shot_node_paths(ball.name, launch[0], origin, node_aims, consts)
+        missed = float(node_w[~found].sum())
+        q_paths, weights = list(paths[found]), list(node_w[found])
         modes = {"off_target": missed, "blocked": 0.0, "saved": 0.0}
         p = 0.0
         out = None
         if q_paths:
-            out = evaluate_shots(scene, np.stack(q_paths), consts)
+            out = evaluate_shots(scene, np.stack(q_paths), consts, keeper_delay=keeper_delay)
             w = np.array(weights)
             p = float(w @ out.p)
             modes["off_target"] += float(w @ out.off_target)
@@ -1947,30 +2011,15 @@ class Engine:
         p = calibrated_p(raw, consts.shot_p_map)
         if raw < 1.0:
             modes = {k: v * (1.0 - p) / (1.0 - raw) for k, v in modes.items()}
-        if self.trees is None:
-            c = shot_cost(scene, modes, consts, self.model)
-        else:
-            shot = ShotContext(
-                np.stack(q_paths) if q_paths else np.zeros((0, N_SAMPLES, 3)),
-                np.array(weights),
-                out,
-                missed,
-                (float(aim[0]), float(aim[1])),
-                sigma,
-            )
-            if future is None and self.futures is not None:
-                future = self.futures(scene, [shot_plan(candidates[pick])])[0]
-            c = self.trees.shot_cost(self, scene, future, shot)
-        return OptionLabel(
-            p,
-            GOAL_VALUE,
-            c,
-            p * GOAL_VALUE - (1 - p) * c,
-            True,
-            launch=(float(launch[0]), float(launch[1])),
-            fail_modes=modes,
-            spread_off_target=1.0 - float(on_target),
+        shot = ShotContext(
+            np.stack(q_paths) if q_paths else np.zeros((0, N_SAMPLES, 3)),
+            np.array(weights),
+            out,
+            missed,
+            (float(aim[0]), float(aim[1])),
+            sigma,
         )
+        return _ShotSpread(shot, p, modes, (float(launch[0]), float(launch[1])), float(on_target))
 
 
 def with_constants(engine: Engine, **changes) -> Engine:

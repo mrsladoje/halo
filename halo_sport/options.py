@@ -1,0 +1,67 @@
+"""The option generator of PRD §6.2: candidate aim points and ball types for the player on the ball, cut to at most
+``MAX_OPTIONS``. Decisions (Gate 1a checks 8 and 10) and the lookahead receiver use it alike."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from halo_sport.kscev import GOAL_Y, PITCH_X, PITCH_Y, Option, Scene
+
+SHOT_RANGE = 35.0  # m from the goal centre: SHOOT is an option
+SHOT, SPACE = -2, -3  # ``who`` of the shot and of the open-space option
+AHEAD_MIN_SPEED = 2.0  # m/s: a teammate this fast gets a pass ahead of him along his run
+BOX_SPACE = np.array([PITCH_X - 9.0, GOAL_Y])  # open space in the box, aimed at no player
+BOX_SPACE_FROM_X = 70.0  # the player on the ball is in the attacking third
+BOX_SPACE_MIN_DIST = 10.0
+GROUND_MAX = 25.0
+DRIVEN_MAX = 40.0
+LEAD_SPEED = 13.0
+MAX_OPTIONS = 8
+
+
+def pass_option(origin: np.ndarray, aim: np.ndarray) -> Option:
+    """A pass at ``aim`` (kept 0.5 m inside the pitch) with a ball type by distance: ground to 25 m, driven to 40 m,
+    lofted beyond."""
+    aim = np.clip(aim, (0.5, 0.5), (PITCH_X - 0.5, PITCH_Y - 0.5))
+    dist = float(np.hypot(*(aim - origin)))
+    kind = "ground" if dist <= GROUND_MAX else "driven" if dist <= DRIVEN_MAX else "lofted:long"
+    return Option(kind, (float(aim[0]), float(aim[1])))
+
+
+def candidate_options(scene: Scene) -> tuple[list[Option], list[int]]:
+    """Every candidate by the generator rules: a pass at each teammate (``T``), ahead of each running teammate along
+    his run (``ahead:T``), into the open box (``space:box``) from the attacking third, and SHOOT within 35 m of goal.
+    Returns the options and, per option, the teammate index (``SHOT`` for the shot, ``SPACE`` for open space)."""
+    att = scene.attackers
+    origin = scene.ball
+    options, who = [], []
+    for j in range(len(att)):
+        if j == scene.passer:
+            continue
+        options.append(pass_option(origin, att.pos[j]))
+        who.append(j)
+        if float(np.hypot(*att.vel[j])) >= AHEAD_MIN_SPEED:
+            dist = float(np.hypot(*(att.pos[j] - origin)))
+            options.append(pass_option(origin, att.pos[j] + att.vel[j] * (0.1 + dist / LEAD_SPEED)))
+            who.append(j)
+    if origin[0] >= BOX_SPACE_FROM_X and float(np.hypot(*(BOX_SPACE - origin))) >= BOX_SPACE_MIN_DIST:
+        options.append(pass_option(origin, BOX_SPACE))
+        who.append(SPACE)
+    if np.hypot(PITCH_X - origin[0], GOAL_Y - origin[1]) <= SHOT_RANGE:
+        options.append(Option("shot:placed"))
+        who.append(SHOT)
+    return options, who
+
+
+def generate_options(scene: Scene, k: int = MAX_OPTIONS) -> tuple[list[Option], list[int]]:
+    """``candidate_options`` cut to at most ``k``: the shot first, then the passes by aim distance from the ball,
+    nearest first."""
+    options, who = candidate_options(scene)
+    origin = scene.ball
+
+    def rank(i: int) -> float:
+        aim = options[i].aim
+        return -1.0 if aim is None else float(np.hypot(aim[0] - origin[0], aim[1] - origin[1]))
+
+    keep = sorted(range(len(options)), key=rank)[:k]
+    return [options[i] for i in keep], [who[i] for i in keep]
