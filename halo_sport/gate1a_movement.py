@@ -556,15 +556,15 @@ def same_delay_pass_ps(
 ) -> tuple[float, float, bool]:
     """Pass ``P`` and movement ``P`` (PRD check 3), both with every player's reaction set to ``delay``: the first
     from the release scene, the second with each defender chasing from his predicted state at ``delay``. Only the
-    defender states differ: the passer's pressure stays at its release value. The flag says whether every
-    attacker's offside position is the same in both scenes; the engine reads offside from the scene it labels, so
-    only then is offside held at the release."""
+    defender states differ: the passer's pressure and the offside line stay at their release values. The flag (a
+    diagnostic only) says whether some attacker's offside position would change if the chase moved the line."""
     delayed = with_constants(engine, reaction=delay)
     chase = chase_scene(query.scene, future.at(delay), delay, delayed.consts.speed_clamp)
     tolerance = delayed.consts.offside_tolerance
-    same = bool(np.array_equal(offside_mask(query.scene, tolerance), offside_mask(chase, tolerance)))
+    unfrozen = replace(chase, offside_line=None)
+    moved = bool(not np.array_equal(offside_mask(query.scene, tolerance), offside_mask(unfrozen, tolerance)))
     p_pass = scene_pass_p(delayed, query.scene, rp)
-    return p_pass, scene_pass_p(pressure_held(delayed, query.scene), chase, rp), same
+    return p_pass, scene_pass_p(pressure_held(delayed, query.scene), chase, rp), moved
 
 
 def fitted_movement_delay() -> float:
@@ -586,15 +586,12 @@ def run_movement_p(events, model: str | None, delay: float | None, workers: int)
     with ProcessPoolExecutor(workers) as ex:
         rows = list(ex.map(_movement_p_job, [(e, model, delay) for e in events], chunksize=16))
     pairs = np.array([r[:2] for r in rows])
-    same = np.array([r[2] for r in rows], bool)
+    moved = np.array([r[2] for r in rows], bool)
     y = np.array([e.rp.completed for e in events], float)
     groups = np.array([e.match_id for e in events])
     state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y, groups)
-    _, held, held_lines = decide_movement_p(pairs[same, 0], pairs[same, 1], y[same], groups[same])
-    numbers["offside_changed_by_the_chase"] = int((~same).sum())
-    numbers["offside_held_subset"] = held
-    lines += [f"{int((~same).sum())} passes where the chase changes an offside position"]
-    lines += [f"offside held (those passes left out): {line}" for line in held_lines]
+    numbers["offside_would_move_without_the_freeze"] = int(moved.sum())
+    lines += [f"diagnostic: on {int(moved.sum())} passes the chase would change an offside position (line frozen)"]
     numbers["by_match"] = {
         str(m): {
             "n": int(k.sum()),
