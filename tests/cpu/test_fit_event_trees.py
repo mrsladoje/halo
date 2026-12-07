@@ -1,6 +1,7 @@
 """The defenders' first touch of a pass (the ``q_ctrl`` sample) on synthetic tracks: nearness alone is no touch."""
 
 import numpy as np
+import pytest
 
 from halo_sport import fit_event_trees as fet
 from halo_sport import tracking_data as td
@@ -47,8 +48,8 @@ def test_a_ball_that_runs_past_a_defender_is_no_touch():
 
 
 def test_a_ball_that_turns_at_the_defender_is_his_touch():
-    # The ball turns at x = 42 (frame 10) and passes closest to the defender a frame later, where it is read.
-    assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 4.0) == 11
+    # The ball turns at x = 42 (frame 10) and passes closest to the defender a frame later; the touch is the turn.
+    assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 4.0) == 10
 
 
 def test_a_turn_below_the_noise_threshold_is_no_touch():
@@ -80,3 +81,18 @@ def test_kept_needs_their_possession_at_once_and_no_opponent_possession_for_a_se
     assert not fet.is_kept([(100, 104, 1), (109, 130, 0)], 100, 1, FPS)  # an opponent possession at 0.9 s
     assert not fet.is_kept([(102, 130, 0)], 100, 1, FPS)  # the attackers have the next possession
     assert not fet.is_kept([(100, 105, 1)], 100, 1, FPS)  # held only 0.5 s, then nothing
+
+
+def test_q_ctrl_is_fitted_on_the_touches_of_failed_passes_only():
+    """The tree's interception is a failed pass, so a touched pass that is still completed (almost never kept) does
+    not pull ``q_ctrl`` down: half the failed touches kept gives a constant of about one half."""
+    rng = np.random.default_rng(1)
+    failed = [(float(rng.uniform(4, 16)), 0.5, bool(i % 2), False) for i in range(400)]
+    completed = [(float(rng.uniform(4, 16)), 0.5, False, True) for _ in range(400)]
+    samples = failed + completed
+    matches = np.array([f"m{i % 6}" for i in range(len(samples))])
+    report = fet.fit_q_ctrl(samples, matches)
+    assert report["n"] == 400 and report["kept_rate"] == pytest.approx(0.5)
+    a, b, _ = report["coef"]
+    assert 1 / (1 + np.exp(-a)) == pytest.approx(0.5, abs=0.05) and abs(b) < 0.05
+    assert report["completed_passes"] == {"n": 400, "kept": 0}

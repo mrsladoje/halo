@@ -203,6 +203,8 @@ def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_def
     got, before = es.pass_shares(tree), es.pass_shares(bare)
     assert got["out_of_play_pass"] > before["out_of_play_pass"]
     assert before["clearable"] == pytest.approx(uncontrolled / (bare.clean_mass.sum() + uncontrolled))
+    reached = bare.clean_mass.sum() + uncontrolled
+    assert before["defender_touch"] == pytest.approx(reached / (reached + sum(bare.loose_mass[0][1:])))
 
 
 def test_a_touch_whose_deflections_stay_on_the_pitch_is_never_cleared():
