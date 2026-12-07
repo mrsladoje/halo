@@ -211,6 +211,10 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
     options, who = generate_options(scene, option_count(m.match, m.frame))
     if len(options) < 2:
         return None
+    # The prompt shows the options in a uniform random order, so no slot (the shot first, the nearest pass next)
+    # tells the answer; the option IDs 1..K follow this order.
+    order = rng.permutation(len(options))
+    options, who = [options[i] for i in order], [who[i] for i in order]
     engine = label_engine()
     keys = answer_key(perception, options, engine, rng, consts, offside)
     tags = option_tags(perception, ids, options, keys, engine, offside)

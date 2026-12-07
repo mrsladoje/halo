@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from halo_sport import generate_dataset as gd
+from halo_sport import tracking_data as td
+from halo_sport.decision import PerceptionConstants
 
 
 def test_carry_frames_one_per_second_from_first_touch_to_before_the_kick():
@@ -32,3 +35,23 @@ def test_carry_moments_have_their_own_key():
     carry = gd.Moment("m", 30, 4, 1, kind="carry")
     assert kick.key != carry.key
     assert gd.moment_counts([kick, carry, carry]) == {"skillcorner": {"kick": 1, "carry": 2}}
+
+
+needs_data = pytest.mark.skipif(not (td.IDSSE / "").exists() or not td.SKILLCORNER.exists(),
+                                reason="tracking data not available")  # fmt: skip
+
+
+@needs_data
+def test_option_order_is_shuffled_with_the_labels():
+    found = gd.moments(gd.CALIBRATION, carries=False)
+    consts = PerceptionConstants(key_samples=2)
+    slots = []
+    for k in np.random.default_rng(3).choice(len(found), 120, replace=False):
+        d = gd.label(found[int(k)], int(k), consts)
+        if d is None:
+            continue
+        for opt, po, key in zip(d.options, d.prompt_options, d.keys, strict=True):
+            assert (po.target == "goal") == key.is_shot == (opt.aim is None)
+        slots += [i for i, po in enumerate(d.prompt_options, start=1) if po.target == "goal"]
+    assert len(slots) >= 5
+    assert set(slots) != {1}
