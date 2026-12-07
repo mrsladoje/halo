@@ -359,10 +359,15 @@ def test_anticipation_probe_flags_a_model_that_reacts_more_to_the_played_pass(ev
     assert g.decide_anticipation(rng.normal(0.3, 0.3, 400), groups)[0] == "fail"
 
 
-def test_mirrored_query_mirrors_the_ball_across_the_passer_line(event):
+def test_mirrored_query_mirrors_the_ball_across_the_tracked_release_ball(event):
     q = g.build_query(event)
+    # The tracked ball at the release sits 1.5 m off the passer: the mirrored path must still start there.
+    xyz = q.ball_xyz.copy()
+    xyz[:, 1] += 1.5
+    q = g.MovementQuery(**{**q.__dict__, "ball_xyz": xyz})
     m = q.mirrored_ball()
-    np.testing.assert_allclose(m.ball_xyz[:, 1] + q.ball_xyz[:, 1], 2 * q.scene.ball[1])
+    np.testing.assert_allclose(m.ball_xyz[0], q.ball_xyz[0])
+    np.testing.assert_allclose(m.ball_xyz[:, 1] + q.ball_xyz[:, 1], 2 * q.ball_xyz[0, 1])
     np.testing.assert_array_equal(m.ball_xyz[:, 0], q.ball_xyz[:, 0])
 
 

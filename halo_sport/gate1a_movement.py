@@ -220,11 +220,18 @@ class MovementQuery:
     ball_times: np.ndarray
     ball_xyz: np.ndarray
 
+    @property
+    def mirror_y(self) -> float:
+        """The mirror line of the unplayed option: the tracked ball at the release (the passer when it is missing),
+        so the mirrored path starts where the played one does."""
+        y = float(self.ball_xyz[0, 1]) if len(self.ball_xyz) else math.nan
+        return y if math.isfinite(y) else float(self.scene.ball[1])
+
     def mirrored_ball(self) -> MovementQuery:
-        """The same query with the ball path mirrored across the line ``y = y_passer``: an unplayed destination at
-        the same distance and the mirrored angle."""
+        """The same query with the ball path mirrored across ``y = mirror_y``: an unplayed destination at the same
+        distance and the mirrored angle."""
         xyz = self.ball_xyz.copy()
-        xyz[:, 1] = 2 * self.scene.ball[1] - xyz[:, 1]
+        xyz[:, 1] = 2 * self.mirror_y - xyz[:, 1]
         return MovementQuery(**{**self.__dict__, "ball_xyz": xyz})
 
 
@@ -825,7 +832,7 @@ def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, fl
     """
     q = build_query(event)
     dest = _ball_at(q, event.end_frame)
-    mirrored = np.array([dest[0], 2 * q.scene.ball[1] - dest[1]])
+    mirrored = np.array([dest[0], 2 * q.mirror_y - dest[1]])
     if not (0 <= mirrored[1] <= PITCH_Y) or not np.isfinite(dest).all():
         return None
     t = bars.ANTICIPATION_WINDOW_S
