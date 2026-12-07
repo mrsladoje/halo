@@ -55,6 +55,10 @@ GOAL_LEAD = 0.5
 CLOCK_CAP = 10.0
 MIN_EFFORT = 0.05
 MIN_SPREAD = 0.1
+# The intent noise is one standard normal draw per player, shared by every knot (``Draw.z``). Its effect on positions
+# is read from rollouts at these sigma points (no noise, then +-1 on each axis).
+SIGMA_POINTS = np.array([[0.0, 0.0], [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
+OBS_NOISE = 0.15  # m, the tracking error added to every predicted position's covariance (DEFAULT)
 _REACH_SLACK = 1e-6
 _BISECT_ROUNDS = 12
 
@@ -580,7 +584,7 @@ class PlannedFuture:
         self.track_pos = pos
         self.track_vel = vel
         self.plan = plan  # (goal (K, n, 2), effort (K, n), chase (n,)): rolls the tracks on past their end
-        self.mixture: tuple | None = None  # (mode tracks (M, S + 1, n, 2), prob (M,), spread (M, K, n, 2))
+        self.mixture: tuple | None = None  # (mode tracks (M, P, S + 1, n, 2) at the sigma points, prob (M,))
         self._cache: dict[float, Scene] = {}
 
     def at(self, t: float) -> Scene:
@@ -591,19 +595,22 @@ class PlannedFuture:
         return self._cache[t]
 
     def covariance(self, t: float) -> np.ndarray:
-        """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``:
-        every scene mode's rolled-out position and spread, weighted by its probability. Only for futures built with
-        ``covariance=True``."""
+        """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``: per
+        scene mode, the intent noise carried through the kinematics (rollouts at ``SIGMA_POINTS``, after the contest
+        overrides) plus ``OBS_NOISE``, and the spread of the mode positions, weighted by the mode probabilities. Only
+        for futures built with ``covariance=True``."""
         if self.mixture is None:
             raise ValueError("build the future with MovementModel.futures(..., covariance=True)")
-        tracks, prob, spread = self.mixture
-        centre = self.raw(t)[0]
-        knot = int(np.searchsorted(np.asarray(KNOTS), t + 1e-9, side="right") - 1)
-        mu = np.stack([_interp_steps(tr, min(t, (len(tr) - 1) * DT)) for tr in tracks]) - centre
-        var = spread[:, knot] ** 2
+        tracks, prob = self.mixture
+        tt = min(t, (tracks.shape[2] - 1) * DT)
+        at = np.stack([[_interp_steps(tr, tt) for tr in mode] for mode in tracks])  # (M, P, n, 2)
+        dx = (at[:, 1] - at[:, 2]) / 2
+        dy = (at[:, 3] - at[:, 4]) / 2
+        mu = at[:, 0] - self.raw(t)[0]
         cov = np.einsum("m,mni,mnj->nij", prob, mu, mu)
-        cov[:, 0, 0] += prob @ var[..., 0]
-        cov[:, 1, 1] += prob @ var[..., 1]
+        cov += np.einsum("m,mni,mnj->nij", prob, dx, dx) + np.einsum("m,mni,mnj->nij", prob, dy, dy)
+        cov[:, 0, 0] += OBS_NOISE**2
+        cov[:, 1, 1] += OBS_NOISE**2
         return cov
 
     def raw(self, t: float) -> tuple[np.ndarray, np.ndarray]:
@@ -774,7 +781,7 @@ class MovementModel:
     ) -> list[PlannedFuture]:
         """One future per ball path, all with the same draw (common random numbers): ``draw.u`` picks the scene
         mode (the most likely without a draw), and ``draw.z`` times the spread moves every knot's intent.
-        ``covariance=True`` also rolls out every mode, for ``PlannedFuture.covariance``."""
+        ``covariance=True`` also rolls out every mode at every sigma point, for ``PlannedFuture.covariance``."""
         encoded = encoded or self.encode(scene, context)
         contests = contests or [None] * len(paths)
         intents = self.intents(encoded, paths)
@@ -787,12 +794,32 @@ class MovementModel:
         futures = plan_futures(scene, np.stack(goals), np.stack(efforts), np.stack(chases), self.consts, t_max)
         if covariance:
             for f, it, contest in zip(futures, intents, contests, strict=True):
-                modes = [_contest_arrays(scene, it.goal[m], it.effort[m], contest) for m in range(N_MODES)]
+                runs = [
+                    _contest_arrays(scene, it.goal[m] + it.spread[m] * z, it.effort[m], contest)
+                    for m in range(N_MODES)
+                    for z in SIGMA_POINTS
+                ]
                 rolled = plan_futures(
-                    scene, *(np.stack([x[j] for x in modes]) for j in range(3)), self.consts, max(t_max, HORIZON_END)
+                    scene, *(np.stack([x[j] for x in runs]) for j in range(3)), self.consts, max(t_max, HORIZON_END)
                 )
-                f.mixture = (np.stack([r.track_pos for r in rolled]), it.prob, it.spread)
+                tracks = np.stack([r.track_pos for r in rolled])
+                f.mixture = (tracks.reshape(N_MODES, len(SIGMA_POINTS), *tracks.shape[1:]), it.prob)
         return futures
+
+    def sampled_futures(
+        self,
+        scene: Scene,
+        path: BallPath,
+        draws: list[Draw],
+        context: SceneContext | None = None,
+        contest: list[Contest] | None = None,
+        t_max: float = HORIZON_END,
+    ) -> list[PlannedFuture]:
+        """One future of one ball path per draw, rolled out in one batch: the futures ``futures`` gives for each
+        draw."""
+        it = self.intents(self.encode(scene, context), [path])[0]
+        runs = [_contest_arrays(scene, *_pick(it, d), contest) for d in draws]
+        return plan_futures(scene, *(np.stack([x[j] for x in runs]) for j in range(3)), self.consts, t_max)
 
     def future(self, scene: Scene, path: BallPath, **kwargs) -> PlannedFuture:
         contest = kwargs.pop("contest", None)

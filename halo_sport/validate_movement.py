@@ -4,6 +4,9 @@ matches only.
 
 ``model`` is the most likely mode (what ``at(t)`` returns); ``model_mean`` the probability-weighted mean of the modes.
 FDE averages the error at every 0.1 s horizon inside a band; ADE at ``H`` averages it over 0.1 s to ``H``.
+Coverage at 1-4 s is the share of detected players whose real position lies inside the 2-sigma ellipse (nominal
+``COVERAGE_NOMINAL``), for the reported covariance and for the covariance of ``N_DRAWS`` simulated draws plus the
+tracking noise.
 
     python -m halo_sport.validate_movement [--workers 6] [--step 1.0] [--out cache/movement/inner_validation.json]
 """
@@ -19,17 +22,34 @@ from pathlib import Path
 import numpy as np
 
 from halo_sport.kscev import EngineConstants
-from halo_sport.movement import DT, WEIGHTS, CalibratedPhysics, MovementModel, prefetch
+from halo_sport.movement import DT, OBS_NOISE, WEIGHTS, CalibratedPhysics, Draw, MovementModel, prefetch
 from halo_sport.movement_data import HZ, N_FUTURE, OUT_DIR, VAL_MATCHES, MatchState, anchor_window, anchors, load_match
 
 TIMES = np.arange(1, N_FUTURE + 1) / HZ
 BANDS = ((0.0, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0), (1.0, 3.0))
 SOURCES = ("model", "model_mean", "physics", "constant_velocity", "static")
 ROLES = ("attacker", "defender", "goalkeeper")
+COVERAGE_TIMES = (1.0, 2.0, 3.0, 4.0)
+COVERAGES = ("reported", "simulated")
+COVERAGE_NOMINAL = 1 - np.exp(-2.0)  # P(chi-square with 2 degrees of freedom <= 4)
+N_DRAWS = 96
 
 
 def _stack(scene) -> np.ndarray:
     return np.concatenate([scene.attackers.pos, scene.defenders.pos])
+
+
+def inside_two_sigma(real: np.ndarray, centre: np.ndarray, cov: np.ndarray) -> np.ndarray:
+    """Whether each ``real (n, 2)`` lies within Mahalanobis distance 2 of ``centre`` under ``cov (n, 2, 2)``."""
+    r = real - centre
+    return np.einsum("ni,nij,nj->n", r, np.linalg.inv(cov), r) <= 4.0
+
+
+def simulated_covariance(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Mean ``(n, 2)`` and covariance ``(n, 2, 2)`` of ``samples (draws, n, 2)``, plus ``OBS_NOISE``."""
+    mean = samples.mean(axis=0)
+    d = samples - mean
+    return mean, np.einsum("dni,dnj->nij", d, d) / (len(samples) - 1) + OBS_NOISE**2 * np.eye(2)
 
 
 def _errors(job) -> dict:
@@ -41,6 +61,9 @@ def _errors(job) -> dict:
     ms = MatchState.build(load_match(match))
     sums = np.zeros((len(SOURCES), len(ROLES), N_FUTURE))
     count = np.zeros((len(ROLES), N_FUTURE))
+    covered = np.zeros((len(COVERAGES), len(COVERAGE_TIMES)))
+    cov_count = np.zeros(len(COVERAGE_TIMES))
+    rng = np.random.default_rng(int(frames[0]) if len(frames) else 0)
     used = 0
     for a in frames:
         w = anchor_window(ms, int(a))
@@ -56,11 +79,23 @@ def _errors(job) -> dict:
         fut_m = model.futures(w.scene, [w.path], w.context, covariance=True)[0]
         fut_p = physics.futures(w.scene, [w.path], w.context, [None], consts)[0]
         prefetch([fut_m, fut_p], [list(TIMES), list(TIMES)])
-        tracks, prob, _ = fut_m.mixture
+        tracks, prob = fut_m.mixture
+        n = len(w.cols)
+        draws = [Draw(float(rng.random()), rng.standard_normal((n, 2))) for _ in range(N_DRAWS)]
+        sampled = model.sampled_futures(w.scene, w.path, draws, w.context)
+        for c, t in enumerate(COVERAGE_TIMES):
+            j = int(round(t * HZ)) - 1
+            m = w.tmask[j]
+            inside_rep = inside_two_sigma(real[j], fut_m.raw(t)[0], fut_m.covariance(t))
+            mean, cov = simulated_covariance(np.stack([f.raw(t)[0] for f in sampled]))
+            inside_sim = inside_two_sigma(real[j], mean, cov)
+            covered[0, c] += inside_rep[m].sum()
+            covered[1, c] += inside_sim[m].sum()
+            cov_count[c] += m.sum()
         for j, t in enumerate(TIMES):
             pred = (
                 _stack(fut_m.at(float(t))),
-                np.einsum("m,mni->ni", prob, tracks[:, int(round(t / DT))]),
+                np.einsum("m,mni->ni", prob, tracks[:, 0, int(round(t / DT))]),
                 _stack(fut_p.at(float(t))),
                 pos0 + vel0 * t,
                 pos0,
@@ -70,7 +105,7 @@ def _errors(job) -> dict:
                 err = np.linalg.norm(p - real[j], axis=1)
                 np.add.at(sums[s, :, j], role[m], err[m])
             np.add.at(count[:, j], role[m], 1.0)
-    return {"match": match, "anchors": used, "sums": sums, "count": count}
+    return {"match": match, "anchors": used, "sums": sums, "count": count, "covered": covered, "cov_count": cov_count}
 
 
 def _scores(sums: np.ndarray, count: np.ndarray) -> dict:
@@ -112,12 +147,22 @@ def main() -> None:
         sums = np.sum([p["sums"] for p in chosen], axis=0)
         count = np.sum([p["count"] for p in chosen], axis=0)
         entry = {"anchors": int(sum(p["anchors"] for p in chosen)), "all_players": _scores(sums, count)}
+        covered = np.sum([p["covered"] for p in chosen], axis=0)
+        cov_count = np.sum([p["cov_count"] for p in chosen], axis=0)
+        entry["coverage_2sigma"] = {
+            "nominal": float(COVERAGE_NOMINAL),
+            **{
+                name: {f"{t:.0f}s": float(covered[k, c] / cov_count[c]) for c, t in enumerate(COVERAGE_TIMES)}
+                for k, name in enumerate(COVERAGES)
+            },
+        }
         for r, role in enumerate(ROLES):
             entry[role] = _scores(sums[:, r : r + 1], count[r : r + 1])
         report[kind] = entry
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n")
     band = report["all"]["all_players"]["fde_1-3s"]
     sys.stderr.write(f"all anchors {report['all']['anchors']}, FDE 1-3 s: {json.dumps(band)}\n")
+    sys.stderr.write(f"2-sigma coverage: {json.dumps(report['all']['coverage_2sigma'])}\n")
 
 
 if __name__ == "__main__":
