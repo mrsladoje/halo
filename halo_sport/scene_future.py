@@ -10,7 +10,7 @@ implements ``SceneFuture``; the two simple futures here are the fallbacks and ba
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Protocol, runtime_checkable
 
 import numpy as np
@@ -19,8 +19,8 @@ from halo_sport.kscev import PITCH_X, PITCH_Y, Scene, Team
 
 # No predicted position lies more than this far outside the pitch (PRD §6.1, DEFAULT).
 PITCH_MARGIN = 2.0
-# The event trees read their futures on a grid of this many times per second: the 0.1 s step of the ball path
-# (PRD §6.1).
+# The event trees read their futures through a grid of this many times per second: the 0.1 s step of the ball
+# path (PRD §6.1).
 TREE_TIMES_PER_S = 10
 
 
@@ -62,24 +62,45 @@ def prefetch_times(future: SceneFuture, times) -> None:
     prefetch_each([future], [times])
 
 
-def on_tree_grid(t):
-    """``t`` rounded to the nearest time of the tree grid; one grid time is always the same float."""
-    return np.round(np.asarray(t, float) * TREE_TIMES_PER_S) / TREE_TIMES_PER_S
+def tree_grid_bracket(t) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For each time of ``t``, the tree-grid times below and above it and its weight on the one above; a time on the
+    grid has weight 0 and is its own lower time. One grid time is always the same float."""
+    x = np.maximum(np.asarray(t, float), 0.0) * TREE_TIMES_PER_S
+    k = np.floor(x + 1e-9)
+    w = np.where(x - k > 1e-9, x - k, 0.0)
+    return k / TREE_TIMES_PER_S, (k + 1) / TREE_TIMES_PER_S, w
 
 
-@dataclass(frozen=True)
+def _blend(a: Team, b: Team, w: float) -> Team:
+    return replace(a, pos=(1 - w) * a.pos + w * b.pos, vel=(1 - w) * a.vel + w * b.vel)
+
+
+@dataclass(frozen=True, eq=False)
 class GridFuture:
-    """``future`` read at the nearest time of the tree grid (``on_tree_grid``), so branches whose times round alike
-    share one scene and one cached check."""
+    """``future`` read through the tree grid: the scene at a time between two grid times is the linear blend of
+    their scenes, so the branches share the scenes of the grid times and each keeps its own time."""
 
     future: SceneFuture
+    blends: dict[float, Scene] = field(default_factory=dict, repr=False)
 
     def at(self, t: float) -> Scene:
-        return self.future.at(float(on_tree_grid(t)))
+        lo, hi, w = (float(v) for v in tree_grid_bracket(t))
+        if w == 0.0:
+            return self.future.at(lo)
+        if t not in self.blends:
+            a, b = self.future.at(lo), self.future.at(hi)
+            self.blends[t] = replace(
+                a, attackers=_blend(a.attackers, b.attackers, w), defenders=_blend(a.defenders, b.defenders, w)
+            )
+        return self.blends[t]
 
     @classmethod
     def prefetch_batch(cls, futures: list[GridFuture], times: list[np.ndarray]) -> None:
-        prefetch_each([g.future for g in futures], [on_tree_grid(ts) for ts in times])
+        grid = []
+        for ts in times:
+            lo, hi, w = tree_grid_bracket(ts)
+            grid.append(np.concatenate([lo, hi[w > 0.0]]))
+        prefetch_each([g.future for g in futures], grid)
 
 
 def clip_to_pitch(pos: np.ndarray, margin: float = PITCH_MARGIN) -> np.ndarray:

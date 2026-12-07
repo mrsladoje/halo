@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from halo_sport import event_shares as es
+from halo_sport import gate1a_movement as gm
 from halo_sport import tracking_data as td
 from halo_sport.contacts import ContactConstants
 from halo_sport.event_trees import (
@@ -359,3 +360,82 @@ def test_the_failed_pass_check_counts_only_unsuccessful_passes(monkeypatch):
     assert es.failed_passes("synthetic", track, 4.0) == []
     monkeypatch.setattr(es, "possessions", lambda m, t: poss("unsuccessful"))
     assert len(es.failed_passes("synthetic", track, 4.0)) == 1
+
+
+def _race_contact_track() -> td.Tracking:
+    """A pass released at frame 10 that a defender reaches at frame 30, x = 60, where the ball rolls on along +x at
+    5 m/s. The defender (column 1) stands at x = 20 at the release and is on the ball's line at x = 63 by the reach;
+    our attacker (column 2) waits at x = 75."""
+    n = 80
+    f = np.arange(n)
+    ball = np.zeros((n, 3))
+    ball[:, 0] = np.where(f < 30, 40.0 + (f - 10).clip(0) * 1.0, 60.0 + (f - 30) * 5.0 / FPS)
+    ball[:, 1] = GOAL_Y
+    pos = np.zeros((n, 3, 2))
+    pos[:, 0] = (40.0, GOAL_Y - 10.0)
+    pos[:, 1, 0] = np.where(f < 10, 20.0, np.minimum(20.0 + (f - 10) * 43.0 / 20.0, 63.0))
+    pos[:, 1, 1] = GOAL_Y
+    pos[:, 2] = (75.0, GOAL_Y)
+    return _track(ball, pos, team=(0, 1, 0))
+
+
+def _race_query(track: td.Tracking) -> gm.MovementQuery:
+    scene = Scene(Team.build([(40.0, GOAL_Y - 10.0), (75.0, GOAL_Y)]), Team.build([(20.0, GOAL_Y)]), 0)
+    times = np.arange(0.0, 2.0, 0.1)
+    xyz = track.ball[10 + np.rint(times * FPS).astype(int)].astype(float)
+    return gm.MovementQuery(scene, track, 10, 1, np.array([0, 2]), np.array([1]), times, xyz)
+
+
+def test_a_race_contact_races_the_measured_players_from_the_reach(monkeypatch):
+    """The race starts from the tracked scene at the reach, not from the release: the defender who ran onto the
+    ball's line claims it first, though at the release he stood 40 m away."""
+    track = _race_contact_track()
+    monkeypatch.setattr(es, "first_reach", lambda tr, start, end, team, sign, consts: 30 if team == 1 else None)
+    monkeypatch.setattr(es.gm, "query_at", lambda m, frame, kicker, sign: _race_query(track))
+    monkeypatch.setattr(
+        es,
+        "possessions",
+        lambda m, t: [
+            es.Possession(0, 10, 0, 0, "pass", "unsuccessful", "", 1),
+            es.Possession(45, 60, 2, 0, "pass", "successful", "", 1),
+        ],
+    )
+    (contact,) = es.race_contacts("synthetic", track)
+    assert contact.frame == 30 and contact.winner == "us"
+    assert contact.speed == pytest.approx(5.0, rel=0.2)
+    new, margin = np.array(contact.new), np.array(contact.margin)
+    # The defender claims nearly all of the ball as it reaches him: our best player trails him by seconds.
+    assert new.max() > 0.9 and margin[new.argmax()] < -1.0
+    # A reach the defender's team keeps is a clean interception, not a loose ball.
+    monkeypatch.setattr(
+        es,
+        "possessions",
+        lambda m, t: [
+            es.Possession(0, 10, 0, 0, "pass", "unsuccessful", "", 1),
+            es.Possession(31, 70, 1, 1, "pass", "successful", "", 1),
+        ],
+    )
+    assert es.race_contacts("synthetic", track) == []
+
+
+def test_the_race_fit_recovers_a_known_share_and_beats_the_constant_forecast():
+    rng = np.random.default_rng(0)
+    n, r = 4000, 3
+    margin = rng.normal(0.0, 1.5, (n, r))
+    speed = rng.uniform(2.0, 20.0, n)
+    new = rng.dirichlet(np.ones(r), n)
+    truth = (-1.3, 0.9, -0.06)
+    share = 1 / (1 + np.exp(-(truth[0] + truth[1] * margin + truth[2] * (speed[:, None] - 10.0))))
+    us = rng.random(n) < (new * share).sum(axis=1)
+    exits = rng.random(n) < 0.05
+    contacts = [
+        es.RaceContact(f"m{i % 8}", i, "exit" if e else ("us" if u else "them"), tuple(w), tuple(m), float(s), 0.05)
+        for i, (u, e, w, m, s) in enumerate(zip(us, exits, new, margin, speed, strict=True))
+    ]
+    race, report = es.fit_race(contacts, EngineConstants())
+    assert report["model"] == "margin+speed"
+    for got, want, tol in zip(race, truth, (0.15, 0.1, 0.02), strict=True):
+        assert got == pytest.approx(want, abs=tol)
+    brier = report["brier_out_of_fold"]
+    assert brier["margin+speed"]["binary_no_exit"][0] < brier["constant"]["binary_no_exit"][0] - 0.01
+    assert report["fitted_p_us_no_exit"] == pytest.approx(report["real_us_no_exit"], abs=0.02)

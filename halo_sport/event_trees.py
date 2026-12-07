@@ -91,13 +91,15 @@ class TreeConstants:
     contacts: ContactConstants = field(default_factory=ContactConstants)
     # The clearance logit over ``clearance_features`` (intercept first); ``None``: no clearance branch.
     clearance: tuple[float, float, float, float] | None = None
+    # The fitted race share ``(a, b, c)`` of ``race_share``; ``None``: the arrival logistic.
+    race: tuple[float, float, float] | None = None
 
     @classmethod
     def fitted(cls, path: Path = FITTED) -> TreeConstants:
         """The fitted values under ``event_trees`` in ``constants.json``; the start values where none is fitted."""
         data = json.loads(path.read_text()).get("event_trees", {}) if path.exists() else {}
         contacts = ContactConstants(**data.pop("contacts", {}))
-        for key in ("q_ctrl", "held", "clearance"):
+        for key in ("q_ctrl", "held", "clearance", "race"):
             if key in data:
                 data[key] = tuple(data[key])
         return cls(contacts=contacts, **data)
@@ -432,32 +434,41 @@ def _quantile_columns(mass: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]
     return cols, out
 
 
-def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConstants) -> LooseBallRace:
-    """Race both teams to each loose ball: every player runs from where ``future`` has him at the path's start.
+@dataclass(frozen=True)
+class RaceClaims:
+    """The claims of a race over paths ``(m, r)`` at the race samples: ``new``, the mass first claimed at each sample
+    (a ball that stops on the pitch gives its unclaimed ``rest`` to its last sample), and ``margin``, the time by
+    which the best defender trails the best attacker there (s). Per path: the ball speed at the start (m/s), the
+    unclaimed ``rest``, and where and when it leaves the pitch (``leaves``, ``exit_at``, ``exit_t``, ``exit_line``)."""
 
-    The "receiver arrives first" logistic of the pass ``P`` runs for each team: a team has reached the ball by a
-    sample once one of its players has (the largest arrival chance so far). The newly reached mass at a sample goes to
-    the team whose fastest player gets there first, by the same logistic. What nobody reaches before the ball leaves
-    the pitch exits; a ball that stops on the pitch goes to the team first at its last point. Paths without mass
-    are not raced. Each team's mass on a path is kept at ``RACE_POINTS`` equal-mass points of the path (each its own
-    heaviest sample, never a mean point), so a branch costs a few points, not every sample.
-    """
+    new: np.ndarray
+    margin: np.ndarray
+    speed: np.ndarray
+    rest: np.ndarray
+    leaves: np.ndarray
+    exit_at: np.ndarray
+    exit_t: np.ndarray
+    exit_line: np.ndarray
+
+
+def race_share(margin, speed, consts: EngineConstants, race: tuple[float, float, float] | None) -> np.ndarray:
+    """The chance our team wins a claim with time ``margin`` (best defender minus best attacker, s) on a ball that
+    starts at ``speed`` (m/s): the arrival logistic of the pass ``P`` without ``race``; with fitted ``race``
+    ``(a, b, c)``, ``sigmoid(a + b margin + c (speed - 10))``."""
+    margin = np.asarray(margin, float)
+    if race is None:
+        return _logistic(margin, consts.timing_scale)
+    a, b, c = race
+    return 0.5 + 0.5 * np.tanh(0.5 * (a + b * margin + c * (np.asarray(speed, float) - 10.0)))
+
+
+def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants) -> RaceClaims:
+    """The claims of ``loose_ball_race`` on every path of ``balls`` (with or without mass)."""
     path_futures = () if balls.futures is None else tuple(f if f is not None else future for f in balls.futures)
-    live = np.flatnonzero(balls.mass > 1e-9)
-    if len(live) < len(balls.mass):
-        race = loose_ball_race(future, balls.take(live), consts)
-        return replace(race, point_row=live[race.point_row], exit_row=live[race.exit_row], path_futures=path_futures)
     m, r = balls.pos.shape[:2]
-    if m == 0:
-        none, flat = np.zeros(0), np.zeros((0, 2))
-        rows = np.zeros(0, int)
-        return LooseBallRace(
-            future, flat, none, none, none, none, rows, flat, none, none, np.zeros(0, str), np.zeros(0, bool), rows
-        )
     leaves, k_exit, exit_at, exit_t, exit_line = _exits(balls.pos, balls.times)
     alive = np.where(leaves[:, None], np.arange(r)[None] < k_exit[:, None], True)
     xy, z = balls.pos[..., :2], balls.pos[..., 2]
-
     # One scene per (future, start time): paths that read the same future at the same time share it.
     own = path_futures or (future,)
     index = {id(f): j for j, f in reversed(list(enumerate(own)))}
@@ -509,15 +520,45 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
     new = np.diff(np.concatenate([np.zeros((m, 1)), claimed], axis=1), axis=1).clip(0, None)
     best_att = np.where(att_ok, t_att, _NEVER).min(axis=0, initial=_NEVER)  # a team with nobody never arrives
     best_def = np.where(def_ok, t_def, _NEVER).min(axis=0, initial=_NEVER)
-    share = _logistic(best_def - best_att, consts.timing_scale)
 
     rest = 1 - claimed[np.arange(m), np.where(leaves, np.maximum(k_exit - 1, 0), r - 1)]
     stops = ~leaves
-    last = np.full(m, r - 1)
-    new[stops, last[stops]] += rest[stops]
+    new[stops, r - 1] += rest[stops]
+    dt = np.maximum(balls.times[:, 1] - balls.times[:, 0], 1e-9) if r > 1 else np.ones(m)
+    speed = np.linalg.norm(xy[:, min(1, r - 1)] - xy[:, 0], axis=1) / dt
+    return RaceClaims(new, best_def - best_att, speed, rest, leaves, exit_at, exit_t, exit_line)
+
+
+def loose_ball_race(
+    future: SceneFuture, balls: LooseBalls, consts: EngineConstants, race: tuple[float, float, float] | None = None
+) -> LooseBallRace:
+    """Race both teams to each loose ball: every player runs from where ``future`` has him at the path's start.
+
+    The "receiver arrives first" logistic of the pass ``P`` runs for each team: a team has reached the ball by a
+    sample once one of its players has (the largest arrival chance so far). The newly reached mass at a sample goes to
+    our team by ``race_share`` of the time margin there (the arrival logistic, or the fitted ``race``). What nobody
+    reaches before the ball leaves the pitch exits; a ball that stops on the pitch goes to the team first at its last
+    point. Paths without mass are not raced. Each team's mass on a path is kept at ``RACE_POINTS`` equal-mass points
+    of the path (each its own heaviest sample, never a mean point), so a branch costs a few points, not every sample.
+    """
+    path_futures = () if balls.futures is None else tuple(f if f is not None else future for f in balls.futures)
+    live = np.flatnonzero(balls.mass > 1e-9)
+    if len(live) < len(balls.mass):
+        out = loose_ball_race(future, balls.take(live), consts, race)
+        return replace(out, point_row=live[out.point_row], exit_row=live[out.exit_row], path_futures=path_futures)
+    m = len(balls.mass)
+    if m == 0:
+        none, flat = np.zeros(0), np.zeros((0, 2))
+        rows = np.zeros(0, int)
+        return LooseBallRace(
+            future, flat, none, none, none, none, rows, flat, none, none, np.zeros(0, str), np.zeros(0, bool), rows
+        )
+    claims = race_claims(future, balls, consts)
+    share = race_share(claims.margin, claims.speed[:, None], consts, race)
+    xy = balls.pos[..., :2]
     mass = balls.mass[:, None]
-    us_col, us_mass = _quantile_columns(mass * new * share, RACE_POINTS)
-    them_col, them_mass = _quantile_columns(mass * new * (1 - share), RACE_POINTS)
+    us_col, us_mass = _quantile_columns(mass * claims.new * share, RACE_POINTS)
+    them_col, them_mass = _quantile_columns(mass * claims.new * (1 - share), RACE_POINTS)
     rows = np.repeat(np.arange(m), RACE_POINTS)
     cols = np.concatenate([us_col.ravel(), them_col.ravel()])
     p_us = np.concatenate([us_mass.ravel(), np.zeros(m * RACE_POINTS)])
@@ -525,7 +566,7 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
     rows = np.concatenate([rows, rows])
     keep = (p_us + p_them) > 1e-12
     rows, cols, p_us, p_them = rows[keep], cols[keep], p_us[keep], p_them[keep]
-    exit_rows = np.flatnonzero(leaves & (rest > 0))
+    exit_rows = np.flatnonzero(claims.leaves & (claims.rest > 0))
     return LooseBallRace(
         future=future,
         points=xy[rows, cols],
@@ -534,10 +575,10 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
         p_them=p_them,
         shot_p=np.zeros(len(rows)),
         point_row=rows,
-        exit_points=exit_at[exit_rows, :2],
-        exit_times=exit_t[exit_rows],
-        exit_mass=balls.mass[exit_rows] * rest[exit_rows],
-        exit_line=exit_line[exit_rows],
+        exit_points=claims.exit_at[exit_rows, :2],
+        exit_times=claims.exit_t[exit_rows],
+        exit_mass=balls.mass[exit_rows] * claims.rest[exit_rows],
+        exit_line=claims.exit_line[exit_rows],
         exit_last_us=balls.last_us[exit_rows],
         exit_row=exit_rows,
         path_futures=path_futures,
@@ -690,7 +731,8 @@ class EventTrees:
     ) -> np.ndarray:
         """``C`` of each placed path ``rows`` (the nominal path of each option), read against ``futures[j]`` (the
         frame where ``None``): the mass-weighted mean of its branch costs over the failure mass ``1 - P``. The trees
-        read every future on the tree grid (``GridFuture``); each stage prefetches the times of all paths at once."""
+        read every future through the tree grid (``GridFuture``); each stage prefetches the times of all paths at
+        once."""
         grid: dict[int, GridFuture] = {}
         futures = [grid.setdefault(id(f), GridFuture(f if f is not None else FrameFuture(scene))) for f in futures]
         trees = self.pass_trees(engine, futures, placed, outcome, rows)
@@ -852,7 +894,7 @@ class EventTrees:
             clearable,
             branch_mass,
             spans,
-            loose_ball_race(futures[0], LooseBalls.concat(balls), consts),
+            loose_ball_race(futures[0], LooseBalls.concat(balls), consts, tc.race),
         )
 
     # ---------------------------------------------------------------- shots
@@ -873,7 +915,7 @@ class EventTrees:
     def shot_tree(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> ShotTree:
         """The failure branches of one shot, all loose balls in one race with the rebound shot ``P`` of each point
         our team wins. Without ``future``, each branch reads the future ``engine.futures`` gives the execution path
-        it comes off (the frame without ``engine.futures``), on the tree grid (``GridFuture``)."""
+        it comes off (the frame without ``engine.futures``), through the tree grid (``GridFuture``)."""
         consts, tc = engine.consts, self.tc
         frame = GridFuture(future if future is not None else FrameFuture(scene))
         own: dict[int, SceneFuture] = {}
@@ -995,7 +1037,7 @@ class EventTrees:
         if not balls:
             return ShotTree(settled, loose, None)
         every = LooseBalls.concat(balls)
-        race = loose_ball_race(frame, every, consts)
+        race = loose_ball_race(frame, every, consts, tc.race)
         # Each point our team wins is a rebound shot against the scene at its recovery time and its own path's keeper.
         shot_p = np.zeros(len(race.p_us))
         won = np.flatnonzero(race.p_us > 1e-6)
