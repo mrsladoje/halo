@@ -351,16 +351,21 @@ KEPT_GAP_S = 0.5
 
 
 def is_kept(spans: list[tuple[int, int, int]], contact: int, team: int, fps: float) -> bool:
-    """Whether ``team`` holds the ball continuously for ``KEPT_S`` from the touch at frame ``contact``: ``spans`` are
-    the possessions ``(frame_start, frame_end, team)`` after the pass, in order; the team's first one starts within
-    ``KEPT_GAP_S`` of the touch, and each next one within ``KEPT_GAP_S`` of the end of the one before."""
-    last, until = contact, contact + KEPT_S * fps
+    """Whether ``team`` keeps the ball after the touch at frame ``contact``: ``spans`` are the possessions
+    ``(frame_start, frame_end, team)`` after the pass, in order. The team's first possession starts within
+    ``KEPT_GAP_S`` of the touch, and no opponent possession starts before ``KEPT_S`` from it; a pass between two of
+    its players inside that time still counts. Possessions that end before ``KEPT_S`` with nothing after are not
+    kept."""
+    if not spans or spans[0][2] != team or spans[0][0] - contact > KEPT_GAP_S * fps:
+        return False
+    until = contact + KEPT_S * fps
     for start, end, holder in spans:
-        if holder != team or start - last > KEPT_GAP_S * fps:
+        if start > until:
+            return True
+        if holder != team:
             return False
         if end >= until:
             return True
-        last = end
     return False
 
 
@@ -433,7 +438,7 @@ def q_ctrl_samples(
     """``(ball speed, ball height, kept, completed)`` at the defenders' first touch (``first_touch``) of every pass
     with an outcome, completed or not: the engine's interception is a touch, and a touched pass can still reach its
     receiver. The touch is searched from the release to the start of the next possession. ``kept``: the defenders
-    hold the ball continuously for ``KEPT_S`` from the touch (``is_kept``)."""
+    keep the ball for ``KEPT_S`` from the touch (``is_kept``)."""
     rows = []
     with (td.SKILLCORNER / "matches" / match / f"{match}_dynamic_events.csv").open() as f:
         for row in csv.DictReader(f):
