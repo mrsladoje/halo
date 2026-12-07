@@ -1,0 +1,68 @@
+"""The defenders' first touch of a pass (the ``q_ctrl`` sample) on synthetic tracks: nearness alone is no touch."""
+
+import numpy as np
+
+from halo_sport import fit_event_trees as fet
+from halo_sport import tracking_data as td
+from halo_sport.kscev import GOAL_Y, EngineConstants
+
+FPS = 10.0
+N = 40
+
+
+def _track(ball: np.ndarray, pos: np.ndarray, team=(0, 1)) -> td.Tracking:
+    players = pos.shape[1]
+    return td.Tracking(
+        source="skillcorner",
+        match_id="synthetic",
+        fps=FPS,
+        period=np.ones(N, np.int8),
+        ball=ball.astype(np.float32),
+        pos=pos.astype(np.float32),
+        detected=np.ones((N, players), bool),
+        player_ids=np.array([str(i) for i in range(players)]),
+        team=np.array(team, np.int8),
+        is_gk=np.zeros(players, bool),
+        group=np.array(["midfield"] * players),
+    )
+
+
+def _pass(deflect_at: int | None, defender_y: float = GOAL_Y + 0.8) -> td.Tracking:
+    """A ball rolling along +x at 12 m/s from x = 30; at frame ``deflect_at`` it turns to +y at the same speed.
+    Player 0 (the passer's team) stands far away, player 1 (the defenders) beside the line at x = 42."""
+    t = np.arange(N) / FPS
+    ball = np.stack([30.0 + 12.0 * t, np.full(N, GOAL_Y), np.zeros(N)], -1)
+    if deflect_at is not None:
+        later = np.arange(N) > deflect_at
+        ball[later, 0] = ball[deflect_at, 0]
+        ball[later, 1] = GOAL_Y + 12.0 * (t[later] - t[deflect_at])
+    pos = np.zeros((N, 2, 2))
+    pos[:, 0] = (10.0, 10.0)
+    pos[:, 1] = (42.0, defender_y)
+    return _track(ball, pos)
+
+
+def test_a_ball_that_runs_past_a_defender_is_no_touch():
+    assert fet.first_touch(_pass(None), 1, N - 1, 1, 1, EngineConstants(), 4.0) is None
+
+
+def test_a_ball_that_turns_at_the_defender_is_his_touch():
+    # The ball turns at x = 42 (frame 10) and passes closest to the defender a frame later, where it is read.
+    assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 4.0) == 11
+
+
+def test_a_turn_below_the_noise_threshold_is_no_touch():
+    assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 100.0) is None
+
+
+def test_a_turn_at_a_nearer_attacker_is_not_the_defenders_touch():
+    tr = _pass(10)
+    tr.pos[:, 0] = (42.0, GOAL_Y + 1.2)  # an attacker on the new line, nearer than the defender where it is read
+    assert fet.first_touch(tr, 1, N - 1, 1, 1, EngineConstants(), 4.0) is None
+
+
+def test_free_flight_reads_only_frames_with_nobody_near():
+    tr = _pass(None)
+    tr.pos[:, 1] = (90.0, 60.0)
+    dv = fet.free_flight_change(tr)
+    assert len(dv) > 0 and np.allclose(dv, 0.0, atol=1e-3)
