@@ -949,21 +949,28 @@ class EventTrees:
 
         n = tc.deflection_samples
         nodes = normal_nodes(n)
-        main = int(np.argmax(w))
-        path0 = shot.paths[main]
-        k_line = int(np.argmax(path0[:, 0] >= PITCH_X)) if (path0[:, 0] >= PITCH_X).any() else N_SAMPLES - 1
-        v_line = _velocity(path0, k_line)
 
         # Woodwork: the part of the off-target spread that crosses within reach of a post or the bar, each cell keeping
         # only what no blocker or keeper touched: the surviving share of an off-target path crossing near it.
         wood_y, wood_z, wood_m = woodwork_bands(shot.aim, shot.sigma)
         share, source = _surviving_share(shot, wood_y, wood_z)
         wood_m = wood_m * share
+        # A path carries to the woodwork at most its own surviving off-target mass, over all the cells it feeds.
+        fed = source >= 0
+        carried = np.bincount(source[fed], weights=wood_m[fed], minlength=len(w))
+        cap = w * out.off_target
+        scale = np.where(carried > cap, cap / np.maximum(carried, 1e-300), 1.0)
+        wood_m = np.where(fed, wood_m * scale[np.maximum(source, 0)], wood_m)
         wood = min(float(wood_m.sum()), off)
         if wood > 1e-6:
             pick = stratified_rows(wood_m, n)
-            hit = woodwork_hit(wood_y[pick], wood_z[pick], np.repeat(v_line[None], n, 0), tc.contacts)
-            t_hit = np.full(n, SAMPLE_TIMES[k_line])
+            # Each cell's ball comes in on its source path: that path's velocity at the line, and its time there less
+            # the run from the contact to the line.
+            _, _, t_line, v_line = _line_crossings(shot.paths[source[pick]])
+            hit = woodwork_hit(wood_y[pick], wood_z[pick], v_line, tc.contacts)
+            cross = np.column_stack([np.full(n, PITCH_X), wood_y[pick], wood_z[pick]])
+            run = np.linalg.norm(hit.contact - cross, axis=1) / np.maximum(np.linalg.norm(v_line, axis=1), 1e-9)
+            t_hit = t_line - run
             add(
                 "woodwork",
                 LooseBalls.from_deflection(
@@ -1052,6 +1059,18 @@ class EventTrees:
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
 
 
+def _line_crossings(paths: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Where each shot path first crosses the far goal line: whether it does, the crossing point, its time and the
+    velocity on the step that crosses (the last step where it never does)."""
+    beyond = paths[..., 0] >= PITCH_X
+    k1 = np.maximum(np.argmax(beyond, axis=1), 1)
+    k1 = np.where(beyond.any(axis=1), k1, paths.shape[1] - 1)
+    rows = np.arange(len(paths))
+    p0, p1 = paths[rows, k1 - 1], paths[rows, k1]
+    f = np.clip((PITCH_X - p0[:, 0]) / np.maximum(p1[:, 0] - p0[:, 0], 1e-9), 0, 1)
+    return beyond.any(axis=1), p0 + f[:, None] * (p1 - p0), SAMPLE_TIMES[k1 - 1] + f * DT_SAMPLE, (p1 - p0) / DT_SAMPLE
+
+
 def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """For each goal-line point ``(y, z)`` by the woodwork: the untouched share (``off_target``) of the shot's
     off-target path whose crossing is nearest to it, when one crosses within the woodwork's reach plus the spread
@@ -1061,15 +1080,8 @@ def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> tuple
     none = (np.zeros(len(ys)), np.full(len(ys), -1))
     if shot.outcome is None or not len(paths):
         return none
-    over = paths[..., 0] >= PITCH_X
-    k1 = np.maximum(np.argmax(over, axis=1), 1)
-    rows = np.arange(len(paths))
-    p0, p1 = paths[rows, k1 - 1], paths[rows, k1]
-    f = np.clip((PITCH_X - p0[:, 0]) / np.maximum(p1[:, 0] - p0[:, 0], 1e-9), 0, 1)[:, None]
-    cross = p0 + f * (p1 - p0)
-    wide = over.any(axis=1) & (
-        (np.abs(cross[:, 1] - GOAL_Y) > GOAL_INNER_HALF_WIDTH) | (cross[:, 2] > GOAL_INNER_HEIGHT)
-    )
+    over, cross, _, _ = _line_crossings(paths)
+    wide = over & ((np.abs(cross[:, 1] - GOAL_Y) > GOAL_INNER_HALF_WIDTH) | (cross[:, 2] > GOAL_INNER_HEIGHT))
     if not wide.any():
         return none
     gap = np.hypot(cross[wide, 1][None] - np.asarray(ys)[:, None], cross[wide, 2][None] - np.asarray(zs)[:, None])

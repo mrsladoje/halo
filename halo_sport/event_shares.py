@@ -46,6 +46,7 @@ from halo_sport.event_trees import (
 from halo_sport.fit_event_trees import first_touch, idsse_shots, is_kept, kick_row, touch_threshold
 from halo_sport.kscev import (
     GOAL_Y,
+    GRAVITY,
     PITCH_X,
     PITCH_Y,
     Engine,
@@ -262,12 +263,15 @@ class FailedShot:
 
 def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[float, float]] | None:
     """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its flight under gravity over at most
-    its first 0.3 s, read before the first step that turns the ball (``LAUNCH_TURN``): a block 0.08 s after the kick
-    leaves the launch, not the rebound. ``None`` when the ball does not move towards the goal."""
+    its first 0.3 s, read before the first step that turns the ball in 3D after gravity (``LAUNCH_TURN``): a block
+    or a vertical deflection 0.08 s after the kick leaves the launch, not the rebound. ``None`` when the ball does
+    not move towards the goal."""
     end = min(frame + max(1, round(0.3 * track.fps)), len(track.ball) - 1)
-    step = np.diff(track.ball[frame : end + 1, :2].astype(float), axis=0)
+    step = np.diff(track.ball[frame : end + 1].astype(float), axis=0)
     if not len(step) or not np.isfinite(step[0]).all():
         return None
+    # In free flight each step falls GRAVITY dt^2 further than the one before; what remains is a contact.
+    step[:, 2] += GRAVITY * np.arange(len(step)) / track.fps**2
     turned = ~np.isfinite(step).all(axis=1) | (
         np.linalg.norm(step - step[0], axis=1) > LAUNCH_TURN * np.linalg.norm(step[0])
     )
@@ -277,12 +281,12 @@ def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[fl
     a, b = track.ball[frame].astype(float), track.ball[later].astype(float)
     dt = (later - frame) / track.fps
     xy0, xy1 = _turned(a[:2], sign), _turned(b[:2], sign)
-    v = np.r_[(xy1 - xy0) / dt, (b[2] - a[2]) / dt + 0.5 * 9.81 * dt]
+    v = np.r_[(xy1 - xy0) / dt, (b[2] - a[2]) / dt + 0.5 * GRAVITY * dt]
     if v[0] <= 1.0:
         return None
     t = (PITCH_X - xy0[0]) / v[0]
     y = xy0[1] + v[1] * t
-    z = a[2] + v[2] * t - 0.5 * 9.81 * t**2
+    z = a[2] + v[2] * t - 0.5 * GRAVITY * t**2
     if abs(y - GOAL_Y) > 20.0:
         return None
     return float(np.linalg.norm(v)), (float(y), float(np.clip(z, 0.05, 4.0)))

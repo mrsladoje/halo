@@ -75,6 +75,25 @@ def test_a_turn_at_a_nearer_attacker_is_not_the_defenders_touch():
     assert fet.first_touch(tr, 1, N - 1, 1, 1, EngineConstants(), 4.0) is None
 
 
+def test_a_turn_beside_the_defender_at_an_attacker_is_not_his_touch():
+    """The defender is nearest where the ball passes him (frame 10), but the ball turns a frame later at an attacker
+    1.4 m past him: the turn is the attacker's, not the defender's touch."""
+    tr = _pass(11)
+    tr.pos[:, 0] = (43.4, GOAL_Y - 0.3)
+    assert fet.velocity_change(tr, np.array([10]))[0] > 4.0
+    assert fet.first_touch(tr, 1, N - 1, 1, 1, EngineConstants(), 4.0) is None
+
+
+def test_a_turn_out_of_the_defenders_reach_is_not_his_touch():
+    """The defender stands 1 m off the line at x = 42; the ball turns at x = 43.2 (frame 11), where he no longer
+    reaches it, so no touch is his."""
+    tr = _pass(11, defender_y=GOAL_Y + 1.0)
+    tr.pos[:, 0] = (10.0, 10.0)
+    reach = td.reaching(tr, 11, 1, 1, EngineConstants())
+    assert not reach[1] and td.reaching(tr, 10, 1, 1, EngineConstants())[1]
+    assert fet.first_touch(tr, 1, N - 1, 1, 1, EngineConstants(), 4.0) is None
+
+
 def test_free_flight_reads_only_frames_with_nobody_near():
     tr = _pass(None)
     tr.pos[:, 1] = (90.0, 60.0)

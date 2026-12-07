@@ -366,6 +366,67 @@ def test_the_woodwork_takes_only_the_mass_nobody_touched():
     assert woodwork(blocked) < 1.1 * woodwork(free) * (1 - share(blocked, "blocked"))
 
 
+def test_a_path_carries_no_more_to_the_woodwork_than_its_own_surviving_mass():
+    """A shot at the post keeps one light off-target path by the woodwork (the others taken out as missed nodes):
+    every woodwork cell it is nearest to draws on that one path, so together they take at most its mass."""
+    option = Option("shot:placed", (GOAL_Y + 3.6, 0.5))
+    trees = event_trees.EventTrees(TreeConstants())
+    seen = []
+    original = trees.shot_tree
+
+    def record(engine, sc, future, shot):
+        seen.append((engine, sc, future, shot))
+        return original(engine, sc, future, shot)
+
+    trees.shot_tree = record
+    Engine(EngineConstants(), ValueModel(), trees).label_option(_keeper_scene((PITCH_X - 16.0, GOAL_Y)), option)
+    engine, sc, future, shot = seen[0]
+    out = shot.outcome
+    _, source = event_trees._surviving_share(shot, *woodwork_bands(shot.aim, shot.sigma)[:2])
+    fed = np.unique(source[source >= 0])
+    light = int(fed[np.argmin(shot.weights[fed])])
+    keep = (out.off_target < 0.5) | (np.arange(len(shot.weights)) == light)
+    rows = {f: getattr(out, f)[keep] for f in out.__dataclass_fields__}
+    probe = replace(shot, paths=shot.paths[keep], weights=shot.weights[keep], outcome=replace(out, **rows),
+                    missed=shot.missed + float(shot.weights[~keep].sum()))  # fmt: skip
+    tree = original(engine, sc, future, probe)
+    wood = sum(m for name, *_, m in tree.loose if name == "woodwork")
+    assert 0 < wood <= shot.weights[light] * out.off_target[light] + 1e-12
+
+
+def test_each_woodwork_rebound_starts_where_and_when_its_path_meets_the_woodwork(monkeypatch):
+    """A 16 m shot at the post: each rebound starts at its own path's contact time, where that path is then."""
+    calls = []
+    hit_fn, from_deflection = event_trees.woodwork_hit, LooseBalls.from_deflection
+
+    def record_hit(y, z, v, cc):
+        hit = hit_fn(y, z, v, cc)
+        calls.append({"hit": hit})
+        return hit
+
+    def record_balls(paths, start, *args, **kwargs):
+        if calls and "start" not in calls[-1]:
+            calls[-1]["start"] = np.asarray(start, float)
+        return from_deflection(paths, start, *args, **kwargs)
+
+    monkeypatch.setattr(event_trees, "woodwork_hit", record_hit)
+    monkeypatch.setattr(LooseBalls, "from_deflection", staticmethod(record_balls))
+    trees = event_trees.EventTrees(TreeConstants())
+    shots = []
+    original = trees.shot_tree
+    trees.shot_tree = lambda engine, sc, future, shot: shots.append(shot) or original(engine, sc, future, shot)
+    option = Option("shot:placed", (GOAL_Y + 3.6, 0.5))
+    Engine(EngineConstants(), ValueModel(), trees).label_option(_keeper_scene((PITCH_X - 16.0, GOAL_Y)), option)
+    (call,) = calls
+    hit, start = call["hit"], call["start"]
+    assert hit.hit.any() and np.ptp(start) > 0
+    # Some shot path is at each contact point at that rebound's start time.
+    paths = shots[0].paths
+    for c, t in zip(hit.contact[hit.hit], start[hit.hit], strict=True):
+        at = np.stack([[np.interp(t, SAMPLE_TIMES, p[:, k]) for k in range(3)] for p in paths])
+        assert np.linalg.norm(at - c, axis=1).min() < 0.3
+
+
 def test_the_woodwork_takes_no_mass_that_no_path_carries_to_it():
     """A shot at the post with every off-target path taken out (their weight left as missed nodes): wide mass stays,
     but no surviving path crosses by the woodwork, so the woodwork gets none of it."""
@@ -599,6 +660,21 @@ def test_a_deflected_ball_bounces_off_the_post(end):
     assert bounced[:, 0].max() <= PITCH_X - reach + 0.05 and bounced[:, 0].min() >= reach - 0.05
     back = bounced[-1, 0] - bounced[10, 0]
     assert back * vx < 0  # it travels back into the pitch
+
+
+@pytest.mark.parametrize("end", ["far", "own"])
+def test_a_ball_running_along_the_goal_line_meets_the_post(end):
+    """A ball rolling parallel to the goal line inside the pitch, 0.10 m from the post axis (reach 0.17 m), never
+    crosses the line but still meets the post and comes back off it."""
+    consts, cc = EngineConstants(), ContactConstants()
+    x0 = PITCH_X - 0.10 if end == "far" else 0.10
+    at, v = [[x0, POST_Y[0] - 5.0, 0.0]], [[0.0, 15.0, 0.0]]
+    straight = deflected_paths(at, v, consts).pos[0]
+    assert straight[:, 1].max() > POST_Y[0] + 1.0 and np.ptp(straight[:, 0]) < 1e-6
+    bounced = deflected_paths(at, v, consts, cc).pos[0]
+    gap = np.sqrt((POST_RADIUS + BALL_RADIUS) ** 2 - 0.10**2)
+    assert bounced[:, 1].max() <= POST_Y[0] - gap + 0.05
+    assert bounced[-1, 1] < bounced[:, 1].max() - 0.5  # it travels back
 
 
 def test_deflection_table_matches_direct_integration():

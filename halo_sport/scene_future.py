@@ -64,10 +64,11 @@ def prefetch_times(future: SceneFuture, times) -> None:
 
 def tree_grid_bracket(t) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """For each time of ``t``, the tree-grid times below and above it and its weight on the one above; a time on the
-    grid has weight 0 and is its own lower time. One grid time is always the same float."""
-    x = np.maximum(np.asarray(t, float), 0.0) * TREE_TIMES_PER_S
-    k = np.floor(x + 1e-9)
-    w = np.where(x - k > 1e-9, x - k, 0.0)
+    grid has weight 0 and is its own lower time. One grid time is always the same float, and times that differ only
+    by float error (``0.3`` and ``3 * 0.1``) get the same bracket and weight."""
+    x = np.round(np.maximum(np.asarray(t, float), 0.0) * TREE_TIMES_PER_S, 6)
+    k = np.floor(x)
+    w = x - k
     return k / TREE_TIMES_PER_S, (k + 1) / TREE_TIMES_PER_S, w
 
 
@@ -81,18 +82,18 @@ class GridFuture:
     their scenes, so the branches share the scenes of the grid times and each keeps its own time."""
 
     future: SceneFuture
-    blends: dict[float, Scene] = field(default_factory=dict, repr=False)
+    blends: dict[tuple[float, float], Scene] = field(default_factory=dict, repr=False)
 
     def at(self, t: float) -> Scene:
         lo, hi, w = (float(v) for v in tree_grid_bracket(t))
         if w == 0.0:
             return self.future.at(lo)
-        if t not in self.blends:
+        if (lo, w) not in self.blends:
             a, b = self.future.at(lo), self.future.at(hi)
-            self.blends[t] = replace(
+            self.blends[lo, w] = replace(
                 a, attackers=_blend(a.attackers, b.attackers, w), defenders=_blend(a.defenders, b.defenders, w)
             )
-        return self.blends[t]
+        return self.blends[lo, w]
 
     @classmethod
     def prefetch_batch(cls, futures: list[GridFuture], times: list[np.ndarray]) -> None:
