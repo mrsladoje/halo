@@ -140,6 +140,46 @@ def held_share(speed, height, tc: TreeConstants) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# Mirror-paired strata
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def mirror_strata(mass: np.ndarray, n: int, lateral, ties=()) -> tuple[np.ndarray, np.ndarray]:
+    """``n`` equal-mass strata of the rows of ``mass`` that a reflection across the pitch's long axis maps onto the
+    reflected strata, and each stratum's index into its half (for its angle node).
+
+    The rows are walked by ``lateral`` (a signed offset that flips under the reflection) ascending for the strata in
+    the lower half of the mass, and by ``-lateral`` ascending for the upper half, so a reflected scene, whose order is
+    the other way round, picks the same physical rows. ``ties`` are reflection-invariant keys (most significant last)
+    for rows with equal ``lateral``; the array order breaks what remains."""
+    mass = np.asarray(mass, float)
+    lat = np.asarray(lateral, float)
+    index = np.arange(len(mass))
+    low, high = (n + 1) // 2, n // 2
+    up = np.lexsort((index, *ties, lat))
+    down = np.lexsort((index, *ties, -lat))
+    total = mass.sum()
+    if total <= 0:
+        return np.zeros(n, int), np.concatenate([np.arange(low), np.arange(high)])
+    u = (np.arange(n) + 0.5) / n * total
+
+    def walk(order, k):
+        cum = np.cumsum(mass[order])
+        return order[np.minimum(np.searchsorted(cum, u[:k], side="right"), len(mass) - 1)]
+
+    rows = np.concatenate([walk(up, low), walk(down, high)])
+    return rows, np.concatenate([np.arange(low), np.arange(high)])
+
+
+def side_sign(v_in: np.ndarray, ball: np.ndarray, body: np.ndarray) -> np.ndarray:
+    """``+1`` when the body is to the right of the ball's heading (seen from above), ``-1`` when to the left: the
+    sign a contact angle node takes, so a reflected contact turns the other way. ``+1`` for a body on the line."""
+    v, b, c = np.asarray(v_in, float), np.asarray(ball, float), np.asarray(body, float)
+    cross = v[..., 0] * (b[..., 1] - c[..., 1]) - v[..., 1] * (b[..., 0] - c[..., 0])
+    return np.where(cross >= 0.0, 1.0, -1.0)
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # Goalkeeper state machine
 # --------------------------------------------------------------------------------------------------------------------
 
@@ -1070,7 +1110,9 @@ class EventTrees:
                 legs = np.stack(
                     [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
                 )
-                v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
+                v_in = _velocity(path, ks)
+                # The angle node turns relative to the side the leg is on, so a reflected touch turns the other way.
+                v_out = leg_deflection(v_in, path[ks], legs, cc, nodes * side_sign(v_in, path[ks], legs))
                 def_contacts.append(path[ks])
                 def_v_out.append(v_out)
                 leg_slots.append((offset, offset + n_def))
@@ -1236,7 +1278,11 @@ class EventTrees:
             loose.append((name, lo, lo + len(b.mass), m))
 
         n = tc.deflection_samples
-        nodes = normal_nodes(n)
+        # Strata walk the shot paths by lateral offset (``mirror_strata``), so a reflected shot picks the reflected
+        # paths; a block's angle node is shared by the strata of both halves and turns relative to the blocker's side.
+        half_nodes = normal_nodes((n + 1) // 2)
+        end = shot.paths[:, -1]
+        path_keys = {"lateral": end[:, 1] - GOAL_Y, "ties": (end[:, 0], end[:, 2])}
 
         # Pre-collect all shot path indices that need futures across woodwork/blocked/parried so engine.futures runs ONCE!
         wood_y, wood_z, wood_m = woodwork_bands(shot.aim, shot.sigma)
@@ -1248,10 +1294,10 @@ class EventTrees:
         scale = np.where(carried > cap, cap / np.maximum(carried, 1e-300), 1.0)
         wood_m = np.where(fed, wood_m * scale[np.maximum(source, 0)], wood_m)
         wood = min(float(wood_m.sum()), off)
-        wood_pick = stratified_rows(wood_m, n) if wood > 1e-6 else None
+        wood_pick = mirror_strata(wood_m, n, wood_y - GOAL_Y, (wood_z,))[0] if wood > 1e-6 else None
 
         blocked = w * out.blocked
-        blk_pick = stratified_rows(blocked, n) if blocked.sum() > 1e-6 else None
+        blk_pick, blk_half = mirror_strata(blocked, n, **path_keys) if blocked.sum() > 1e-6 else (None, None)
 
         saved = w * out.saved
         parried = np.zeros_like(saved)
@@ -1266,7 +1312,7 @@ class EventTrees:
             settled.append(("held", float(saved[rows] @ held), keeper_kick))
             parried[rows] = saved[rows] * (1 - held)
             if parried.sum() > 1e-6:
-                parry_pick = stratified_rows(parried, n)
+                parry_pick = mirror_strata(parried, n, **path_keys)[0]
 
         all_shot_rows = []
         if wood_pick is not None:
@@ -1309,7 +1355,8 @@ class EventTrees:
                 [f.at(float(t)).defenders.pos[b] for f, t, b in zip(fut, t_k, out.blocker[pick], strict=True)]
             )
             v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
-            v_out = block_deflection(v_in, ball, bodies, tc.contacts, nodes)
+            angles = half_nodes[blk_half] * side_sign(v_in, ball, bodies)
+            v_out = block_deflection(v_in, ball, bodies, tc.contacts, angles)
             mass = float(blocked.sum())
             add(
                 "blocked",
@@ -1329,7 +1376,7 @@ class EventTrees:
             ball = out.save_at[pick]
             lateral = ball[:, 1] - gk[1]
             v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
-            dive = np.stack([np.zeros(n), np.where(lateral >= 0, 1.0, -1.0)], -1)
+            dive = np.stack([np.zeros(n), np.sign(lateral)], -1)
             v_out = parry_deflection(v_in, dive, tc.contacts)
             keepers = [
                 KeeperState(

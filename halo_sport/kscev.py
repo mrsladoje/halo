@@ -1665,7 +1665,7 @@ def normal_quantile(q) -> np.ndarray:
 _GH_QUANTILES = normal_cdf(GH_NODES)
 
 
-def truncated_nodes(centre, sigma, lo: float, hi: float) -> tuple[np.ndarray, np.ndarray]:
+def truncated_nodes(centre, sigma, lo, hi) -> tuple[np.ndarray, np.ndarray]:
     """The three-node quadrature of ``N(centre, sigma^2)`` restricted to ``[lo, hi]``: node positions ``(..., 3)`` at
     the ``GH_NODES`` quantiles of the truncated normal (they carry ``GH_WEIGHTS``), and the normal's mass inside the
     interval. Without truncation the nodes are ``centre + GH_NODES * sigma``."""
@@ -2199,6 +2199,19 @@ def off_target_nodes(aim: tuple[float, float], sigma: float) -> list[tuple[tuple
     zs, over = truncated_nodes(aim[1], sigma, GOAL_INNER_HEIGHT, math.inf)
     out += [((float(y), float(zs[1])), float(w * inside * over)) for y, w in zip(ys, GH_WEIGHTS, strict=True)]
     return out
+
+
+def _mirror_fair_pick(score: np.ndarray, aims: np.ndarray, origin: np.ndarray, scene: Scene) -> int:
+    """The best ``score``; exact ties (such as every aim blocked) go to the aim farthest across from the goalkeeper,
+    then the one on the shooter's side, then the lowest, so a reflected scene picks the reflected aim."""
+    tied = np.flatnonzero(score == score.max())
+    if len(tied) == 1:
+        return int(tied[0])
+    dfn = scene.defenders
+    gk_y = float(dfn.pos[np.argmax(dfn.is_gk), 1]) if dfn.is_gk.any() else GOAL_Y
+    y, z = aims[tied, 0], aims[tied, 1]
+    order = np.lexsort((tied, z, np.abs(y - origin[1]), -np.abs(y - gk_y)))
+    return int(tied[order[0]])
 
 
 def default_shot_aims() -> list[tuple[float, float]]:
@@ -3027,16 +3040,20 @@ class Engine:
             for aim, r in zip(aim_of, rows, strict=True)
         ]  # fmt: skip
         share = on_target_share(np.array(aim_of, float), np.array(spread))
-        pick = int(np.argmax(nominal.p * share))
+        pick = _mirror_fair_pick(nominal.p * share, np.array(aim_of, float), origin, scene)
         aim, launch, sigma, on_target = aim_of[pick], grid[int(rows[pick])], spread[pick], share[pick]
 
         # The spread over the goal plane: nodes inside the goal mouth, and nodes on the share off target.
         lo, hi = GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH
-        ys, inside = truncated_nodes(aim[0], sigma, lo, hi)
-        zs, _ = truncated_nodes(aim[1], sigma, -math.inf, GOAL_INNER_HEIGHT)
-        ys_l, mass_l = truncated_nodes(aim[0], sigma, -math.inf, lo)
-        ys_r, mass_r = truncated_nodes(aim[0], sigma, hi, math.inf)
-        zs_o, over = truncated_nodes(aim[1], sigma, GOAL_INNER_HEIGHT, math.inf)
+        # The five truncated quadratures in one call: inside, under the bar, left, right, over the bar.
+        nodes, masses = truncated_nodes(
+            np.array([aim[0], aim[1], aim[0], aim[0], aim[1]], float),
+            sigma,
+            np.array([lo, -math.inf, -math.inf, hi, GOAL_INNER_HEIGHT]),
+            np.array([hi, GOAL_INNER_HEIGHT, lo, math.inf, math.inf]),
+        )
+        ys, zs, ys_l, ys_r, zs_o = nodes
+        inside, _, mass_l, mass_r, over = (float(x) for x in masses)
         # 9 on-target nodes + 6 beside-post nodes + 3 over-bar nodes = 18 nodes (exact match to off_target_nodes).
         node_aims = np.empty((18, 2), float)
         node_w = np.empty(18, float)

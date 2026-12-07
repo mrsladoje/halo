@@ -859,3 +859,46 @@ def test_a_parried_shot_puts_the_keeper_where_and_when_he_saved_it(monkeypatch):
     for keeper, t_touch in keepers:
         assert keeper.dive_end >= t_touch - 1e-9
         assert keeper.landing[0] == pytest.approx(101.0)
+
+
+def _mirrored(scene: Scene) -> Scene:
+    def flip(team):
+        return replace(team, pos=team.pos * [1.0, -1.0] + [0.0, PITCH_Y], vel=team.vel * [1.0, -1.0])
+
+    return Scene(flip(scene.attackers), flip(scene.defenders), scene.passer, scene.offside_line)
+
+
+def _mirrored_option(option: Option) -> Option:
+    swap = {"curved:left": "curved:right", "curved:right": "curved:left"}
+    name = swap.get(option.ball_type, option.ball_type)
+    if option.aim is None:
+        return Option(name)
+    if option.ball_type.startswith("shot"):
+        return Option(name, (PITCH_Y - option.aim[0], option.aim[1]))  # a goal-mouth point (y, z)
+    return Option(name, (option.aim[0], PITCH_Y - option.aim[1]))
+
+
+def test_an_exactly_reflected_scene_gets_the_same_labels():
+    # With value grids symmetric across the pitch's long axis, P, V and C must not depend on which side play is on:
+    # contact strata take both angle signs and shot branches walk their paths by lateral offset both ways.
+    vm = ValueModel()
+    sym = ValueModel(*((g + g[:, ::-1]) / 2 for g in (vm.xt, vm.z_v, vm.z_c)))
+    engine = tree_engine(EngineConstants(), sym)
+    rng = np.random.default_rng(1)
+    for _ in range(4):
+        att = rng.uniform((50, 8), (100, 60), (11, 2))
+        dfn = rng.uniform((55, 8), (103, 60), (11, 2))
+        dfn[-1] = (103.5, GOAL_Y + rng.normal(0, 2))
+        scene = Scene(Team.build(att, rng.normal(0, 2, (11, 2))), Team.build(dfn, rng.normal(0, 2, (11, 2)), gk=10), 0)
+        options = [
+            Option("ground", tuple(att[1])),
+            Option("driven", tuple(att[2])),
+            Option("lofted:long", tuple(att[3])),
+            Option("curved:left", tuple(att[4])),
+            Option("shot:placed"),
+            Option("shot:power"),
+            Option("shot:placed", (36.0, 0.8)),
+        ]
+        a = np.array([[x.p, x.v, x.c, x.ev] for x in engine.label(scene, options)])
+        b = [[x.p, x.v, x.c, x.ev] for x in engine.label(_mirrored(scene), [_mirrored_option(o) for o in options])]
+        np.testing.assert_allclose(b, a, atol=1e-9)
