@@ -50,6 +50,7 @@ from halo_sport.movement import (
     SceneContext,
 )
 from halo_sport.movement_data import HZ, VEL_FRAMES, idsse_roster, last_owner, load_match, slot_offsets
+from halo_sport.oracle import fit_beta
 
 OUT = Path(__file__).parent / "fitted" / "value_shape.json"
 SHOT_WINDOW = 100  # frames at 10 Hz: 10 s
@@ -339,19 +340,14 @@ def cell_centred(x, y, counts) -> np.ndarray:
     return counts - mean[ix, iy]
 
 
-def fit_offset_logistic(x: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 50) -> tuple[float, float]:
-    """Intercept and slope of ``P(y) = sigmoid(c + offset + beta x)`` by Newton's method."""
-    z = np.column_stack([np.ones(len(x)), x])
-    w = np.zeros(2)
-    for _ in range(iters):
-        p = 1 / (1 + np.exp(-(z @ w + offset)))
-        grad = z.T @ (p - y)
-        hess = (z * (p * (1 - p))[:, None]).T @ z + 1e-9 * np.eye(2)
-        step = np.linalg.solve(hess, grad)
-        w -= step
-        if np.abs(step).max() < 1e-10:
-            break
-    return float(w[0]), float(w[1])
+def fit_shape(counts: np.ndarray, offset: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """``(intercept, beta)`` of ``logit P(y) = a + beta counts + offset`` (session C's damped Newton fit), after
+    refusing inputs that do not identify ``beta``."""
+    if not np.isfinite(offset).all():
+        raise ValueError(f"{int((~np.isfinite(offset)).sum())} offsets are not finite (log of a zero xT or PC)")
+    if np.std(counts) < 1e-9 or y.min() == y.max():
+        raise ValueError("beta is not identified: the centred counts or the outcomes are constant")
+    return fit_beta(counts, offset, y)
 
 
 def fit_source(rows: list[dict], source: str, xt: np.ndarray) -> dict:
@@ -360,12 +356,12 @@ def fit_source(rows: list[dict], source: str, xt: np.ndarray) -> dict:
     xv, yv = np.array([r["x"] for r in done]), np.array([r["y"] for r in done])
     db = np.array([r[f"db_{source}"] for r in done], float)
     pc = np.clip(np.array([r[f"pc_{source}"] for r in done]), 1e-6, 1.0)
-    c_v, beta_v = fit_offset_logistic(
+    c_v, beta_v = fit_shape(
         cell_centred(xv, yv, db), np.log(xt_at(xt, xv, yv) * pc), np.array([r["y_for"] for r in done], float)
     )
     xc, yc = np.array([r["x"] for r in lost]), np.array([r["y"] for r in lost])
     oop = np.array([r[f"oop_{source}"] for r in lost], float)
-    c_c, beta_c = fit_offset_logistic(
+    c_c, beta_c = fit_shape(
         cell_centred(PITCH_X - xc, PITCH_Y - yc, oop),
         np.log(xt_opp_at(xt, xc, yc)),
         np.array([r["y_against"] for r in lost], float),

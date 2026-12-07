@@ -17,18 +17,25 @@ import numpy as np
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import GroupKFold
+from threadpoolctl import threadpool_limits
 
 FOLDS = 5
 
 
 def out_of_fold(x: np.ndarray, y: np.ndarray, groups: np.ndarray, seed: int = 0) -> tuple[np.ndarray, list[float]]:
+    """Out-of-fold scores over ``FOLDS`` folds grouped by ``groups`` (fewer when there are fewer groups)."""
+    folds = min(FOLDS, len(np.unique(groups)))
+    if folds < 2:
+        raise ValueError(f"{len(np.unique(groups))} fold group: cross-validation needs at least 2")
     oof = np.zeros(len(y))
     fold_aucs = []
-    for train, test in GroupKFold(FOLDS).split(x, y, groups):
-        model = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, random_state=seed)
-        model.fit(x[train], y[train])
-        oof[test] = model.predict_proba(x[test])[:, 1]
-        fold_aucs.append(float(roc_auc_score(y[test], oof[test])))
+    # One OpenMP thread: on tables this small, the thread pool is about 40 times slower than one thread.
+    with threadpool_limits(1):
+        for train, test in GroupKFold(folds).split(x, y, groups):
+            model = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, random_state=seed)
+            model.fit(x[train], y[train])
+            oof[test] = model.predict_proba(x[test])[:, 1]
+            fold_aucs.append(float(roc_auc_score(y[test], oof[test])))
     return oof, fold_aucs
 
 
