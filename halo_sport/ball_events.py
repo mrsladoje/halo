@@ -136,6 +136,7 @@ def detect_contacts(track, frames=None) -> list[BallContact]:
             continue
         here = ball[f + step // 2, :2]
         d = np.linalg.norm(track.pos[f + step // 2] - here, axis=1)
+        d[track.team < 0] = np.nan
         if not np.isfinite(d).any() or np.nanmin(d) > CONTACT_RADIUS:
             continue
         out.append(BallContact(int(f), int(np.nanargmin(d)), ball[f + step // 2].copy(), v_in, v_out))
