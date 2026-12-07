@@ -1828,9 +1828,12 @@ def evaluate_passes(
 
     t_def = np.full((n_def, n, s), _NEVER)
     pi_def = np.zeros((n_def, n, s))
-    cut_thr = 1e-7 if score_floor is None else np.maximum(score_floor, 1e-7)
-    # Multi-stage defender evaluation on long paths: once clear_before drops below cut_thr
-    # (1e-7, or the option's exact branch-and-bound floor), skip evaluating defenders on its dead tail!
+    # Pruning uses only a proven bound: the caller's ``score_floor`` (a lower bound on the score of an evaluated
+    # launch of the same option) or, without one, a clear chance of exactly zero. A later sample's score is at most
+    # ``clear_before``, so a sample below the floor cannot hold the best arrival. Ties keep the first sample.
+    cut_thr = np.zeros(n) if score_floor is None else np.asarray(score_floor, float)
+    # Multi-stage defender evaluation on long paths: once clear_before is below cut_thr (or exactly zero), skip
+    # evaluating defenders on its dead tail.
     if s > 24 and n >= 8:
         stages = (0, 12, 24, 38, s)
         max_pi = np.zeros((n_def, n))
@@ -1847,7 +1850,8 @@ def evaluate_passes(
                 pi_def[dw_s, dr_s, dc_g] = _logistic(t_ball[0, dc_g] - td_s, consts.timing_scale)
             if k1 < s:
                 np.maximum(max_pi, pi_def[:, :, k0:k1].max(axis=2), out=max_pi)
-                dead_late = np.prod(1.0 - max_pi, axis=0) < cut_thr
+                clear_late = np.prod(1.0 - max_pi, axis=0)
+                dead_late = (clear_late < cut_thr) | (clear_late <= 0.0)
                 if dead_late.any():
                     def_rel[:, dead_late, k1:] = False
     else:
@@ -1861,7 +1865,7 @@ def evaluate_passes(
     clear_before = np.empty((n, s))
     clear_before[:, 0] = 1.0
     clear_before[:, 1:] = np.prod(1.0 - reach_before[:, :, :-1], axis=0)
-    clear_ok = clear_before >= (1e-7 if score_floor is None else np.maximum(score_floor[:, None], 1e-7))
+    clear_ok = (clear_before >= cut_thr[:, None]) & (clear_before > 0.0)
     def_has = def_rel.any(axis=0)
     def_in = np.nonzero(def_rel.any(axis=(1, 2)))[0]
     log_cap = 15.0 * consts.timing_scale

@@ -862,3 +862,14 @@ def test_one_reach_call_over_both_teams_gives_each_teams_own_times():
     np.testing.assert_array_equal(both[:2], reach_time(scene.attackers, points, 0.25))
     np.testing.assert_array_equal(both[2:], reach_time(scene.defenders, points, 0.25))
     assert (scene.attackers + scene.defenders).is_gk.tolist() == [False, False, False, False, True]
+
+
+def test_a_reception_too_unlikely_for_an_absolute_cutoff_still_takes_the_best_arrival(engine):
+    # Nine defenders stand along the lane, so the chance to get the ball past all of them is below 1e-7 everywhere.
+    # An absolute 1e-7 cutoff moved the arrival from 54.92 m at 2.70 s back to 40.52 m at 1.35 s.
+    defenders = [(21 + 3.5 * i, 34 + (-1) ** i * 0.25) for i in range(9)] + [(96.0, 29.0), (97.0, 38.0)]
+    scene = _scene([(20.0, 34.0), (55.0, 34.0)], defenders)
+    label = engine.label_option(scene, Option("ground", (55.0, 34.0)))
+    assert label.receiver == 1
+    assert label.arrival_time == pytest.approx(2.7)
+    assert label.arrival[0] == pytest.approx(54.9177, abs=1e-3)
