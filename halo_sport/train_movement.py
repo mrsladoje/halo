@@ -121,10 +121,9 @@ class TorchNet(torch.nn.Module):
         q = split(q_in @ self.p(f"{name}.wq") + self.p(f"{name}.bq"))
         k = split(kv_in @ self.p(f"{name}.wk") + self.p(f"{name}.bk"))
         v = split(kv_in @ self.p(f"{name}.wv") + self.p(f"{name}.bv"))
-        scores = q @ k.transpose(-1, -2) / math.sqrt(dh)
-        if mask is not None:
-            scores = scores.masked_fill(~mask.unsqueeze(-3), -1e30)
-        out = (torch.softmax(scores, dim=-1) @ v).transpose(-2, -3)
+        out = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, attn_mask=None if mask is None else mask.unsqueeze(-3)
+        ).transpose(-2, -3)
         return out.reshape(out.shape[:-2] + (width,)) @ self.p(f"{name}.wo") + self.p(f"{name}.bo")
 
     def _ff(self, x, name):
@@ -267,6 +266,8 @@ def torch_rollout_at(
 def compiled_step(shapes: int = ROLLOUT_SHAPES):
     """``torch_step`` compiled for fixed shapes, with ``time_left`` passed as a tensor so its value does not
     recompile; the arguments of ``torch_rollout_at`` that use it."""
+    # one graph per row count, batch size and pacing; the default limit of 8 falls back to eager mid-run
+    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 128)
     step = torch.compile(torch_step, dynamic=False)
 
     def run(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, time_left: float | None = None):
@@ -457,7 +458,7 @@ def horizon_loss(
     return total, nll.detach() * has, mu.detach(), logp.detach(), real, valid
 
 
-def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int = 0) -> dict:
+def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int = 0, rollout=None) -> dict:
     """Inner-validation scores at horizons 1, 2, 3 and 4 s: mixture NLL per player, and the displacement error of
     the most likely mode against static and constant-velocity baselines (detected players only)."""
     net.eval()
@@ -470,7 +471,7 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
                 part = w.take(slice(lo, lo + batch))
                 h_idx = torch.full((len(part),), idx, device=part.pos.device)
                 _, nll, mu, logp, real, valid = horizon_loss(
-                    net, part, h_idx, vis, reaction, False, 0.0, weighted=False
+                    net, part, h_idx, vis, reaction, False, 0.0, weighted=False, rollout=rollout
                 )
                 top = mu[torch.arange(len(part)), logp.argmax(-1)]
                 err = torch.linalg.norm(top - real, dim=-1)
@@ -525,18 +526,19 @@ def train(args) -> None:
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = max(1, min(len(tr), args.epoch_size) // args.batch)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs * steps_per_epoch)
-    rollout = compiled_step() if args.compile else None
+    rollout = compiled_step() if args.compile in ("step", "all") else None
+    fwd = torch.compile(net, dynamic=False) if args.compile == "all" else net
     best, best_state, bad_epochs, history = float("inf"), None, 0, []
     start = time.time()
     for epoch in range(args.epochs):
         perm = torch.randperm(len(tr), device=device)[: steps_per_epoch * args.batch]
-        losses = []
+        loss_sum = torch.zeros((), device=device)
         for s in range(steps_per_epoch):
             idx = perm[s * args.batch : (s + 1) * args.batch]
             batch = mirror_batch(tr.take(idx), torch.rand(len(idx), device=device) < 0.5)
             h_idx = torch.randint(1, N_FUTURE, (len(idx),), device=device)
             loss, *_ = horizon_loss(
-                net, batch, h_idx, vis, args.reaction, epoch < args.wta_epochs, args.vel_weight, args.mean_weight,
+                fwd, batch, h_idx, vis, args.reaction, epoch < args.wta_epochs, args.vel_weight, args.mean_weight,
                 rollout=rollout,
             )  # fmt: skip
             opt.zero_grad()
@@ -544,15 +546,15 @@ def train(args) -> None:
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
             sched.step()
-            losses.append(float(loss.detach()))
-        scores = evaluate(net, va, vis, args.reaction)
-        events = evaluate(net, va_event, vis, args.reaction)
+            loss_sum += loss.detach()
+        scores = evaluate(net, va, vis, args.reaction, rollout=rollout)
+        events = evaluate(net, va_event, vis, args.reaction, rollout=rollout)
         nll = float(np.mean([v["nll_per_player"] for v in scores.values()]))
         fde13 = float(np.mean([scores[h]["fde_model_mean"] for h in ("1s", "2s", "3s")]))
         event13 = float(np.mean([events[h]["fde_model"] for h in ("1s", "2s", "3s")]))
         val = {"nll": nll, "fde": fde13, "event": event13}[args.select]
         history.append({
-            "epoch": epoch, "train_loss": float(np.mean(losses)), "val_nll": nll, "fde_2s": scores["2s"]["fde_model"],
+            "epoch": epoch, "train_loss": float(loss_sum) / steps_per_epoch, "val_nll": nll, "fde_2s": scores["2s"]["fde_model"],
             "fde_mean_1_3s": fde13, "event_fde_mode_1_3s": event13, "minutes": (time.time() - start) / 60,
         })  # fmt: skip
         _say(json.dumps(history[-1]))
@@ -605,6 +607,7 @@ def train(args) -> None:
                 "patience",
                 "seed",
                 "tau_obs",
+                "compile",
             )
         },  # fmt: skip
         "minutes": (time.time() - start) / 60,
@@ -650,7 +653,10 @@ def main() -> None:
     )
     t.add_argument("--patience", type=int, default=3)
     t.add_argument("--seed", type=int, default=0)
-    t.add_argument("--compile", type=int, choices=(0, 1), default=0, help="compile the rollout step (same numbers)")
+    t.add_argument(
+        "--compile", choices=("none", "step", "all"), default="none",
+        help="compile the rollout step (the same numbers) or also the network (fp32 rounding differs)",
+    )  # fmt: skip
     t.add_argument("--val-limit", type=int, default=0)
     t.add_argument("--train", nargs="*")
     t.add_argument("--val", nargs="*")
