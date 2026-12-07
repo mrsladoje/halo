@@ -854,7 +854,7 @@ class EventTrees:
         v_line = _velocity(path0, k_line)
 
         # Woodwork: the part of the off-target spread that crosses within reach of a post or the bar, each cell keeping
-        # only what no blocker or keeper touched: the surviving share of the off-target path crossing nearest to it.
+        # only what no blocker or keeper touched: the surviving share of an off-target path crossing near it.
         wood_y, wood_z, wood_m = woodwork_bands(shot.aim, shot.sigma)
         wood_m = wood_m * _surviving_share(shot, wood_y, wood_z)
         wood = min(float(wood_m.sum()), off)
@@ -935,11 +935,12 @@ class EventTrees:
 
 
 def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> np.ndarray:
-    """For each goal-line point ``(y, z)``: the untouched share (``off_target``) of the shot's off-target path whose
-    crossing is nearest to it; 1 when no path crosses off target."""
+    """For each goal-line point ``(y, z)`` by the woodwork: the untouched share (``off_target``) of the shot's
+    off-target path whose crossing is nearest to it, when one crosses within the woodwork's reach plus the spread
+    ``sigma`` of it; 0 where none does, so mass no path can carry there never hits the woodwork."""
     paths = shot.paths
     if shot.outcome is None or not len(paths):
-        return np.ones(len(ys))
+        return np.zeros(len(ys))
     over = paths[..., 0] >= PITCH_X
     k1 = np.maximum(np.argmax(over, axis=1), 1)
     rows = np.arange(len(paths))
@@ -950,9 +951,10 @@ def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> np.nd
         (np.abs(cross[:, 1] - GOAL_Y) > GOAL_INNER_HALF_WIDTH) | (cross[:, 2] > GOAL_INNER_HEIGHT)
     )
     if not wide.any():
-        return np.ones(len(ys))
+        return np.zeros(len(ys))
     gap = np.hypot(cross[wide, 1][None] - np.asarray(ys)[:, None], cross[wide, 2][None] - np.asarray(zs)[:, None])
-    return shot.outcome.off_target[wide][np.argmin(gap, axis=1)]
+    near = gap.min(axis=1) <= POST_RADIUS + BALL_RADIUS + shot.sigma
+    return np.where(near, shot.outcome.off_target[wide][np.argmin(gap, axis=1)], 0.0)
 
 
 def _keeper_kick_cost(scene: Scene, model: ValueModel) -> float:

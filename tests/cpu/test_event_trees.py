@@ -2,6 +2,7 @@
 
 import math
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -237,6 +238,33 @@ def test_the_woodwork_takes_only_the_mass_nobody_touched():
     assert share(blocked, "blocked") > 0.5
     # The old tree gave the woodwork the whole wide mass left (0.022 here), about 3.5 times this bound.
     assert woodwork(blocked) < 1.1 * woodwork(free) * (1 - share(blocked, "blocked"))
+
+
+def test_the_woodwork_takes_no_mass_that_no_path_carries_to_it():
+    """A shot at the post with every off-target path taken out (their weight left as missed nodes): wide mass stays,
+    but no surviving path crosses by the woodwork, so the woodwork gets none of it."""
+    option = Option("shot:placed", (GOAL_Y + 3.6, 0.5))
+    trees = event_trees.EventTrees(TreeConstants())
+    seen = []
+    original = trees.shot_tree
+
+    def record(engine, sc, future, shot):
+        seen.append((engine, sc, future, shot))
+        return original(engine, sc, future, shot)
+
+    trees.shot_tree = record
+    Engine(EngineConstants(), ValueModel(), trees).label_option(_keeper_scene((PITCH_X - 16.0, GOAL_Y)), option)
+    engine, sc, future, shot = seen[0]
+    out = shot.outcome
+    keep = out.off_target < 0.5
+    gone = float(shot.weights[~keep].sum())
+    assert gone > 0.05
+    rows = {f: getattr(out, f)[keep] for f in out.__dataclass_fields__}
+    probe = replace(shot, paths=shot.paths[keep], weights=shot.weights[keep], outcome=replace(out, **rows),
+                    missed=shot.missed + gone)  # fmt: skip
+    tree = original(engine, sc, future, probe)
+    assert sum(m for name, m, _ in tree.settled if name == "wide") > 0.05
+    assert not any(name == "woodwork" for name, *_ in tree.loose)
 
 
 def test_keeper_state_machine_and_get_up_delay():
