@@ -62,6 +62,9 @@ MIN_SPREAD = 0.1
 # is read from rollouts at these sigma points (no noise, then +-1 on each axis).
 SIGMA_POINTS = np.array([[0.0, 0.0], [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
 OBS_NOISE = 0.15  # m, the tracking error added to every predicted position's covariance (DEFAULT)
+# Ŝ(t) reports a player's velocity as his predicted displacement from t - VEL_HALF_S (the frame at most) to
+# t + VEL_HALF_S over that time, so the kinematics' braking at a knot goal does not show as a stop (DEFAULT).
+VEL_HALF_S = 0.25
 _REACH_SLACK = 1e-6
 _BISECT_ROUNDS = 12
 
@@ -743,7 +746,8 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     """Compute and cache ``Ŝ(t)`` for every future and each of its ``times``, with one batched reach check per group
     of futures that share a scene and engine constants (a reaction time changes the reach model). A player the pitch
     or reach check moves at ``t`` or at ``t - DT`` gets the velocity of his checked positions: the backward difference
-    over ``DT`` (from the frame when ``t <= DT``)."""
+    over ``DT`` (from the frame when ``t <= DT``); every other player the velocity over ``VEL_HALF_S`` either side of
+    ``t``."""
     groups: dict[tuple[int, int], list[tuple[PlannedFuture, float]]] = {}
     for f, ts in zip(futures, times, strict=True):
         for t in ts:
@@ -762,7 +766,11 @@ def _prefetch_group(rows: list[tuple[PlannedFuture, float]]) -> None:
     free = np.stack([r[0] for r in raw]).reshape(-1, 2)
     t_of = np.repeat([t for _, t in rows], n)
     who = np.tile(np.arange(n), len(rows))
-    vel = np.stack([r[1] for r in raw]).reshape(-1, 2)
+    lo = [max(t - VEL_HALF_S, 0.0) for _, t in rows]
+    span = np.repeat([t + VEL_HALF_S - a for (_, t), a in zip(rows, lo, strict=True)], n)
+    ahead = np.concatenate([f.raw(t + VEL_HALF_S)[0] for f, t in rows])
+    behind = np.concatenate([f.raw(a)[0] for (f, _), a in zip(rows, lo, strict=True)])
+    vel = (ahead - behind) / span[:, None]
     t_prev = np.maximum(t_of - DT, 0.0)
     prev_free = np.concatenate([f.raw(max(t - DT, 0.0))[0] for f, t in rows])
     prev_free = np.where((t_prev > 0.0)[:, None], prev_free, team.pos[who])

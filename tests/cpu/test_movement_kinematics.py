@@ -264,3 +264,27 @@ def test_a_future_extends_its_rollout_from_its_last_state(monkeypatch):
         np.testing.assert_array_equal(short.raw(t)[0], full.raw(t)[0])
         np.testing.assert_array_equal(short.raw(t)[1], full.raw(t)[1])
     assert starts == [21, 35, 49]  # a 1.0 s plan holds 21 steps; each call extends from the last one
+
+
+def test_the_reported_velocity_spans_a_brief_stop_in_the_track():
+    """A jogger whose rolled-out track pauses for 0.2 s (as the kinematics brake at a knot goal): Ŝ(t) reports his
+    displacement over ``VEL_HALF_S`` either side of ``t``, so the pause does not show as a stop."""
+    consts = EngineConstants(reaction=0.0)
+    scene = Scene(_team([[40.0, 34.0]], [[2.0, 0.0]]), _team([[80.0, 20.0]], [[0.0, 0.0]]), 0)
+    goal = np.zeros((1, len(KNOTS), 2, 2))
+    goal[0, :, 0] = (48.0, 34.0)
+    goal[0, :, 1] = (80.0, 20.0)
+    future = plan_futures(scene, goal, np.ones((1, len(KNOTS), 2)), np.zeros((1, 2), bool), consts, 4.0)[0]
+    t_track = np.arange(len(future.track_pos)) * DT
+    x = 40.0 + 2.0 * (t_track - np.clip(t_track - 1.0, 0.0, 0.2))  # 2 m/s, paused from 1.0 s to 1.2 s
+    future.track_pos[:, 0] = np.column_stack([x, np.full(len(x), 34.0)])
+    future.track_vel[:, 0] = np.column_stack([np.gradient(x, DT), np.zeros(len(x))])
+    future.track_vel[(t_track > 1.0 + 1e-9) & (t_track < 1.2 - 1e-9), 0] = 0.0
+    h = mv.VEL_HALF_S
+    for t in (0.8, 1.05, 1.1, 1.15, 1.4):
+        got = future.at(t).attackers
+        np.testing.assert_allclose(got.pos[0], future.raw(t)[0][0])  # the reach check leaves him alone
+        want = (future.raw(t + h)[0][0] - future.raw(t - h)[0][0]) / (2 * h)
+        np.testing.assert_allclose(got.vel[0], want, atol=1e-9)
+    assert np.linalg.norm(future.raw(1.1)[1][0]) == 0.0
+    np.testing.assert_allclose(future.at(1.1).attackers.vel[0], (1.2, 0.0), atol=1e-9)  # 0.6 m in 0.5 s
