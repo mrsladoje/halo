@@ -27,6 +27,7 @@ from halo_sport.kscev import (
     PassPlan,
     Scene,
     Team,
+    _SIM_DT,
     _logistic,
     _reach_one_capped,
     defender_can_play,
@@ -2550,23 +2551,33 @@ def _can_be_at(team: Team, who: np.ndarray, pts: np.ndarray, t: np.ndarray, reac
     d_back = np.where(tau_rem <= t_acc, 0.5 * acc * tau_rem * tau_rem, vmax * tau_rem - 0.5 * vmax * vmax / acc)
     min_along = np.where(tau <= t_b, speed * tau - 0.5 * dec * tau * tau, 0.5 * speed * speed / dec - d_back)
     at_drift = np.hypot(disp[:, 0], disp[:, 1]) <= 0.005 + 1e-6
-    return np.where(tau <= 0.0, at_drift, (~moving) | (along >= min_along - 0.005 - 1e-6))
+    # Fixed-time occupancy in two dimensions: the controller changes the velocity by at most max(acc, dec) per second
+    # (one change per step, applied before the step's move), plus an instant drop of any speed above top speed. So
+    # after n steps the player is within A dt^2 n (n + 1) / 2 + excess tau of his unaccelerated drift point.
+    n_steps = np.ceil(tau / _SIM_DT - 1e-9)
+    a_max = np.maximum(acc, dec)
+    excess = np.maximum(speed - vmax, 0.0)
+    reach_2d = a_max * _SIM_DT * _SIM_DT * n_steps * (n_steps + 1) / 2 + excess * tau + 0.005 + 1e-6
+    off_drift = disp - v0 * tau[:, None]
+    in_reach = np.hypot(off_drift[:, 0], off_drift[:, 1]) <= reach_2d
+    return np.where(tau <= 0.0, at_drift, ((~moving) | (along >= min_along - 0.005 - 1e-6)) & in_reach)
 
 
-def _best_between_sample_chase(
-    dfn: Team,
-    d: int,
-    xy: np.ndarray,
-    z: np.ndarray,
-    t_ball: np.ndarray,
-    seg_ks: np.ndarray,
-    score_of_k: np.ndarray,
-    consts: EngineConstants,
-) -> tuple[float, tuple[float, float], float] | None:
-    """Best strictly-interior chase point ``(score, (x, y), t)`` for defender ``d`` on ball segments ``(k - 1, k)``
-    with ``k in seg_ks`` (both endpoints on pitch, ``k >= 1``), or ``None`` when none is playable and reachable."""
-    if len(seg_ks) == 0:
-        return None
+# Interior points tried on each ball segment between samples (on top of the closest approaches), and the refinement
+# rounds around the segment's least reach margin when none of them is a contact.
+_SEGMENT_GRID = 8
+_SEGMENT_REFINE = 2
+
+
+def _segment_points(a, dp, dt, t0, us, za, dz):
+    pts = a + us[:, None] * dp
+    return pts, za + us * dz, t0 + us * dt
+
+
+def _segment_contacts(dfn: Team, d: int, xy, z, t_ball, seg_ks, consts: EngineConstants):
+    """Candidate contact points of defender ``d`` strictly inside the ball segments ``(k - 1, k)``, ``k in seg_ks``:
+    the closest approaches to his drift and post-reaction positions and an even grid. Returns per point its
+    segment's sample ``k``, ``u``, position, time, and the segment geometry ``(a, dp, dt, t0, za, dz)`` per ``k``."""
     a, b = xy[seg_ks - 1], xy[seg_ks]
     dp = b - a
     dt = t_ball[seg_ks] - t_ball[seg_ks - 1]
@@ -2579,32 +2590,18 @@ def _best_between_sample_chase(
     t0 = t_ball[ks - 1]
     za, dz = z[ks - 1], z[ks] - z[ks - 1]
     p_def, v_def = dfn.pos[d], dfn.vel[d]
-    # Two interior candidates per segment: closest approach to defender drift, and perpendicular projection from
-    # post-reaction position. Both coincide for a stationary defender.
     r_drift = a - (p_def + v_def * t0[:, None])
     dr = dp - v_def * dt[:, None]
     dr2 = dr[:, 0] * dr[:, 0] + dr[:, 1] * dr[:, 1]
     u_drift = -(r_drift[:, 0] * dr[:, 0] + r_drift[:, 1] * dr[:, 1]) / np.maximum(dr2, 1e-12)
     r_perp = a - (p_def + v_def * np.minimum(t0, consts.reaction)[:, None])
     u_perp = -(r_perp[:, 0] * dp[:, 0] + r_perp[:, 1] * dp[:, 1]) / dp2
-    us = np.concatenate([u_drift, u_perp])
-    idx = np.tile(np.arange(len(ks)), 2)
+    grid = np.arange(1, _SEGMENT_GRID + 1) / (_SEGMENT_GRID + 1)
+    n = len(ks)
+    us = np.concatenate([u_drift, u_perp, np.repeat(grid[None], n, 0).ravel()])
+    seg = np.concatenate([np.arange(n), np.arange(n), np.repeat(np.arange(n), _SEGMENT_GRID)])
     inside = (us > 1e-6) & (us < 1.0 - 1e-6)
-    if not inside.any():
-        return None
-    us, idx = us[inside], idx[inside]
-    pts = a[idx] + us[:, None] * dp[idx]
-    z_pts = za[idx] + us * dz[idx]
-    t_pts = t0[idx] + us * dt[idx]
-    who = np.full(len(us), d, int)
-    heights = playable_heights(np.full(len(us), bool(dfn.is_gk[d])), in_own_box(pts[:, 0], pts[:, 1]), consts)
-    ok = (z_pts <= heights) & (reach_time_pairs(dfn, who, pts, consts.reaction) <= t_pts + 1e-9)
-    ok &= _can_be_at(dfn, who, pts, t_pts, consts.reaction)
-    if not ok.any():
-        return None
-    scores = score_of_k[ks[idx]]
-    best = int(np.argmax(np.where(ok, scores, -1.0)))
-    return float(scores[best]), (float(pts[best, 0]), float(pts[best, 1])), float(t_pts[best])
+    return seg[inside], us[inside], (ks, a, dp, dt, t0, za, dz)
 
 
 def contest_players(
@@ -2734,80 +2731,85 @@ def contest_players_batch(
                 out.append(Contest(1, d, best_sample[1], best_sample[2]))
         results[j] = out
 
-    # Batch all between-sample candidates into ONE reach_time_pairs + _can_be_at call
+    # Between-sample contacts: every job's candidates in one reach_time_pairs + _can_be_at call per round. A segment
+    # with no contact among its candidates is searched again around its least reach margin.
     if mid_jobs:
-        m_who, m_pts, m_z, m_t, m_scores, m_spans = [], [], [], [], [], []
-        cur = 0
-        for job_idx, (j, d, xy, z, t_ball, seg_ks, scores, best_sample, out) in enumerate(mid_jobs):
-            a, b = xy[seg_ks - 1], xy[seg_ks]
-            dp = b - a
-            dt = t_ball[seg_ks] - t_ball[seg_ks - 1]
-            dp2 = dp[:, 0] * dp[:, 0] + dp[:, 1] * dp[:, 1]
-            moving = (dt > 1e-12) & (dp2 > 1e-12)
-            if not moving.any():
-                m_spans.append((cur, cur))
-                continue
-            ks = seg_ks[moving]
-            a, dp, dt, dp2 = a[moving], dp[moving], dt[moving], dp2[moving]
-            t0 = t_ball[ks - 1]
-            za, dz = z[ks - 1], z[ks] - z[ks - 1]
-            p_def, v_def = dfn.pos[d], dfn.vel[d]
-            r_drift = a - (p_def + v_def * t0[:, None])
-            dr = dp - v_def * dt[:, None]
-            dr2 = dr[:, 0] * dr[:, 0] + dr[:, 1] * dr[:, 1]
-            u_drift = -(r_drift[:, 0] * dr[:, 0] + r_drift[:, 1] * dr[:, 1]) / np.maximum(dr2, 1e-12)
-            r_perp = a - (p_def + v_def * np.minimum(t0, consts.reaction)[:, None])
-            u_perp = -(r_perp[:, 0] * dp[:, 0] + r_perp[:, 1] * dp[:, 1]) / dp2
-            us = np.concatenate([u_drift, u_perp])
-            idx_seg = np.tile(np.arange(len(ks)), 2)
-            inside = (us > 1e-6) & (us < 1.0 - 1e-6)
-            if not inside.any():
-                m_spans.append((cur, cur))
-                continue
-            us, idx_seg = us[inside], idx_seg[inside]
-            pts = a[idx_seg] + us[:, None] * dp[idx_seg]
-            z_pts = za[idx_seg] + us * dz[idx_seg]
-            t_pts = t0[idx_seg] + us * dt[idx_seg]
-            heights = playable_heights(np.full(len(us), bool(dfn.is_gk[d])), in_own_box(pts[:, 0], pts[:, 1]), consts)
-            z_ok = z_pts <= heights
-            if not z_ok.any():
-                m_spans.append((cur, cur))
-                continue
-            pts, t_pts, sc_pts = pts[z_ok], t_pts[z_ok], scores[ks[idx_seg[z_ok]]]
-            m_who.append(np.full(len(pts), d, int))
-            m_pts.append(pts)
-            m_t.append(t_pts)
-            m_scores.append(sc_pts)
-            m_spans.append((cur, cur + len(pts)))
-            cur += len(pts)
-
-        if cur > 0:
-            all_mw = np.concatenate(m_who)
-            all_mp = np.concatenate(m_pts)
-            all_mt = np.concatenate(m_t)
-            all_ms = np.concatenate(m_scores)
-            all_ok = (reach_time_pairs(dfn, all_mw, all_mp, consts.reaction) <= all_mt + 1e-9) & _can_be_at(
-                dfn, all_mw, all_mp, all_mt, consts.reaction
-            )
-            for (j, d, _, _, _, _, _, best_sample, out), (lo_m, hi_m) in zip(mid_jobs, m_spans, strict=True):
-                best_mid = None
-                if hi_m > lo_m and all_ok[lo_m:hi_m].any():
-                    ok_s = all_ok[lo_m:hi_m]
-                    sc_s = all_ms[lo_m:hi_m]
-                    best_i = int(np.argmax(np.where(ok_s, sc_s, -1.0)))
-                    p_best = all_mp[lo_m + best_i]
-                    best_mid = (float(sc_s[best_i]), (float(p_best[0]), float(p_best[1])), float(all_mt[lo_m + best_i]))
-                pick = (
-                    best_sample
-                    if (best_mid is None or (best_sample is not None and best_sample[0] >= best_mid[0]))
-                    else best_mid
+        jobs = []
+        for _j, d, xy, z, t_ball, seg_ks, scores, best_sample, out in mid_jobs:
+            found = _segment_contacts(dfn, d, xy, z, t_ball, seg_ks, consts)
+            jobs.append((d, scores, best_sample, out, found))
+        # Round 0 evaluates the start candidates; each later round, refined points of segments without a contact.
+        cand = [None if f is None else (f[0], f[1]) for *_, f in jobs]
+        best_mid: list[tuple[float, tuple[float, float], float] | None] = [None] * len(jobs)
+        for rnd in range(_SEGMENT_REFINE + 1):
+            who_l, pts_l, t_l, spans, keep = [], [], [], [], []
+            cur = 0
+            for i, (d, _, _, _, found) in enumerate(jobs):
+                if found is None or cand[i] is None or len(cand[i][0]) == 0:
+                    spans.append((cur, cur))
+                    keep.append(None)
+                    continue
+                seg, us = cand[i]
+                ks, a, dp, dt, t0, za, dz = found[2]
+                pts, z_pts, t_pts = _segment_points(a[seg], dp[seg], dt[seg], t0[seg], us, za[seg], dz[seg])
+                heights = playable_heights(
+                    np.full(len(us), bool(dfn.is_gk[d])), in_own_box(pts[:, 0], pts[:, 1]), consts
                 )
-                if pick is not None:
-                    out.append(Contest(1, d, pick[1], pick[2]))
-        else:
-            for _, d, _, _, _, _, _, best_sample, out in mid_jobs:
-                if best_sample is not None:
-                    out.append(Contest(1, d, best_sample[1], best_sample[2]))
+                z_ok = z_pts <= heights
+                seg, us, pts, t_pts = seg[z_ok], us[z_ok], pts[z_ok], t_pts[z_ok]
+                keep.append((seg, us, pts, t_pts))
+                who_l.append(np.full(len(pts), d, int))
+                pts_l.append(pts)
+                t_l.append(t_pts)
+                spans.append((cur, cur + len(pts)))
+                cur += len(pts)
+            if cur == 0:
+                break
+            all_w, all_p, all_t = np.concatenate(who_l), np.concatenate(pts_l), np.concatenate(t_l)
+            margin = reach_time_pairs(dfn, all_w, all_p, consts.reaction) - all_t
+            all_ok = (margin <= 1e-9) & _can_be_at(dfn, all_w, all_p, all_t, consts.reaction)
+            for i, (_, scores, _, _, found) in enumerate(jobs):
+                lo, hi = spans[i]
+                cand[i] = None
+                if hi <= lo:
+                    continue
+                seg, us, pts, t_pts = keep[i]
+                ks, a, dp, dt, t0, za, dz = found[2]
+                ok = all_ok[lo:hi]
+                if ok.any():
+                    sc = scores[ks[seg]]
+                    # Best score; among equal scores the earliest contact.
+                    order = np.lexsort((t_pts, -np.where(ok, sc, -1.0)))
+                    b = int(order[0])
+                    hit = (float(sc[b]), (float(pts[b, 0]), float(pts[b, 1])), float(t_pts[b]))
+                    if best_mid[i] is None or hit[0] > best_mid[i][0]:
+                        best_mid[i] = hit
+                if rnd == _SEGMENT_REFINE:
+                    continue
+                # Refine each segment without a contact around its least margin, when the margin is within the
+                # segment's duration.
+                m = margin[lo:hi]
+                found_seg = np.zeros(len(ks), bool)
+                found_seg[seg[ok]] = True
+                step = 1.0 / ((_SEGMENT_GRID + 1) * (_SEGMENT_GRID + 1) ** rnd)
+                new_seg, new_us = [], []
+                for g in np.unique(seg):
+                    if found_seg[g]:
+                        continue
+                    in_g = np.flatnonzero(seg == g)
+                    c = in_g[int(np.argmin(m[in_g]))]
+                    if m[c] > dt[g]:
+                        continue
+                    u = us[c] + step * (np.arange(1, _SEGMENT_GRID + 1) / (_SEGMENT_GRID + 1) * 2.0 - 1.0)
+                    u = u[(u > 1e-6) & (u < 1.0 - 1e-6)]
+                    new_seg.append(np.full(len(u), g))
+                    new_us.append(u)
+                if new_seg:
+                    cand[i] = (np.concatenate(new_seg), np.concatenate(new_us))
+        for (d, _, best_sample, out, _), mid in zip(jobs, best_mid, strict=True):
+            pick = best_sample if (mid is None or (best_sample is not None and best_sample[0] >= mid[0])) else mid
+            if pick is not None:
+                out.append(Contest(1, d, pick[1], pick[2]))
 
     return results
 

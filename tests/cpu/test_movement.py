@@ -580,3 +580,37 @@ def test_pass_futures_reuse_an_encoding_only_for_unchanged_inputs_and_roll_out_w
     np.testing.assert_array_equal(
         positions(PassFutures(other, late, reused.context)), positions(PassFutures(mine, late, reused.context))
     )
+
+
+def test_a_defender_who_touches_a_fast_pass_between_samples_after_the_closest_approach_contests_it():
+    # A 25 m/s ground pass sampled every 50 ms. At the closest approach (0.525 s) the standing defender needs
+    # 0.525071 s, but at 0.5279 s he needs only 0.526518 s: a real contact the two-projection search missed.
+    att = Team.build([(40.0, 34.0), (65.0, 34.0)])
+    t = SAMPLE_TIMES[:21]
+    path = np.column_stack([40 + 25 * t, np.full(21, 34.0), np.zeros(21)])
+    intercept = np.zeros(21)
+    intercept[11] = 0.25
+    scene = Scene(att, Team.build([(53.125, 34.68925)]), 0)
+    got = contest_players(scene, path, np.arange(21), intercept, 1, 20, CONSTS)
+    chase = [c for c in got if c.side == 1]
+    assert len(chase) == 1
+    assert 0.525 < chase[0].until < 0.55
+    t_hit = chase[0].until
+    assert reach_time_pairs(scene.defenders, np.array([0]), np.array([chase[0].point]), 0.0)[0] <= t_hit + 1e-9
+
+
+def test_a_defender_cannot_be_assigned_a_sideways_point_out_of_his_two_dimensional_reach():
+    # Running at 8 m/s along x, he would have to be 1.936 m off his drift line at 0.7 s; braking and turning at
+    # 7 m/s^2 in 50 ms steps reaches at most 1.8425 m.
+    dfn = Team.build([[40.0, 34.0]], [[8.0, 0.0]])
+    end = np.array([43.886, 34.9])
+    t = SAMPLE_TIMES[:15]
+    path = np.column_stack([end[0] - 20 * (0.7 - t), np.full(15, end[1]), np.zeros(15)])
+    scene = Scene(Team.build([path[0, :2], end]), dfn, 0)
+    mass = np.zeros(15)
+    mass[-1] = 0.99
+    got = contest_players(scene, path, np.arange(15), mass, 1, 14, EngineConstants(reaction=0.0))
+    for c in got:
+        if c.side == 1:
+            off = np.asarray(c.point) - (dfn.pos[0] + c.until * dfn.vel[0])
+            assert np.hypot(*off) <= 7 * 0.05 * 0.05 * 14 * 15 / 2 + 0.005 + 1e-6
