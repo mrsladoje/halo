@@ -818,8 +818,10 @@ class EventTrees:
         k_line = int(np.argmax(path0[:, 0] >= PITCH_X)) if (path0[:, 0] >= PITCH_X).any() else N_SAMPLES - 1
         v_line = _velocity(path0, k_line)
 
-        # Woodwork: the part of the off-target spread that crosses within reach of a post or the bar.
+        # Woodwork: the part of the off-target spread that crosses within reach of a post or the bar, each cell keeping
+        # only what no blocker or keeper touched: the surviving share of the off-target path crossing nearest to it.
         wood_y, wood_z, wood_m = woodwork_bands(shot.aim, shot.sigma)
+        wood_m = wood_m * _surviving_share(shot, wood_y, wood_z)
         wood = min(float(wood_m.sum()), off)
         if wood > 1e-6:
             pick = stratified_rows(wood_m, n)
@@ -895,6 +897,27 @@ class EventTrees:
             keeper = every.keeper[race.point_row[i]]
             shot_p[i] = rebound_shot_p(future.at(t), race.points[i : i + 1], race.times[i : i + 1], keeper, consts)[0]
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
+
+
+def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> np.ndarray:
+    """For each goal-line point ``(y, z)``: the untouched share (``off_target``) of the shot's off-target path whose
+    crossing is nearest to it; 1 when no path crosses off target."""
+    paths = shot.paths
+    if shot.outcome is None or not len(paths):
+        return np.ones(len(ys))
+    over = paths[..., 0] >= PITCH_X
+    k1 = np.maximum(np.argmax(over, axis=1), 1)
+    rows = np.arange(len(paths))
+    p0, p1 = paths[rows, k1 - 1], paths[rows, k1]
+    f = np.clip((PITCH_X - p0[:, 0]) / np.maximum(p1[:, 0] - p0[:, 0], 1e-9), 0, 1)[:, None]
+    cross = p0 + f * (p1 - p0)
+    wide = over.any(axis=1) & (
+        (np.abs(cross[:, 1] - GOAL_Y) > GOAL_INNER_HALF_WIDTH) | (cross[:, 2] > GOAL_INNER_HEIGHT)
+    )
+    if not wide.any():
+        return np.ones(len(ys))
+    gap = np.hypot(cross[wide, 1][None] - np.asarray(ys)[:, None], cross[wide, 2][None] - np.asarray(zs)[:, None])
+    return shot.outcome.off_target[wide][np.argmin(gap, axis=1)]
 
 
 def _keeper_kick_cost(scene: Scene, model: ValueModel) -> float:

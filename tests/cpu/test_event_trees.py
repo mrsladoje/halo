@@ -187,6 +187,41 @@ def test_a_shot_reads_the_engine_future_and_each_rebound_its_own_time_and_keeper
     assert len(dives) > 1
 
 
+def _shot_tree(scene, option):
+    trees = event_trees.EventTrees(TreeConstants())
+    seen = []
+    original = trees.shot_tree
+
+    def record(engine, sc, future, shot):
+        tree = original(engine, sc, future, shot)
+        seen.append(tree)
+        return tree
+
+    trees.shot_tree = record
+    Engine(EngineConstants(), ValueModel(), trees).label_option(scene, option)
+    return seen[0]
+
+
+def test_the_woodwork_takes_only_the_mass_nobody_touched():
+    """A shot at the post through a blocker: the woodwork branch keeps only the share the blocker leaves."""
+    option = Option("shot:placed", (GOAL_Y + 3.6, 0.5))
+    shooter = (PITCH_X - 16.0, GOAL_Y)
+    free = _shot_tree(_keeper_scene(shooter), option)
+    lane = (PITCH_X - 12.0, GOAL_Y + 0.9)
+    blocked = _shot_tree(_keeper_scene(shooter, defenders=[lane]), option)
+
+    def woodwork(tree):
+        return sum(m for name, *_, m in tree.loose if name == "woodwork")
+
+    def share(tree, name):
+        return sum(m for nm, *_, m in tree.loose if nm == name) + sum(m for nm, m, _ in tree.settled if nm == name)
+
+    assert woodwork(free) > 0.02
+    assert share(blocked, "blocked") > 0.5
+    # The old tree gave the woodwork the whole wide mass left (0.022 here), about 3.5 times this bound.
+    assert woodwork(blocked) < 1.1 * woodwork(free) * (1 - share(blocked, "blocked"))
+
+
 def test_keeper_state_machine_and_get_up_delay():
     consts = EngineConstants()
     keeper = KeeperState((104.0, GOAL_Y), 2.0, consts, t_up=0.9)
