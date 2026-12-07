@@ -175,9 +175,9 @@ def _shot_with_futures(monkeypatch, distance):
         plans.extend(ps)
         return [Recorded(sc) for _ in ps]
 
-    def rebound(sc, points, times, keeper, consts):
-        calls.append((len(points), float(times[0]), keeper))
-        return np.full(len(points), 0.2)
+    def rebound(eng, sc, point, t, keeper):
+        calls.append((np.shape(point), float(t), keeper))
+        return 0.2
 
     monkeypatch.setattr(event_trees, "rebound_shot_p", rebound)
     trees = event_trees.EventTrees(TreeConstants(held=(-20.0, 0.0, 0.0)))
@@ -191,7 +191,7 @@ def test_a_shot_reads_the_engine_future_and_each_rebound_its_own_time_and_keeper
     label, plans, reads, calls = _shot_with_futures(monkeypatch, 14.0)
     assert label.fail_modes["saved"] > 0.3
     assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
-    assert calls and all(n == 1 for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
+    assert calls and all(n == (2,) for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
     # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1
@@ -201,10 +201,27 @@ def test_a_close_shot_reads_the_engine_future_too(monkeypatch):
     """From 10 m the shot also asks for its future, and its parried balls each keep their own dive."""
     _, plans, reads, calls = _shot_with_futures(monkeypatch, 10.0)
     assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
-    assert calls and all(n == 1 for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
+    assert calls and all(n == (2,) for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
     # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1
+
+
+def test_a_rebound_shot_scores_as_the_engine_scores_a_shot_from_there():
+    """A rebound won 10 m out is the engine's placed shot from that point, with the nearest attacker as shooter; a
+    keeper still down from his dive lies where he landed and comes late."""
+    engine = Engine(EngineConstants())
+    point = (PITCH_X - 10.0, GOAL_Y + 1.0)
+    scene = _keeper_scene((60.0, 30.0), attackers=[(PITCH_X - 12.0, GOAL_Y)], keeper=(PITCH_X - 0.5, GOAL_Y))
+    shooter = _keeper_scene(point, attackers=[(60.0, 30.0)], keeper=(PITCH_X - 0.5, GOAL_Y))
+    standard = engine.label_option(shooter, Option("shot:placed")).p
+    assert event_trees.rebound_shot_p(engine, scene, point, 1.0, None) == pytest.approx(standard, abs=1e-12)
+    keeper = KeeperState((PITCH_X - 0.5, GOAL_Y), -2.0, EngineConstants(), 1.0)
+    down = event_trees.rebound_shot_p(engine, scene, point, keeper.free_time - 0.3, keeper)
+    landed = replace(shooter.defenders, pos=shooter.defenders.pos.copy())
+    landed.pos[-1] = keeper.landing
+    assert down == pytest.approx(engine.shot_p(replace(shooter, defenders=landed), keeper_delay=0.3), abs=1e-9)
+    assert down > standard
 
 
 def _shot_tree(scene, option):

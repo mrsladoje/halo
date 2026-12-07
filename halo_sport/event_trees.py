@@ -34,8 +34,6 @@ from halo_sport.contacts import (
 from halo_sport.kscev import (
     BALL_RADIUS,
     DT_SAMPLE,
-    GH_WEIGHTS,
-    GOAL_HALF_WIDTH,
     GOAL_INNER_HALF_WIDTH,
     GOAL_INNER_HEIGHT,
     GOAL_VALUE,
@@ -53,14 +51,10 @@ from halo_sport.kscev import (
     Team,
     ValueModel,
     _logistic,
-    calibrated_p,
-    evaluate_shots,
-    execution_spread,
     in_own_box,
     keeper_need_time,
     playable_heights,
     reach_time_pairs,
-    truncated_nodes,
     xt_opp_at,
 )
 from halo_sport.scene_future import FrameFuture, SceneFuture
@@ -75,8 +69,6 @@ _NEVER = 1e6
 _PRUNE_MARGIN = 4.0
 RACE_POINTS = 2
 # A rebound shot: the speed of a placed shot and the height it crosses the goal line, aimed 0.6 m inside a post.
-REBOUND_SPEED = 21.0
-REBOUND_AIM_Z = 0.4
 REBOUND_RANGE = 35.0
 _erf = np.vectorize(math.erf)
 
@@ -515,54 +507,26 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def rebound_shot_p(scene: Scene, points, times, keeper: KeeperState | None, consts: EngineConstants) -> np.ndarray:
-    """The engine's shot ``P`` from each point against ``scene`` and the keeper's state at each time: a placed shot
-    at the better low corner, averaged over the lateral execution error, through the shot calibration map. Points
-    beyond ``REBOUND_RANGE`` get 0."""
-    pts = np.atleast_2d(np.asarray(points, float))
-    times = np.asarray(times, float)
-    out = np.zeros(len(pts))
-    dist = np.hypot(PITCH_X - pts[:, 0], GOAL_Y - pts[:, 1])
-    near = np.flatnonzero((dist <= REBOUND_RANGE) & (pts[:, 0] < PITCH_X - 0.5))
-    if not len(near):
-        return out
-    if keeper is not None and scene.defenders.is_gk.any():
-        dfn = scene.defenders
-        pos = dfn.pos.copy()
-        if keeper.phase(float(np.median(times[near]))) != "normal":
-            pos[np.argmax(dfn.is_gk)] = keeper.landing
-        scene = Scene(scene.attackers, replace(dfn, pos=pos), scene.passer)
-    inner = GOAL_HALF_WIDTH - 0.6
-    sigma = np.array([execution_spread("shot:placed", d, REBOUND_SPEED, False, consts) for d in dist[near]])
-    aims, owners, weights = [], [], []
-    for corner in (GOAL_Y - inner, GOAL_Y + inner):
-        # The lateral spread: the share wide of the posts in closed form, the rest on nodes inside them.
-        ys, inside = truncated_nodes(
-            np.full(len(near), corner), sigma, GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH
-        )
-        for k, w in enumerate(GH_WEIGHTS):
-            aims.append(np.stack([np.full(len(near), PITCH_X), ys[:, k]], -1))
-            owners.append(np.arange(len(near)) + (0 if corner < GOAL_Y else len(near)))
-            weights.append(w * inside)
-    aim = np.concatenate(aims)
-    origin = np.tile(pts[near], (len(aims), 1))
-    span = aim - origin
-    length = np.hypot(span[:, 0], span[:, 1])
-    # Straight paths that run 2 m past the line, sampled every 0.05 s at the rebound speed.
-    s_max = int(np.ceil((length.max() + 2.0) / REBOUND_SPEED / DT_SAMPLE)) + 1
-    along = np.minimum(SAMPLE_TIMES[:s_max][None] * REBOUND_SPEED, length[:, None] + 2.0)
-    unit = span / np.maximum(length, 1e-9)[:, None]
-    paths = np.empty((len(aim), s_max, 3))
-    paths[..., :2] = origin[:, None] + along[..., None] * unit[:, None]
-    paths[..., 2] = 0.2 + (REBOUND_AIM_Z - 0.2) * np.minimum(along / np.maximum(length, 1e-9)[:, None], 1.0)
+def rebound_shot_p(engine: Engine, scene: Scene, point, time: float, keeper: KeeperState | None) -> float:
+    """The engine's shot ``P`` (``Engine.shot_p``) from ``point`` against ``scene`` at ``time``: our player nearest
+    to the point shoots from it, and a keeper still down from a dive lies where he landed and comes late by the time
+    he needs to get up. A point beyond ``REBOUND_RANGE`` of the goal, or on the line, gets 0."""
+    point = np.asarray(point, float)
+    if np.hypot(PITCH_X - point[0], GOAL_Y - point[1]) > REBOUND_RANGE or point[0] >= PITCH_X - 0.5:
+        return 0.0
+    att = scene.attackers
+    shooter = int(np.argmin(np.linalg.norm(att.pos - point, axis=1)))
+    pos = att.pos.copy()
+    pos[shooter] = point
+    dfn = scene.defenders
     delay = 0.0
-    if keeper is not None:
-        t_shot = np.tile(times[near], len(aims))
-        delay = np.maximum(0.0, keeper.free_time - t_shot) if keeper.dives else 0.0
-    p = evaluate_shots(scene, paths, consts, keeper_delay=delay).p * np.concatenate(weights)
-    per_corner = np.bincount(np.concatenate(owners), weights=p, minlength=2 * len(near)).reshape(2, -1)
-    out[near] = [calibrated_p(float(x), consts.shot_p_map) for x in per_corner.max(axis=0)]
-    return out
+    if keeper is not None and dfn.is_gk.any():
+        if keeper.phase(time) != "normal":
+            gk_pos = dfn.pos.copy()
+            gk_pos[np.argmax(dfn.is_gk)] = keeper.landing
+            dfn = replace(dfn, pos=gk_pos)
+        delay = max(0.0, keeper.free_time - time) if keeper.dives else 0.0
+    return engine.shot_p(Scene(replace(att, pos=pos), dfn, shooter), keeper_delay=delay)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -937,7 +901,7 @@ class EventTrees:
         for i in np.flatnonzero(race.p_us > 1e-6):
             t = float(race.times[i])
             keeper = every.keeper[race.point_row[i]]
-            shot_p[i] = rebound_shot_p(future.at(t), race.points[i : i + 1], race.times[i : i + 1], keeper, consts)[0]
+            shot_p[i] = rebound_shot_p(engine, future.at(t), race.points[i], t, keeper)
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
 
 

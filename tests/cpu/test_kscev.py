@@ -48,7 +48,7 @@ from halo_sport.kscev import (
     place_paths,
     reach_time,
     reach_time_pairs,
-    shot_node_path,
+    shot_node_paths,
     simulate_reach_time,
     spread_launches,
     truncated_nodes,
@@ -228,8 +228,8 @@ def test_lofted_ball_into_space_can_be_received_after_its_second_bounce(engine):
 def test_shot_at_the_keeper_is_saved_more_often(engine):
     scene = _keeper_scene((90.0, GOAL_Y))
     ball = BALL_TYPES["shot:placed"]
-    at_body = engine._shot_paths(ball, scene.ball, (GOAL_Y, 0.5))[1][:1]
-    aside = engine._shot_paths(ball, scene.ball, (GOAL_Y + 3.0, 0.5))[1][:1]
+    at_body = engine._shot_paths(ball, scene.ball, [(GOAL_Y, 0.5)])[2][:1]
+    aside = engine._shot_paths(ball, scene.ball, [(GOAL_Y + 3.0, 0.5)])[2][:1]
     assert (
         evaluate_shots(scene, at_body, engine.consts).saved[0] > evaluate_shots(scene, aside, engine.consts).saved[0]
     )
@@ -313,8 +313,9 @@ def test_a_spread_node_crosses_at_the_height_it_asks_for(aim_z):
     """A node above the bar never borrows a low path: its path crosses the line at its own height."""
     consts = EngineConstants()
     origin = np.array([PITCH_X - 20.0, GOAL_Y])
-    path = shot_node_path("shot:placed", 20.0, origin, (GOAL_Y + 1.0, aim_z), consts)
-    assert path is not None
+    paths, found = shot_node_paths("shot:placed", 20.0, origin, [(GOAL_Y + 1.0, aim_z)], consts)
+    assert found[0]
+    path = paths[0]
     k = int(np.argmax(path[:, 0] >= PITCH_X))
     f = (PITCH_X - path[k - 1, 0]) / (path[k, 0] - path[k - 1, 0])
     crossing = path[k - 1] + f * (path[k] - path[k - 1])
@@ -324,7 +325,8 @@ def test_a_spread_node_crosses_at_the_height_it_asks_for(aim_z):
 
 def test_a_node_no_launch_reaches_is_a_miss_not_a_goal():
     consts = EngineConstants()
-    assert shot_node_path("shot:placed", 18.0, np.array([PITCH_X - 30.0, GOAL_Y]), (GOAL_Y, 40.0), consts) is None
+    _, found = shot_node_paths("shot:placed", 18.0, np.array([PITCH_X - 30.0, GOAL_Y]), [(GOAL_Y, 40.0)], consts)
+    assert not found[0]
 
 
 def test_the_spread_above_the_bar_never_scores():
