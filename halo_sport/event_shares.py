@@ -38,7 +38,7 @@ from halo_sport.event_trees import (
     TreeConstants,
     clearance_features,
 )
-from halo_sport.fit_event_trees import idsse_shots, kick_row
+from halo_sport.fit_event_trees import first_touch, idsse_shots, kick_row, touch_threshold
 from halo_sport.kscev import (
     GOAL_Y,
     PITCH_X,
@@ -187,41 +187,43 @@ def kept_from(poss: list[Possession], k: int, team: int) -> int:
     return last
 
 
-def failed_passes(match_id: str, track: td.Tracking) -> list[FailedPass]:
-    """Every unsuccessful pass with a next possession. A pass whose possession ends in a restart went out of play;
+def failed_passes(match_id: str, track: td.Tracking, touch_threshold: float | None) -> list[FailedPass]:
+    """The real passes that take the engine's failure tree, and what followed each.
+
+    With ``touch_threshold`` (the check): a contact is a defender's verified touch (``fit_event_trees.first_touch``),
+    the event the engine's interception models, and the passes are every unsuccessful pass and every completed pass a
+    defender touched first. Without it (the earlier rule, reported for reference): a contact is a defender within
+    reach (``first_reach``), on unsuccessful passes only. A pass whose possession ends in a restart went out of play;
     the others count only when the next possession starts within ``NEXT_WITHIN_S`` in the same period."""
     consts = load_fitted_constants()
     poss = possessions(match_id, track)
+
+    def contact_in(p: Possession, start: int, end: int) -> int | None:
+        them = 1 - p.team
+        if touch_threshold is None:
+            return first_reach(track, start, end, them, p.attack_sign, consts)
+        return first_touch(track, start, end, them, p.attack_sign, consts, touch_threshold)
+
+    outcomes = ("successful", "unsuccessful") if touch_threshold is not None else ("unsuccessful",)
     out = []
     for i, p in enumerate(poss):
-        if p.end_type != "pass" or p.pass_outcome != "unsuccessful" or i + 1 >= len(poss):
+        if p.end_type != "pass" or p.pass_outcome not in outcomes or i + 1 >= len(poss):
             continue
         nxt = poss[i + 1]
         them = 1 - p.team
-        if p.interruption_after in OUT_OF_PLAY:
-            last = _on_pitch_until(track, p.frame_end + 1, nxt.frame_start)
-            contact = first_reach(track, p.frame_end + 1, last, them, p.attack_sign, consts)
+        if p.pass_outcome == "unsuccessful" and p.interruption_after in OUT_OF_PLAY:
+            contact = contact_in(p, p.frame_end + 1, _on_pitch_until(track, p.frame_end + 1, nxt.frame_start))
             features = measured_contact(track, contact, them, p.attack_sign) if contact is not None else None
-            out.append(
-                FailedPass(
-                    match_id,
-                    p.frame_end,
-                    p.player,
-                    True,
-                    False,
-                    None,
-                    False,
-                    None,
-                    True if contact is not None else None,
-                    features,
-                )
-            )
+            cleared = True if contact is not None else None
+            out.append(FailedPass(match_id, p.frame_end, p.player, True, False, None, False, None, cleared, features))
             continue
         if p.interruption_after or (nxt.frame_start - p.frame_end) / track.fps > NEXT_WITHIN_S:
             continue
         if track.period[nxt.frame_start] != track.period[p.frame_end]:
             continue
-        contact = first_reach(track, p.frame_end + 1, nxt.frame_start, them, p.attack_sign, consts)
+        contact = contact_in(p, p.frame_end + 1, nxt.frame_start)
+        if p.pass_outcome == "successful" and contact is None:
+            continue
         clean = None
         if contact is not None:
             kept = kept_from(poss, i + 1, them) if nxt.team == them else contact
@@ -544,17 +546,26 @@ SHOT_GRID = {
 }
 
 
-def _pass_job(args) -> list[tuple[dict, list[dict]]]:
-    match_id, tcs, spec = args
+def _pass_job(args) -> tuple[list[tuple[dict, list[dict]]], list[tuple[dict, list[dict]]]]:
+    """One match: the passes and their shares under the touch rule (the check) and under the earlier nearness rule;
+    each pass is simulated once."""
+    match_id, tcs, spec, threshold = args
     track = gm.track(match_id)
     rps = {(rp.frame, rp.passer): rp for rp in td.skillcorner_passes(match_id, track) if usable(track, rp)}
-    rows = []
-    for fp in failed_passes(match_id, track):
-        rp = rps.get((fp.frame, fp.passer))
-        sims = simulate_pass(fp, rp, tcs, spec) if rp is not None else None
-        if sims is not None:
-            rows.append((asdict(fp), sims))
-    return rows
+    sims: dict[tuple[int, int], list[dict] | None] = {}
+
+    def rows(fps: list[FailedPass]) -> list[tuple[dict, list[dict]]]:
+        out = []
+        for fp in fps:
+            key = (fp.frame, fp.passer)
+            if key not in sims:
+                rp = rps.get(key)
+                sims[key] = simulate_pass(fp, rp, tcs, spec) if rp is not None else None
+            if sims[key] is not None:
+                out.append((asdict(fp), sims[key]))
+        return out
+
+    return rows(failed_passes(match_id, track, threshold)), rows(failed_passes(match_id, track, None))
 
 
 def _shot_job(args) -> list[tuple[dict, list[dict]]]:
@@ -631,15 +642,17 @@ def simulate(
     pass_spec: str | None,
     shot_spec: str | None,
     workers: int,
-) -> tuple[list, list]:
-    """Every calibration failed pass (SkillCorner) with its shares under each of ``pass_tcs``, and every failed shot
-    (IDSSE) under each of ``shot_tcs``."""
+) -> tuple[list, list, list]:
+    """Every calibration pass (SkillCorner) that takes the failure tree under the touch rule, the same under the
+    earlier nearness rule, each with its shares under each of ``pass_tcs``, and every failed shot (IDSSE) under each
+    of ``shot_tcs``."""
+    threshold = touch_threshold()
     with ProcessPoolExecutor(workers) as ex:
-        pass_jobs = [(m, pass_tcs, pass_spec) for m in td.SC_CALIBRATION]
+        pass_jobs = [(m, pass_tcs, pass_spec, threshold) for m in td.SC_CALIBRATION]
         shot_jobs = [(m, shot_tcs, shot_spec) for m in td.IDSSE_MATCHES]
-        passes = [r for rows in ex.map(_pass_job, pass_jobs) for r in rows]
+        both = list(ex.map(_pass_job, pass_jobs))
         shots = [r for rows in ex.map(_shot_job, shot_jobs) for r in rows]
-    return passes, shots
+    return [r for touch, _ in both for r in touch], [r for _, near in both for r in near], shots
 
 
 def _grid(base: TreeConstants, grid: dict[str, tuple]) -> list[TreeConstants]:
@@ -653,7 +666,7 @@ def refit(pass_spec: str | None, shot_spec: str | None, workers: int) -> tuple[d
     matches. Returns them and the score of every grid point."""
     base = TreeConstants.fitted()
     pass_tcs, shot_tcs = _grid(base, PASS_GRID), _grid(base, SHOT_GRID)
-    passes, shots = simulate(pass_tcs, shot_tcs, pass_spec, shot_spec, workers)
+    passes, _, shots = simulate(pass_tcs, shot_tcs, pass_spec, shot_spec, workers)
     fitted: dict = {}
     report: dict = {}
     for kind, grid, tcs, names in (
@@ -787,8 +800,8 @@ def main(argv=None) -> None:
     if args.fit_clearance:
         bare = replace(TreeConstants.fitted(), clearance=None)
         with ProcessPoolExecutor(args.workers) as ex:
-            jobs = [(m, [bare], args.future) for m in td.SC_CALIBRATION]
-            contacts = [(r, s[0]) for rows in ex.map(_pass_job, jobs) for r, s in rows]
+            jobs = [(m, [bare], args.future, touch_threshold()) for m in td.SC_CALIBRATION]
+            contacts = [(r, s[0]) for touch, _ in ex.map(_pass_job, jobs) for r, s in touch]
         logit, report = fit_clearance(contacts)
         (args.out / "clearance_fit.json").write_text(json.dumps(report, indent=1))
         data = json.loads(FITTED.read_text())
@@ -796,9 +809,10 @@ def main(argv=None) -> None:
         FITTED.write_text(json.dumps(data, indent=1) + "\n")
         _say(f"clearance fit: {json.dumps(report)} ({time.time() - start:.0f}s)")
     tc = TreeConstants.fitted()
-    passes, shots = simulate([tc], [tc], args.future, args.shot_future, args.workers)
-    passes, shots = [(r, s[0]) for r, s in passes], [(r, s[0]) for r, s in shots]
+    passes, near, shots = simulate([tc], [tc], args.future, args.shot_future, args.workers)
+    passes, near, shots = [(r, s[0]) for r, s in passes], [(r, s[0]) for r, s in near], [(r, s[0]) for r, s in shots]
     shares = summarize(passes, shots)
+    nearness = {k: v for k, v in summarize(near, []).items() if k in PASS_SHARES}
     path = args.out / "event_shares.json"
     path.write_text(
         json.dumps(
@@ -807,6 +821,9 @@ def main(argv=None) -> None:
                 "shot_future": args.shot_future or "frame",
                 "tree_constants": asdict(tc),
                 "shares": shares,
+                "pass_contact_rule": "a defender's verified touch on every pass (fit_event_trees.first_touch); chosen "
+                "after both rules' shares were seen, as the event the engine's interception models",
+                "pass_shares_nearness_on_failed_passes": nearness,
                 "shot_branches": branch_diagnostics(shots),
                 "passes": passes,
                 "shots": shots,
@@ -822,6 +839,10 @@ def main(argv=None) -> None:
         _say(
             f"  {name}: simulated {s['simulated']:.3f}, measured {s['measured_k']}/{s['measured_n']} "
             f"CI [{lo:.3f}, {hi:.3f}] {state}"
+        )
+    for name, s in nearness.items():
+        _say(
+            f"  {name} (nearness on failed passes): measured {s['measured_k']}/{s['measured_n']}, simulated {s['simulated']}"
         )
 
 
