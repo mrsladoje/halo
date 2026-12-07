@@ -255,12 +255,31 @@ def test_a_loose_ball_that_touches_the_crossbar_is_no_goal():
     assert zs[bar].min() - (POST_RADIUS + BALL_RADIUS) / 8 == pytest.approx(GOAL_INNER_HEIGHT)
 
 
+def test_a_loose_ball_runs_on_until_it_leaves_the_pitch():
+    """A ball deflected towards the side line crosses it after 3 s, with nobody near: it goes out, not stops."""
+    consts = EngineConstants()
+    scene = _scene([(20.0, 10.0), (15.0, 5.0)], [(10.0, 10.0), (5.0, GOAL_Y)], def_gk=1)
+    paths = deflected_paths([[50.0, 40.0, 0.0]], [[0.0, 12.0, 0.0]], consts)
+    i_out = np.argmax(paths.pos[0, :, 1] > 68.0)
+    assert SAMPLE_TIMES[min(i_out, len(SAMPLE_TIMES) - 1)] > 2.4
+    race = loose_ball_race(FrameFuture(scene), LooseBalls.from_deflection(paths, [1.0], [1.0], False), consts)
+    assert list(race.exit_line) == ["side_line"] and race.exit_mass.sum() > 0.9
+
+
+def test_a_fast_ball_runs_on_past_the_horizon_until_it_rests():
+    paths = deflected_paths([[10.0, 34.0, 0.0]], [[30.0, 0.0, 0.0]], EngineConstants())
+    assert paths.pos.shape[1] > len(SAMPLE_TIMES) and paths.speed[0, len(SAMPLE_TIMES) - 1] > 5.0
+    assert paths.speed[0, -1] < paths.speed[0, len(SAMPLE_TIMES) - 1] / 2
+    steps = np.linalg.norm(np.diff(paths.pos[0], axis=0), axis=1)
+    assert steps.max() < 30.0 * 0.05 + 1e-6  # no jump where one lookup joins the next
+
+
 def test_deflection_table_matches_direct_integration():
     consts = EngineConstants()
     v = np.array([[12.0, 3.0, 4.0], [20.0, 0.0, -2.0], [5.0, -5.0, 0.0]])
     at = np.array([[50.0, 30.0, 1.0], [60.0, 20.0, 1.5], [10.0, 10.0, 0.0]])
     table = deflected_paths(at, v, consts)
-    two_s = SAMPLE_TIMES <= 2.0 + 1e-9
+    two_s = np.flatnonzero(SAMPLE_TIMES <= 2.0 + 1e-9)
     for i in range(len(v)):
         speed = np.linalg.norm(v[i])
         elev = math.degrees(math.atan2(v[i, 2], math.hypot(*v[i, :2])))

@@ -27,6 +27,7 @@ from halo_sport.contacts import (
     leg_deflection,
     normal_nodes,
     parry_deflection,
+    run_on,
     stratified_rows,
     woodwork_hit,
 )
@@ -65,9 +66,9 @@ from halo_sport.kscev import (
 from halo_sport.scene_future import FrameFuture, SceneFuture
 
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
-# The race reads a loose ball every 0.15 s for 2.4 s after the contact; a ball nobody has reached by then goes to the
-# team first at its last point.
-RACE_SAMPLES = np.arange(0, 49, 3)
+# The race reads a loose ball every 0.15 s for 2.4 s after the contact, then every 0.5 s to 5 s and every 1 s to
+# 15 s; a ball nobody has reached by its last point goes to the team first there.
+RACE_SAMPLES = np.concatenate([np.arange(0, 48, 3), np.arange(48, 100, 10), np.arange(100, 301, 20)])
 _NEVER = 1e6
 # A player is raced to a point only if his lower-bound reach time is within this many timing scales of the ball
 # (an arrival chance above about 1e-3).
@@ -317,10 +318,11 @@ class LooseBalls:
     @classmethod
     def from_deflection(cls, paths: DeflectedPaths, start, mass, last_us: bool, keeper=None) -> LooseBalls:
         start = np.asarray(start, float)
-        m = len(paths.pos)
+        m, length = paths.pos.shape[:2]
+        # A path shorter than the race holds its last point (every batch has the same race columns).
         return cls(
-            paths.pos[:, RACE_SAMPLES],
-            start[:, None] + SAMPLE_TIMES[RACE_SAMPLES][None],
+            paths.pos[:, np.minimum(RACE_SAMPLES, length - 1)],
+            start[:, None] + RACE_SAMPLES[None] * DT_SAMPLE,
             start,
             np.asarray(mass, float),
             np.full(m, last_us),
@@ -750,18 +752,9 @@ class EventTrees:
                     True,
                 )
             )
-            # Nobody plays it at the arrival: the ball runs on along its own path.
-            ahead = np.minimum(arrival + RACE_SAMPLES, N_SAMPLES - 1)
-            parts.append(
-                LooseBalls(
-                    path[ahead][None],
-                    SAMPLE_TIMES[ahead][None],
-                    np.array([SAMPLE_TIMES[arrival]]),
-                    np.array([masses[2]]),
-                    np.array([True]),
-                    [None],
-                )
-            )
+            # Nobody plays it at the arrival: the ball runs on along its own path until it rests.
+            own = run_on(DeflectedPaths(path[arrival:][None], placed.speed[row, arrival:][None]), consts)
+            parts.append(LooseBalls.from_deflection(own, [SAMPLE_TIMES[arrival]], [masses[2]], True))
             balls += parts
             spans.append((start_row, start_row + 2 * n_def + 1))
             start_row += 2 * n_def + 1

@@ -41,6 +41,10 @@ LEG_SIDE = 0.25
 TABLE_SPEEDS = np.arange(0.0, 37.0, 1.0)
 TABLE_ELEVATIONS = np.arange(-30.0, 71.0, 5.0)
 TABLE_HEIGHTS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5])
+# A loose ball runs on past the table's horizon until it is slower than REST_SPEED (m/s), for at most ROLL_ON more
+# horizons.
+REST_SPEED = 0.3
+ROLL_ON = 2
 
 
 @dataclass(frozen=True)
@@ -247,9 +251,9 @@ class DeflectedPaths:
     speed: np.ndarray
 
 
-def deflected_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
-    """Deflected paths by table lookup: linear in speed, nearest elevation and height, then rotated to the outgoing
-    heading and moved to the contact point."""
+def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
+    """Table paths over the flight horizon: linear in speed, nearest elevation and height, then rotated to the
+    outgoing heading and moved to the contact point."""
     contact = np.atleast_2d(np.asarray(contact, float))
     v = np.atleast_2d(np.asarray(v_out, float))
     pos_table, speed_table = deflection_table(consts)
@@ -269,3 +273,23 @@ def deflected_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
     out[..., 1] = contact[:, 1:2] + s * local[..., 0] + c * local[..., 1]
     out[..., 2] = local[..., 2]
     return DeflectedPaths(out, run)
+
+
+def run_on(paths: DeflectedPaths, consts: EngineConstants) -> DeflectedPaths:
+    """``paths`` continued until the ball rests: a path still faster than ``REST_SPEED`` at its end goes on by a
+    table lookup from its last position, heading and speed, ``ROLL_ON`` times; a ball at rest stays where it is."""
+    pos, speed = [paths.pos], [paths.speed]
+    for _ in range(ROLL_ON):
+        last = pos[-1][:, -1]
+        step = last - pos[-1][:, max(-2, -pos[-1].shape[1])]
+        moving = speed[-1][:, -1] > REST_SPEED
+        v = step / np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None] * speed[-1][:, -1:]
+        nxt = _table_paths(last, v, consts)
+        pos.append(np.where(moving[:, None, None], nxt.pos, last[:, None])[:, 1:])
+        speed.append(np.where(moving[:, None], nxt.speed, 0.0)[:, 1:])
+    return DeflectedPaths(np.concatenate(pos, axis=1), np.concatenate(speed, axis=1))
+
+
+def deflected_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
+    """Deflected paths by table lookup (``_table_paths``), run on until the ball rests (``run_on``)."""
+    return run_on(_table_paths(contact, v_out, consts), consts)
