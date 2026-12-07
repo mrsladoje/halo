@@ -11,6 +11,7 @@ from halo_sport.calibration import (
     brier,
     fit_beta_map,
     fit_logistic,
+    fit_monotone_beta_map,
     match_folds,
     reliability,
     two_fold,
@@ -70,6 +71,55 @@ def test_beta_map_fixes_a_biased_probability_and_keeps_the_order():
     assert brier(out, y) < brier(biased, y)
 
 
+def test_the_monotone_beta_map_never_falls_where_the_full_beta_fit_does():
+    """Goals that rise slower than ``p`` at the top: the full beta fit turns down there (``b < 0``); the monotone map
+    drops that term, keeps the order and stays close in log loss."""
+    rng = np.random.default_rng(2)
+    p = rng.uniform(0.01, 0.9, 40000)
+    q = 1 / (1 + np.exp(-(0.3 + 1.3 * np.log(p) - np.log1p(-p) * -0.9)))
+    y = (rng.uniform(size=len(p)) < q).astype(float)
+    a, b, _ = fit_beta_map(p, y)
+    assert b < 0
+    grid = np.linspace(0.01, 0.99, 99)
+    assert np.any(np.diff(apply_beta_map(grid, fit_beta_map(p, y))) < 0)
+    mapping = fit_monotone_beta_map(p, y)
+    assert min(mapping[:2]) >= 0 and mapping[0] > 0
+    assert np.all(np.diff(apply_beta_map(grid, mapping)) >= 0)
+    full = brier(apply_beta_map(p, fit_beta_map(p, y)), y)
+    assert brier(apply_beta_map(p, mapping), y) < full + 0.002
+
+
+def test_the_monotone_beta_map_is_the_base_rate_when_p_says_nothing_useful():
+    rng = np.random.default_rng(3)
+    p = rng.uniform(0.05, 0.95, 20000)
+    y = (rng.uniform(size=len(p)) < 0.6 - 0.4 * p).astype(float)
+    mapping = fit_monotone_beta_map(p, y)
+    assert mapping[:2] == (0.0, 0.0)
+    assert apply_beta_map(np.array([0.2, 0.8]), mapping) == pytest.approx([y.mean()] * 2)
+
+
+def _nll(p, y, mapping):
+    q = np.clip(apply_beta_map(p, mapping), 1e-12, 1 - 1e-12)
+    return -float(np.sum(y * np.log(q) + (1 - y) * np.log(1 - q)))
+
+
+def test_a_bound_the_free_map_breaks_binds_and_no_feasible_map_does_better():
+    rng = np.random.default_rng(4)
+    p = rng.uniform(0.01, 0.9, 5000)
+    y = (rng.uniform(size=len(p)) < 0.6 * p).astype(float)
+    free = fit_monotone_beta_map(p, y)
+    assert fit_monotone_beta_map(p, y, [(0.4, 0.05, 0.9)]) == pytest.approx(free)
+    assert apply_beta_map(np.array([0.4]), free)[0] < 0.3
+    bound = fit_monotone_beta_map(p, y, [(0.4, 0.3, 1.0)])
+    assert apply_beta_map(np.array([0.4]), bound)[0] == pytest.approx(0.3, abs=1e-6)
+    for step in rng.normal(size=(200, 3)) * 0.05:
+        other = tuple(np.add(bound, step))
+        if min(other[:2]) >= 0 and apply_beta_map(np.array([0.4]), other)[0] >= 0.3:
+            assert _nll(p, y, other) >= _nll(p, y, bound) - 1e-6
+    with pytest.raises(ValueError, match="no monotone beta map"):
+        fit_monotone_beta_map(p, y, [(0.4, 0.5, 1.0), (0.6, 0.0, 0.4)])
+
+
 def test_two_fold_never_puts_a_match_on_both_sides():
     groups = np.array(["b", "a", "c", "a", "b", "d", "c"])
     fold = match_folds(groups)
@@ -81,8 +131,18 @@ def test_two_fold_never_puts_a_match_on_both_sides():
     out = two_fold(lambda x, yt: yt.mean(), lambda x, m: np.full(len(x), m), np.zeros(7), y, groups)
     for k in (0, 1):
         assert np.all(out[fold == k] == y[fold != k].mean())
-    with pytest.raises(ValueError, match="two matches"):
+    with pytest.raises(ValueError, match="at least 2 matches"):
         match_folds(["a", "a"])
+
+
+def test_match_folds_deal_the_matches_in_turn():
+    groups = np.repeat(["m1", "m2", "m3", "m4", "m5", "m6", "m7"], 3)
+    fold = match_folds(groups, 3)
+    for g in np.unique(groups):
+        assert len(set(fold[groups == g])) == 1
+    assert [int((fold == k).sum()) // 3 for k in range(3)] == [3, 2, 2]
+    with pytest.raises(ValueError, match="at least 8 matches"):
+        match_folds(groups, 8)
 
 
 def test_two_fold_keeps_each_match_in_one_fold():
