@@ -79,18 +79,83 @@
  "shot": {
   "shot_spread_base": 0.6,
   "shot_spread_per_metre": 0.13,
-  "block_reach": 0.9,
-  "block_reaction": 0.25,
-  "block_timing_scale": 0.3,
+  "block_reach": 0.1,
+  "block_reaction": 0.15,
+  "block_timing_scale": 0.45,
   "keeper_reaction": 0.15,
-  "keeper_dive_reach": 2.0,
-  "keeper_dive_time": 0.55,
-  "keeper_beyond_speed": 5.5,
-  "keeper_timing_scale": 0.65,
+  "keeper_dive_reach": 3.1,
+  "keeper_dive_time": 0.7,
+  "keeper_beyond_speed": 4.5,
+  "keeper_timing_scale": 0.75,
   "shot_p_map": [
-   1.1087277139740643,
-   7.685175485243344e-16,
-   0.40331878360396684
+   1.2424533991276725,
+   2.8225480477490847e-16,
+   0.5654504678761128
   ]
+ },
+ "shot_provenance": {
+  "matches": [
+   "1874553",
+   "1886347",
+   "1899585",
+   "1925299",
+   "1927964",
+   "1953632",
+   "1959846",
+   "1986691",
+   "1996435",
+   "1996436",
+   "2006229",
+   "J03WMX",
+   "J03WN1",
+   "J03WOH",
+   "J03WOY",
+   "J03WPY",
+   "J03WQQ",
+   "J03WR9"
+  ],
+  "shots": 455,
+  "foot_shots": 391,
+  "args": {
+   "fit": "True",
+   "sweeps": "2",
+   "outer_folds": "6",
+   "starts": "8",
+   "workers": "16",
+   "out": "/private/tmp/claude-501/s/161099381746/scratchpad/shot_check_new"
+  },
+  "revision": "8533a636ed2e9afd0eaaeafbf195a85eddb0f7cf",
+  "sha256": {
+   "inputs": {
+    "skillcorner_1874553_105x68.npz": "05ce43333e2ae10cdd1029c21b382edd11bc19350eec6a42602c268672337a30",
+    "skillcorner_1886347_105x68.npz": "afd0d2b3a48d948460912f282136c90f0aa961b7d1d394b56b1feff1bb3d274b",
+    "skillcorner_1899585_105x68.npz": "2b7481dc3596c0d706f73047d948b75f6c55511ca92aaf902ffd31bd39b7718b",
+    "skillcorner_1925299_105x68.npz": "3affc905827bcc6544655e8bb7a81af5169a820e57a3e8e6a2ab6ccd1dc823e0",
+    "skillcorner_1927964_105x68.npz": "6dc2c10250533147672ca2077a362fd3fdd7eb57982664ca78e2c5cb05979793",
+    "skillcorner_1953632_105x68.npz": "81482933587911c3dbc4291335b346270bf92b8b0d227db096164b1704566eca",
+    "skillcorner_1959846_105x68.npz": "2f75d83ed147cd4e510700bd9e2bda27bc80cbfaac223410fb82d196aebce1da",
+    "skillcorner_1986691_105x68.npz": "53336b92b6a7d1eef28a5aa31a7e24d04aec4ec6900a07bc4c92dc33abe98c2f",
+    "skillcorner_1996435_105x68.npz": "5186857d77b34a1fd7d44a455fdf6b856202f28ca472bff3f8efa4cf6f15d958",
+    "skillcorner_1996436_105x68.npz": "ad495432c35056ebf332dffe8d0ff44568fde433b6455c84e9d896bf37e963a9",
+    "skillcorner_2006229_105x68.npz": "fd3295b25cab85c667794a8e2a4341c0b52ac4ce0c72c3ac3edbdadd55a7b844",
+    "idsse_J03WMX.npz": "d0830025b01b495c0bec8c9e6f7f9a5243359d46b003d8ff59b71a8268ba5c61",
+    "idsse_J03WN1.npz": "6a950d15d90e6220fb2349e205a01495db55c432163027a010cda35c28e1fa05",
+    "idsse_J03WOH.npz": "a295d8feb0e60855b9c38c81c0754e352133795885d8200aa567d1ece61d49d5",
+    "idsse_J03WOY.npz": "4f62993d553a010d80af26ab85f2165f3600fd0d71a46d67e5c22e62a28404c8",
+    "idsse_J03WPY.npz": "aa6d22b1ded4d2f723e1a929fde2c3f2214c30b09ce9f35b16c4df18b5c47685",
+    "idsse_J03WQQ.npz": "2a31a0d9314b0cb14fa4bcb2624cf4a409ba0f91680a9cff70c61e8152d53759",
+    "idsse_J03WR9.npz": "7db4f49aac4e94cb1abcb7668e7e63113fbd87cd32b005e6db348490173fa4ba",
+    "constants.json without shot": "3ecedcfc32ce9f1fa8efc7dd089c370ac10697016554bf71edb9e32139d03eed"
+   },
+   "code": {
+    "kscev.py": "7e2c60852e120b95d2308f2ae38fe58b7cdc47654cad1773ff7ff251e90dbb1f",
+    "event_trees.py": "36c3793d627664223594c23f6b41319dbeab6274ec8cc4b8283477f59a39bb45",
+    "fit_shots.py": "885e17d9c233ca06d3e99aeae0af7185c0db792f6cbb6500c94c3420f27305ae",
+    "fit_event_trees.py": "5ae7bcc9c0befe17364ec74bba83293aa96ec2083958a3a3f4943f625c88d0c3",
+    "event_shares.py": "8b2f5378da7fa3df6c87758c8ea50dd3684ec3f176a66624fc51750031cde24a",
+    "tracking_data.py": "d26a0fa76e991fcd292f161b568d77c86ba5befeeccf9ea328e4a4644119f107",
+    "calibration.py": "d301a30847170d712c5c076685848efb5c6163b5296663a7f8bbd01b82806e9f"
+   }
+  }
  }
 }
