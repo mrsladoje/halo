@@ -295,6 +295,92 @@ def drop_counts(reasons: list[str | None], balance_dropped: int = 0) -> dict[str
     return {f: {"count": c, "share": c / n} for f, c in counts.items()}
 
 
+HIDDEN_SHARE = 0.15  # rows with hidden speeds (PerceptionConstants.hidden_speed_share)
+
+
+def _cell_score(cell: tuple[bool, bool], kept: dict[tuple[bool, bool], int]) -> float:
+    """How much dropping a row of ``cell`` (hidden speeds, no offside) moves the kept shares towards 15% and 15%."""
+    n = max(1, sum(kept.values()))
+    hidden = sum(c for (h, _), c in kept.items() if h) / n
+    no_off = sum(c for (_, o), c in kept.items() if o) / n
+    return (hidden - HIDDEN_SHARE if cell[0] else HIDDEN_SHARE - hidden) + (
+        no_off - NO_OFFSIDE_SHARE if cell[1] else NO_OFFSIDE_SHARE - no_off
+    )
+
+
+def balance(rows: list[dict]) -> tuple[list[dict], int]:
+    """The corpus writer's balance cap (PRD §6.2 Balance, §6.4 "Same balance in every band"): drop rows of the larger
+    class until every difficulty band holds as many traps as safe cases, so the corpus is 50/50 overall too.
+
+    A counterfactual pair (rows sharing ``pair_id``) is kept or dropped as a whole; single rows go first. Inside the
+    larger class the dropped row is the one whose (hidden speeds, no offside) cell is most over its 15% share in that
+    band, so both shares stay near 15%. Returns the kept rows in their input order and the number dropped."""
+    units: dict[str, list[int]] = {}
+    for i, r in enumerate(rows):
+        units.setdefault(r.get("pair_id") or r["id"], []).append(i)
+    alive = set(units)
+    count = {(b, k): 0 for b, _ in BANDS for k in ("trap", "safe")}
+    cells = {b: {(h, o): 0 for h in (False, True) for o in (False, True)} for b, _ in BANDS}
+    singles: dict[tuple, list[str]] = {}
+
+    def cell(r: dict) -> tuple[bool, bool]:
+        return bool(r["speeds_hidden"]), not r["offside"]
+
+    for key, idx in units.items():
+        for i in idx:
+            count[rows[i]["band"], rows[i]["kind"]] += 1
+            cells[rows[i]["band"]][cell(rows[i])] += 1
+        if len(idx) == 1:
+            r = rows[idx[0]]
+            singles.setdefault((r["band"], r["kind"], *cell(r)), []).append(key)
+
+    def drop(key: str) -> None:
+        alive.discard(key)
+        for i in units[key]:
+            count[rows[i]["band"], rows[i]["kind"]] -= 1
+            cells[rows[i]["band"]][cell(rows[i])] -= 1
+
+    def imbalance() -> int:
+        return sum(abs(count[b, "trap"] - count[b, "safe"]) for b, _ in BANDS)
+
+    for band, _ in BANDS:
+        while count[band, "trap"] != count[band, "safe"]:
+            excess = "trap" if count[band, "trap"] > count[band, "safe"] else "safe"
+            options = [c for c in cells[band] if singles.get((band, excess, *c))]
+            if not options:
+                break
+            best = max(options, key=lambda c: _cell_score(c, cells[band]))
+            drop(singles[band, excess, *best].pop())
+    progress = True
+    while progress and imbalance():
+        progress = False
+        for key in [k for k in alive if len(units[k]) > 1]:
+            before = imbalance()
+            drop(key)
+            if imbalance() < before:
+                progress = True
+            else:
+                alive.add(key)
+                for i in units[key]:
+                    count[rows[i]["band"], rows[i]["kind"]] += 1
+                    cells[rows[i]["band"]][cell(rows[i])] += 1
+    kept = sorted(i for k in alive for i in units[k])
+    return [rows[i] for i in kept], len(rows) - len(kept)
+
+
+def balance_report(rows: list[dict]) -> dict:
+    """Traps, safe cases and the hidden-speed and no-offside shares, per band and overall."""
+
+    def summary(part: list[dict]) -> dict:
+        n = max(1, len(part))
+        return {"rows": len(part), "trap": sum(r["kind"] == "trap" for r in part),
+                "safe": sum(r["kind"] == "safe" for r in part),
+                "hidden_speed_share": sum(r["speeds_hidden"] for r in part) / n,
+                "no_offside_share": sum(not r["offside"] for r in part) / n}  # fmt: skip
+
+    return {"all": summary(rows)} | {b: summary([r for r in rows if r["band"] == b]) for b, _ in BANDS}
+
+
 def render_row(d: Decision, layout: str, seed: int) -> dict:
     """One SFT row: system prompt, prompt in ``layout``, the engine answer as target, and the labels."""
     prompt = render_layout(d.perception, d.prompt_options, d.ids, layout, d.offside, np.random.default_rng(seed))
@@ -351,14 +437,17 @@ def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, s
     if mirror:
         picked = [x for m in picked for x in (m, replace(m, mirrored=True))]
     jobs = [(m, seed * 1_000_003 + k, consts) for k, m in enumerate(picked)]
-    results = []
-    with ProcessPoolExecutor(workers) as ex, (out / "rows.jsonl").open("w") as f:
+    results, rows = [], []
+    with ProcessPoolExecutor(workers) as ex:
         for r in ex.map(_job, jobs, chunksize=4):
             if "row" in r:
-                f.write(json.dumps(r.pop("row")) + "\n")
+                rows.append(r.pop("row"))
             results.append(r)
             if len(results) % 50 == 0:
                 (out / "progress.txt").write_text(f"{len(results)} of {len(jobs)}\n")
+    balanced, capped = balance(rows)
+    with (out / "rows.jsonl").open("w") as f:
+        f.writelines(json.dumps(row) + "\n" for row in balanced)
     (out / "decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results))
     labelled = [r for r in results if "kind" in r]
     manifest = {
@@ -375,7 +464,9 @@ def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, s
         "kinds": {k: sum(r.get("kind") == k for r in results) for k in ("trap", "safe", "neither")},
         "passed_g_min": sum(r["g"] >= r["g_min"] for r in labelled),
         "bands_kept": {b: sum(r["kept"] and r.get("band") == b for r in results) for b, _ in BANDS},
-        "drops": drop_counts([r["dropped"] for r in results]),
+        "drops": drop_counts([r["dropped"] for r in results], capped),
+        "rows_written": len(balanced),
+        "balance": balance_report(balanced),
         "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")

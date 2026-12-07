@@ -96,3 +96,34 @@ def test_drop_counts_per_filter_with_shares():
     assert [counts[f]["count"] for f in (*gd.FILTERS, gd.BALANCE_CAP)] == [1, 2, 1, 1, 1]
     assert counts["g_below_g_min"]["share"] == 2 / 8
     assert gd.drop_reason(None) == "fewer_than_2_options"
+
+
+def _rows(n: int, seed: int) -> list[dict]:
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        band = ("easy", "medium", "hard")[int(rng.integers(3))]
+        trap_share = {"easy": 0.2, "medium": 0.5, "hard": 0.8}[band]  # the class depends on the band
+        hidden = bool(rng.random() < (0.3 if band == "hard" else 0.1))
+        out.append({"id": f"r{i}", "band": band, "kind": "trap" if rng.random() < trap_share else "safe",
+                    "speeds_hidden": hidden, "offside": bool(rng.random() >= 0.15)})  # fmt: skip
+    return out
+
+
+def test_balance_is_50_50_in_every_band_and_keeps_the_shares():
+    rows = _rows(4000, 1)
+    for k in range(0, 200, 2):  # 100 counterfactual pairs
+        rows[k]["pair_id"] = rows[k + 1]["pair_id"] = f"p{k}"
+    kept, dropped = gd.balance(rows)
+    assert dropped == len(rows) - len(kept) > 0
+    report = gd.balance_report(kept)
+    for band in ("easy", "medium", "hard"):
+        assert abs(report[band]["trap"] - report[band]["safe"]) <= 1
+        assert abs(report[band]["no_offside_share"] - 0.15) < 0.03
+    assert report["all"]["trap"] == report["all"]["safe"] or abs(report["all"]["trap"] - report["all"]["safe"]) <= 3
+    assert abs(report["all"]["hidden_speed_share"] - 0.15) < 0.03
+    pairs = {}
+    for r in kept:
+        if "pair_id" in r:
+            pairs[r["pair_id"]] = pairs.get(r["pair_id"], 0) + 1
+    assert set(pairs.values()) <= {2}
