@@ -42,6 +42,8 @@ from halo_sport.movement import (
     PLAYER_MIRROR,
     SIGMA_POINTS,
     WEIGHTS,
+    ArrayOps,
+    closed_form,
     knot_visibility,
     weight_shapes,
 )
@@ -263,6 +265,34 @@ def torch_rollout_at(
     return torch.cat(pieces_p[::-1])[back], torch.cat(pieces_v[::-1])[back]
 
 
+def _binary(fn, py):
+    """A torch elementwise function that also takes Python numbers."""
+
+    def run(a, b):
+        if isinstance(a, torch.Tensor):
+            return fn(a, b if isinstance(b, torch.Tensor) else torch.as_tensor(b, dtype=a.dtype, device=a.device))
+        if isinstance(b, torch.Tensor):
+            return fn(torch.as_tensor(a, dtype=b.dtype, device=b.device), b)
+        return py(a, b)
+
+    return run
+
+
+TORCH_OPS = ArrayOps(
+    torch.sqrt, torch.where, _binary(torch.minimum, min), _binary(torch.maximum, max),
+    lambda xs: torch.stack(xs, dim=-1),
+)  # fmt: skip
+
+
+def torch_closed_at(pos, vel, goals, effort, vmax, acc, dec, steps: torch.Tensor, reaction: float = 0.0,
+                    run_through=False):  # fmt: skip
+    """``movement.closed_form`` in PyTorch at one step per window: positions and velocities ``(B, ...)`` at
+    ``steps (B,)``, argument layout of ``torch_rollout_at`` (no chase: training never chases)."""
+    times = (steps.to(pos.dtype) * DT).reshape((-1,) + (1,) * (pos.dim() - 2))
+    return closed_form(pos, vel, goals, effort, vmax, acc, dec, times, reaction, None, None, None, run_through,
+                       TORCH_OPS)  # fmt: skip
+
+
 def compiled_step(shapes: int = ROLLOUT_SHAPES):
     """``torch_step`` compiled for fixed shapes, with ``time_left`` passed as a tensor so its value does not
     recompile; the arguments of ``torch_rollout_at`` that use it."""
@@ -274,7 +304,7 @@ def compiled_step(shapes: int = ROLLOUT_SHAPES):
         tl = None if time_left is None else torch.tensor(time_left, dtype=p.dtype, device=p.device)
         return step(p, v, goal, effort, vmax, acc, dec, chase, dt, tl)
 
-    return {"step_fn": run, "shapes": shapes}
+    return {"step_fn": run, "shapes": shapes, "closed_fn": torch.compile(torch_closed_at, dynamic=False)}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -383,11 +413,17 @@ def predict(net: TorchNet, w: Windows, vis: torch.Tensor, steps: torch.Tensor, r
     kin = w.kin[:, None, None]
     pos_p = pos[:, :, None].expand(-1, -1, n_pts, -1, -1)
     vel_p = vel[:, :, None].expand(-1, -1, n_pts, -1, -1)
+    if net.config.get("kinematics", "euler") == "closed":
+        ps, vs = (rollout or {}).get("closed_fn", torch_closed_at)(
+            pos_p, vel_p, goals.permute(3, 0, 1, 2, 4, 5), efforts.permute(3, 0, 1, 2, 4),
+            kin[..., 0], kin[..., 1], kin[..., 2], steps, reaction, bool(net.config.get("run_through", 0)),
+        )  # fmt: skip
+        return torch.log_softmax(logits, dim=-1), ps, vs, spread
     chase = torch.zeros(pos_p.shape[:-1], dtype=torch.bool, device=pos.device)
     ps, vs = torch_rollout_at(
         pos_p, vel_p, goals.permute(3, 0, 1, 2, 4, 5), efforts.permute(3, 0, 1, 2, 4),
         kin[..., 0], kin[..., 1], kin[..., 2], chase, steps, reaction, bool(net.config.get("run_through", 0)),
-        **(rollout or {}),
+        **{k: x for k, x in (rollout or {}).items() if k != "closed_fn"},
     )  # fmt: skip
     return torch.log_softmax(logits, dim=-1), ps, vs, spread
 
@@ -520,7 +556,7 @@ def train(args) -> None:
     torch.manual_seed(args.seed)
     config = dict(
         DEFAULT_CONFIG, tau_obs=args.tau_obs, history=args.history, width=args.width, ff=4 * args.width,
-        run_through=args.run_through,
+        run_through=args.run_through, kinematics=args.kinematics,
     )  # fmt: skip
     vis_np = knot_visibility(np.arange(N_PATH) * PATH_DT, args.tau_obs)
     n_path = int(np.flatnonzero(vis_np.any(axis=0)).max()) + 1
@@ -653,6 +689,10 @@ def main() -> None:
     t.add_argument("--width", type=int, default=DEFAULT_CONFIG["width"])
     t.add_argument(
         "--run-through", type=int, choices=(0, 1), default=0, help="run through the knot goals before the last one"
+    )
+    t.add_argument(
+        "--kinematics", choices=("euler", "closed"), default="euler",
+        help="the stepped law or its closed form (movement.closed_form, no 80-step loop)",
     )
     t.add_argument("--with-2019", action="store_true", help="train on the SkillCorner 2019/20 matches too")
     t.add_argument("--reaction", type=float, default=0.0)

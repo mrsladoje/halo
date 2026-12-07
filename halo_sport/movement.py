@@ -264,7 +264,242 @@ def knot_visibility(times: np.ndarray, tau_obs: float) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# Kinematics: the PyTorch twin in ``train_movement.torch_rollout`` repeats these operations one to one
+# Kinematics: one closed form for the engine (NumPy), training (PyTorch) and the MLX trainer (``ops`` picks the array
+# library). Each player's time line splits into segments at the knot starts, the reaction time and his chase end; in a
+# segment he steers to one goal under one rule, solved exactly in continuous time.
+# --------------------------------------------------------------------------------------------------------------------
+
+BIG_TIME = 1e4  # s, the length of the open last segment and of a phase that never ends
+_AT_GOAL = 1e-3  # m
+_ROOT_FLOOR = 1e-8  # (m/s)^2 or s^2: a square root reads at least this, so its gradient stays finite at a tangency
+
+
+class ArrayOps:
+    """The array functions the closed form uses, over one array library."""
+
+    def __init__(self, sqrt, where, minimum, maximum, stack, sort=None):
+        self.sqrt, self.where, self.minimum, self.maximum, self.stack, self.sort = (
+            sqrt, where, minimum, maximum, stack, sort
+        )  # fmt: skip
+
+
+NUMPY_OPS = ArrayOps(np.sqrt, np.where, np.minimum, np.maximum, lambda xs: np.stack(xs, axis=-1),
+                     lambda x: np.sort(x, axis=-1))  # fmt: skip
+
+
+def _choose(ops, cond, a, b):
+    """``where`` that also takes a Python bool."""
+    if cond is True:
+        return a
+    if cond is False or cond is None:
+        return b
+    return ops.where(cond, a, b)
+
+
+def _length(ops, x, y):
+    """``hypot`` with a zero gradient (not NaN) at the origin."""
+    sq = x * x + y * y
+    on = sq > 1e-18
+    return ops.where(on, ops.sqrt(ops.where(on, sq, 1.0)), 0.0)
+
+
+def _root(ops, x):
+    return ops.sqrt(ops.maximum(x, _ROOT_FLOOR))
+
+
+def _unit(ops, x, y):
+    """Direction and length of ``(x, y)``; within ``_AT_GOAL`` of the origin the direction shrinks with the length,
+    so its gradient stays bounded on arrival."""
+    n = _length(ops, x, y)
+    inv = 1.0 / ops.maximum(n, _AT_GOAL)
+    return x * inv, y * inv, n
+
+
+def _side_drift(ops, bx, by, dec, tau):
+    """Displacement and velocity after ``tau`` of the velocity part ``b`` that does not point at the goal, braked to
+    zero at ``dec``."""
+    speed = _length(ops, bx, by)
+    inv = 1.0 / ops.where(speed > 0.0, speed, 1.0)
+    tb = ops.minimum(tau, speed / dec)
+    move = tb - 0.5 * dec * tb * tb * inv
+    # braked away: exactly zero, also below the length cut, where ``keep`` would read 1 and pass on b's gradient
+    keep = ops.where(tau * dec > speed, 0.0, 1.0 - dec * tb * inv)
+    return bx * move, by * move, bx * keep, by * keep
+
+
+def _segment(ops, px, py, vx, vy, gx, gy, eff, vmax, acc, dec, span, chase, paced):
+    """The profile of one segment of length ``span`` from the state ``p``, ``v`` towards the goal ``g``. The part of
+    ``v`` that points at the goal follows an exact speed profile along the line (phase 1 at rate ``r1`` for ``t1``,
+    phase 2 at ``vp`` for ``t2``, phase 3 braking at ``dec`` for ``t3``; he stands on the goal from ``t_stop``); the
+    rest brakes at ``dec``. The line aims at the goal less that side drift, so the two end on the goal together."""
+    cap = eff * vmax
+    a = eff * acc
+    aim_x, aim_y = gx, gy
+    for _ in range(3):
+        ex, ey, dist = _unit(ops, aim_x - px, aim_y - py)
+        u0 = ops.maximum(vx * ex + vy * ey, 0.0)
+        bx, by = vx - u0 * ex, vy - u0 * ey
+        sx, sy, _, _ = _side_drift(ops, bx, by, dec, span)
+        aim_x, aim_y = gx - sx, gy - sy
+    ex, ey, dist = _unit(ops, aim_x - px, aim_y - py)
+    u0 = ops.maximum(vx * ex + vy * ey, 0.0)
+    bx, by = vx - u0 * ex, vy - u0 * ey
+    hit_brake = 2.0 * dist / (u0 + _root(ops, u0 * u0 - 2.0 * dec * dist))  # braking from u0, he reaches the goal
+
+    # Stop on the goal: up to min(cap, the peak speed from which he can still brake), cruise, brake at dec.
+    over = u0 * u0 > 2.0 * dec * dist
+    vp = ops.minimum(cap, _root(ops, (2.0 * a * dec * dist + dec * u0 * u0) / (a + dec)))
+    up = vp >= u0
+    r1 = ops.where(up, a, -dec)
+    t1 = ops.where(up, vp - u0, u0 - vp) / ops.where(up, a, dec)
+    t3 = vp / dec
+    t2 = ops.maximum(dist - 0.5 * (u0 + vp) * t1 - 0.5 * vp * t3, 0.0) / ops.maximum(vp, 1e-6)
+    r1 = ops.where(over, -dec, r1)
+    t1 = ops.where(over, hit_brake, t1)
+    vp = ops.where(over, u0 - dec * hit_brake, vp)
+    t2 = ops.where(over, 0.0, t2)
+    t3 = ops.where(over, 0.0, t3)
+    t_stop = ops.where(over, hit_brake, BIG_TIME)
+
+    if paced is not False:
+        # Paced (run-through): wanted speed min(cap, distance / time left); he catches it at rate a or dec, holds it
+        # and reaches the goal at the segment's end with that speed. Too fast to slow in time, he stops on the goal.
+        t_left = ops.maximum(span, 1e-6)
+        need = dist / t_left
+        lag = need - u0
+        speeding = u0 > ops.minimum(cap, need)
+        disc_a = t_left * t_left - 2.0 * lag * t_left / a
+        catch_a = ops.where(disc_a >= 0.0, 2.0 * lag * t_left / a / (t_left + _root(ops, disc_a)), BIG_TIME)
+        end_a = ops.minimum(ops.minimum((cap - u0) / a, catch_a), t_left)
+        disc_d = t_left * t_left + 2.0 * lag * t_left / dec
+        catch_d = ops.maximum(-2.0 * lag * t_left / dec / (t_left + _root(ops, disc_d)), 0.0)
+        end_d = ops.minimum(ops.maximum(ops.maximum((u0 - cap) / dec, 0.0), catch_d), t_left)
+        past = speeding & (disc_d < 0.0)
+        p_t1 = ops.where(speeding, ops.where(past, hit_brake, end_d), end_a)
+        p_r1 = ops.where(speeding, -dec, a)
+        r1 = _choose(ops, paced, p_r1, r1)
+        t1 = _choose(ops, paced, p_t1, t1)
+        vp = _choose(ops, paced, u0 + p_r1 * p_t1, vp)
+        t2 = _choose(ops, paced, BIG_TIME, t2)
+        t3 = _choose(ops, paced, 0.0, t3)
+        t_stop = _choose(ops, paced, ops.where(past, hit_brake, BIG_TIME), t_stop)
+
+    if chase is not False and chase is not None:
+        # Chase: full speed (cap) through the goal, and he stands on it from his arrival.
+        up = cap >= u0
+        c_r1 = ops.where(up, a, -dec)
+        c_t1 = ops.where(up, cap - u0, u0 - cap) / ops.where(up, a, dec)
+        reach1 = 0.5 * (u0 + cap) * c_t1
+        early = 2.0 * dist / (u0 + _root(ops, u0 * u0 + 2.0 * c_r1 * dist))
+        c_stop = ops.where(reach1 >= dist, early, c_t1 + ops.maximum(dist - reach1, 0.0) / cap)
+        r1 = _choose(ops, chase, c_r1, r1)
+        t1 = _choose(ops, chase, c_t1, t1)
+        vp = _choose(ops, chase, cap, vp)
+        t2 = _choose(ops, chase, BIG_TIME, t2)
+        t3 = _choose(ops, chase, 0.0, t3)
+        t_stop = _choose(ops, chase, c_stop, t_stop)
+    return (px, py, ex, ey, dist, u0, bx, by, dec, r1, t1, vp, t2, t3, t_stop)
+
+
+def _state(ops, seg, tau, drift, x0, y0, vx0, vy0):
+    """Position and velocity components ``tau`` (s, >= 0) into a segment; a drifting segment keeps ``v``."""
+    moved = (x0 + vx0 * tau, y0 + vy0 * tau, vx0 + 0.0 * tau, vy0 + 0.0 * tau)
+    if drift is True:
+        return moved
+    px, py, ex, ey, dist, u0, bx, by, dec, r1, t1, vp, t2, t3, t_stop = seg
+    tau1 = ops.minimum(tau, t1)
+    tau2 = ops.minimum(ops.maximum(tau - t1, 0.0), t2)
+    tau3 = ops.minimum(ops.maximum(tau - t1 - t2, 0.0), t3)
+    s = u0 * tau1 + 0.5 * r1 * tau1 * tau1 + vp * (tau2 + tau3) - 0.5 * dec * tau3 * tau3
+    u = u0 + r1 * tau1 - dec * tau3
+    stopped = tau >= t_stop
+    s = ops.where(stopped, dist, s)
+    u = ops.where(stopped, 0.0, u)
+    sx, sy, wx, wy = _side_drift(ops, bx, by, dec, tau)
+    out = (px + s * ex + sx, py + s * ey + sy, u * ex + wx, u * ey + wy)
+    if drift is False:
+        return out
+    return tuple(_choose(ops, drift, m, o) for m, o in zip(moved, out, strict=True))
+
+
+def closed_form(
+    pos, vel, goals, effort, vmax, acc, dec, times, reaction: float = 0.0, chase=None, chase_goal=None,
+    chase_until=None, run_through: bool = False, ops: ArrayOps = NUMPY_OPS,
+):  # fmt: skip
+    """Positions and velocities ``(*times.shape ⊕ batch, 2)`` at ``times`` (s from the frame, any shape that
+    broadcasts with the batch shape ``pos.shape[:-1]``) from the frame state ``pos``, ``vel``.
+
+    ``goals`` ``(n_knots, ..., 2)`` and ``effort`` ``(n_knots, ...)`` per knot. Until ``reaction`` (s) every player
+    drifts with his frame velocity. In a knot he steers to its goal: up to ``effort * vmax`` at ``effort * acc``,
+    braking at ``dec`` so he stops on the goal; with ``run_through`` he paces to reach each knot's goal at the knot's
+    end and stops only on the last one. Without ``chase_until`` a ``chase`` player runs at full speed through his knot
+    goals and stands on each one he reaches; with it he chases ``chase_goal`` at full effort while the time is below
+    his ``chase_until`` and follows the knots from then on."""
+    n_knots = len(KNOTS)
+    vx0, vy0 = vel[..., 0], vel[..., 1]
+    px, py = pos[..., 0], pos[..., 1]
+    tq = times
+    if chase_until is None:
+        cuts = sorted({0.0, max(float(reaction), 0.0), *map(float, KNOTS)})
+        segs = []
+        for s, e in zip(cuts, [*cuts[1:], None], strict=True):
+            mid = s + 0.5 if e is None else 0.5 * (s + e)
+            k = int(np.searchsorted(np.asarray(KNOTS), mid, side="right") - 1)
+            drift = mid < reaction
+            paced = bool(run_through) and k < n_knots - 1
+            segs.append((s, BIG_TIME if e is None else e - s, drift, goals[k], effort[k], chase, paced))
+    else:
+        chase = np.asarray(chase, bool)
+        base = np.broadcast_to(np.array([*KNOTS[1:], reaction], float), chase.shape + (n_knots,))
+        cuts = ops.sort(np.concatenate([np.zeros(chase.shape + (1,)), base, np.clip(chase_until, 0.0, BIG_TIME)[..., None]],
+                                       axis=-1))  # fmt: skip
+        segs = []
+        for j in range(cuts.shape[-1]):
+            s = cuts[..., j]
+            span = cuts[..., j + 1] - s if j + 1 < cuts.shape[-1] else np.full_like(s, BIG_TIME)
+            mid = s + np.minimum(0.5 * span, 0.5)
+            k = np.searchsorted(np.asarray(KNOTS), mid, side="right") - 1
+            drift = mid < reaction
+            chasing = chase & (mid < chase_until) & ~drift
+            goal = np.where(chasing[..., None], chase_goal, np.take_along_axis(goals, k[None, ..., None], 0)[0])
+            eff = np.where(chasing, 1.0, np.take_along_axis(effort, k[None], 0)[0])
+            paced = bool(run_through) & (k < n_knots - 1) & ~chasing
+            segs.append((s, span, drift, goal, eff, chasing, paced))
+    out = None
+    vx, vy = vx0, vy0
+    for j, (s, span, drift, goal, eff, chasing, paced) in enumerate(segs):
+        seg = None if drift is True else _segment(
+            ops, px, py, vx, vy, goal[..., 0], goal[..., 1], eff, vmax, acc, dec, span, chasing, paced
+        )  # fmt: skip
+        here = _state(ops, seg, ops.maximum(tq - s, 0.0), drift, px, py, vx, vy)
+        out = here if out is None else tuple(ops.where(tq >= s, h, o) for h, o in zip(here, out, strict=True))
+        if j + 1 < len(segs):
+            px, py, vx, vy = _state(ops, seg, span, drift, px, py, vx, vy)
+    return ops.stack([out[0], out[1]]), ops.stack([out[2], out[3]])
+
+
+def closed_rollout(
+    pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0, start: int = 0,
+    chase_goal=None, chase_until=None, run_through: bool = False,
+):  # fmt: skip
+    """``closed_form`` every ``DT`` at steps ``start`` to ``start + n_steps``: positions and velocities
+    ``(n_steps + 1, *pos.shape)`` from the frame state ``pos``, ``vel``."""
+    shape = np.broadcast_shapes(np.shape(pos)[:-1], np.shape(chase))
+    pos = np.broadcast_to(np.asarray(pos, float), shape + (2,))
+    vel = np.broadcast_to(np.asarray(vel, float), shape + (2,))
+    times = ((start + np.arange(n_steps + 1)) * DT).reshape((-1,) + (1,) * len(shape))
+    chase = np.broadcast_to(np.asarray(chase, bool), shape)
+    if not chase.any():
+        chase, chase_goal, chase_until = None, None, None
+    return closed_form(
+        pos, vel, np.asarray(goals, float), np.asarray(effort, float), vmax, acc, dec, times, reaction, chase,
+        chase_goal, chase_until, run_through,
+    )  # fmt: skip
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Stepped (Euler) kinematics, the default: ``kinematics: euler`` in the network config. The PyTorch twin in
+# ``train_movement.torch_rollout`` repeats these operations one to one
 # --------------------------------------------------------------------------------------------------------------------
 
 
@@ -481,6 +716,13 @@ class Network:
         self.history = bool(config.get("history", 0))
         # The kinematics the weights were trained with: run through the knot goals before the last one.
         self.run_through = bool(config.get("run_through", 0))
+        # "euler" (the stepped law, default) or "closed" (``closed_form``)
+        self.closed = config.get("kinematics", "euler") == "closed"
+
+    @property
+    def kinematics(self) -> tuple[bool, bool]:
+        """``(run_through, closed)``, the kinematics arguments of ``plan_futures``."""
+        return self.run_through, self.closed
 
     def encode(self, scene: Scene, context: SceneContext) -> Encoded:
         """The encoder over one scene. One scene per call keeps the mode probabilities bit-identical however many
@@ -636,10 +878,11 @@ class PlannedFuture:
 
     def __init__(
         self, scene: Scene, pos: np.ndarray, vel: np.ndarray, plan: tuple, consts: EngineConstants,
-        run_through: bool = False,
+        run_through: bool = False, closed: bool = False,
     ):  # fmt: skip
         self.scene = scene
         self.run_through = run_through
+        self.closed = closed
         self.consts = consts
         self.track_pos = pos
         self.track_vel = vel
@@ -698,8 +941,10 @@ class PlannedFuture:
         if t > have * DT + 1e-9:
             team = _joint_team(self.scene)
             goal, effort, chase, chase_goal, chase_until = self.plan
-            p, v = rollout(
-                self.track_pos[-1], self.track_vel[-1], goal, effort, team.top_speed, team.max_acc, team.max_dec,
+            # the closed form reads every time from the frame state, the stepped law steps on from the last one
+            pos, vel = (team.pos, team.vel) if self.closed else (self.track_pos[-1], self.track_vel[-1])
+            p, v = (closed_rollout if self.closed else rollout)(
+                pos, vel, goal, effort, team.top_speed, team.max_acc, team.max_dec,
                 chase, int(np.ceil(t / DT - 1e-9)) + 1 - have, self.consts.reaction, start=have,
                 chase_goal=chase_goal, chase_until=chase_until, run_through=self.run_through,
             )  # fmt: skip
@@ -725,12 +970,14 @@ def plan_futures(
     chase_goal: np.ndarray | None = None,
     chase_until: np.ndarray | None = None,
     run_through: bool = False,
+    closed: bool = False,
 ) -> list[PlannedFuture]:
     """Roll out ``B`` futures of one scene in one batch: ``goal (B, K, n, 2)``, ``effort (B, K, n)``, ``chase
-    (B, n)``, and optionally ``chase_goal (B, n, 2)``, ``chase_until (B, n)`` and ``run_through`` (``rollout``)."""
+    (B, n)``, and optionally ``chase_goal (B, n, 2)``, ``chase_until (B, n)`` and ``run_through`` (``rollout``);
+    ``closed`` uses ``closed_rollout``."""
     team = _joint_team(scene)
     n_steps = max(int(np.ceil(t_max / DT - 1e-9)), 1) + 1
-    p, v = rollout(
+    p, v = (closed_rollout if closed else rollout)(
         np.broadcast_to(team.pos, chase.shape + (2,)),
         np.broadcast_to(team.vel, chase.shape + (2,)),
         np.moveaxis(goal, 1, 0),
@@ -749,7 +996,7 @@ def plan_futures(
         PlannedFuture(
             scene, p[:, b], v[:, b],
             (goal[b], effort[b], chase[b], *(None if x is None else x[b] for x in (chase_goal, chase_until))), consts,
-            run_through,
+            run_through, closed,
         )
         for b in range(len(goal))
     ]  # fmt: skip
@@ -866,11 +1113,12 @@ def _contest_arrays(scene: Scene, goal, effort, contest: list[Contest] | None):
 
 
 def _plan_batch(
-    scene: Scene, plans: list[tuple], consts: EngineConstants, t_max: float, run_through: bool = False
+    scene: Scene, plans: list[tuple], consts: EngineConstants, t_max: float, run_through: bool = False,
+    closed: bool = False,
 ) -> list[PlannedFuture]:
     """``plan_futures`` of the ``_contest_arrays`` plans of one scene."""
     goal, effort, chase, chase_goal, chase_until = (np.stack([x[j] for x in plans]) for j in range(5))
-    return plan_futures(scene, goal, effort, chase, consts, t_max, chase_goal, chase_until, run_through)
+    return plan_futures(scene, goal, effort, chase, consts, t_max, chase_goal, chase_until, run_through, closed)
 
 
 class MovementModel:
@@ -926,7 +1174,7 @@ class MovementModel:
         contests = contests or [None] * len(paths)
         intents = self.intents(encoded, paths)
         plans = [_contest_arrays(scene, *_pick(it, draw), c) for it, c in zip(intents, contests, strict=True)]
-        futures = _plan_batch(scene, plans, self.consts, t_max, self.network.run_through)
+        futures = _plan_batch(scene, plans, self.consts, t_max, *self.network.kinematics)
         if covariance:
             for f, it, contest in zip(futures, intents, contests, strict=True):
                 runs = [
@@ -934,7 +1182,7 @@ class MovementModel:
                     for m in range(N_MODES)
                     for z in SIGMA_POINTS
                 ]
-                rolled = _plan_batch(scene, runs, self.consts, max(t_max, HORIZON_END), self.network.run_through)
+                rolled = _plan_batch(scene, runs, self.consts, max(t_max, HORIZON_END), *self.network.kinematics)
                 tracks = np.stack([r.track_pos for r in rolled])
                 f.mixture = (tracks.reshape(N_MODES, len(SIGMA_POINTS), *tracks.shape[1:]), it.prob)
                 f.covariance_scale = self.covariance_scale
@@ -953,7 +1201,7 @@ class MovementModel:
         draw."""
         it = self.intents(self.encode(scene, context), [path])[0]
         runs = [_contest_arrays(scene, *_pick(it, d), contest) for d in draws]
-        return _plan_batch(scene, runs, self.consts, t_max, self.network.run_through)
+        return _plan_batch(scene, runs, self.consts, t_max, *self.network.kinematics)
 
     def future(self, scene: Scene, path: BallPath, **kwargs) -> PlannedFuture:
         contest = kwargs.pop("contest", None)

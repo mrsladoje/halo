@@ -38,6 +38,8 @@ from halo_sport.movement import (
     PLAYER_MIRROR,
     SIGMA_POINTS,
     WEIGHTS,
+    ArrayOps,
+    closed_form,
     knot_visibility,
     weight_shapes,
 )
@@ -204,6 +206,16 @@ def rollout_sorted(pos, vel, goals, effort, vmax, acc, dec, steps: np.ndarray, r
     return mx.concatenate(pieces_p[::-1]), mx.concatenate(pieces_v[::-1])
 
 
+MLX_OPS = ArrayOps(mx.sqrt, mx.where, mx.minimum, mx.maximum, lambda xs: mx.stack(xs, axis=-1))
+
+
+def closed_at(pos, vel, goals, effort, vmax, acc, dec, steps: np.ndarray, reaction: float, run_through: bool):
+    """``movement.closed_form`` at one step per window (``rollout_sorted``'s arguments; any window order)."""
+    times = mx.array(steps.astype(np.float32) * DT).reshape((-1,) + (1,) * (pos.ndim - 2))
+    return closed_form(pos, vel, goals, effort, vmax, acc, dec, times, reaction, None, None, None, run_through,
+                       MLX_OPS)  # fmt: skip
+
+
 _FLIP_P = np.array([-1.0 if j in PLAYER_MIRROR else 1.0 for j in range(14)], np.float32)
 _FLIP_B = np.array([-1.0 if j in BALL_MIRROR else 1.0 for j in range(7)], np.float32)
 _FLIP_T = np.array([-1.0 if j in PATH_MIRROR else 1.0 for j in range(10)], np.float32)
@@ -262,7 +274,8 @@ def horizon_loss(p, config: dict, w: dict, h_idx: np.ndarray, vis, reaction: flo
     pos_p = mx.broadcast_to(pos[:, :, None], (*pos.shape[:2], n_pts, *pos.shape[2:]))
     vel_p = mx.broadcast_to(vel[:, :, None], pos_p.shape)
     steps = np.rint((h_idx + 1) / HZ / DT).astype(np.int64)
-    ps, vs = rollout_sorted(
+    closed = config.get("kinematics", "euler") == "closed"
+    ps, vs = (closed_at if closed else rollout_sorted)(
         pos_p, vel_p, goals.transpose(3, 0, 1, 2, 4, 5), efforts.transpose(3, 0, 1, 2, 4),
         kin[..., 0], kin[..., 1], kin[..., 2], steps, reaction, bool(config.get("run_through", 0)),
     )  # fmt: skip
@@ -404,7 +417,7 @@ def train(args) -> None:
     rng = np.random.default_rng(args.seed)
     config = dict(
         DEFAULT_CONFIG, tau_obs=args.tau_obs, history=args.history, width=args.width, ff=4 * args.width,
-        run_through=args.run_through,
+        run_through=args.run_through, kinematics=args.kinematics,
     )  # fmt: skip
     vis_np = knot_visibility(np.arange(N_PATH) * PATH_DT, args.tau_obs)
     n_path = int(np.flatnonzero(vis_np.any(axis=0)).max()) + 1
@@ -523,6 +536,7 @@ def main() -> None:
     t.add_argument("--history", type=int, choices=(0, 1), default=1)
     t.add_argument("--width", type=int, default=DEFAULT_CONFIG["width"])
     t.add_argument("--run-through", type=int, choices=(0, 1), default=0)
+    t.add_argument("--kinematics", choices=("euler", "closed"), default="euler")
     t.add_argument("--with-2019", action="store_true")
     t.add_argument("--reaction", type=float, default=0.0)
     t.add_argument("--lr", type=float, default=3e-4)
