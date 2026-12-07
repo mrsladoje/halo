@@ -8,7 +8,7 @@ xT-cell mean, with ``ln(xT × PC_att)`` as a fixed offset, on completed passes; 
 (opponent shot within 10 s, ``DefendersOutOfPosition``, offset ``ln xT_opp``); then ``Z_v`` and ``Z_c``. Writes
 ``halo_sport/fitted/value_shape.json``.
 
-Every fit pools its rows with their exact left-right reflection (cell column ``iy -> XT_SHAPE[1] - 1 - iy``), so ``Z_v`` and ``Z_c`` are symmetric by construction.
+A completed pass is featured where label generation values it: at the plan's reception point, time and xT cell (``kscev`` ``_pass_label``), not at the observed endpoint; its observed shot outcome stays the supervision. Every fit pools its rows with their exact left-right reflection (cell column ``iy -> XT_SHAPE[1] - 1 - iy``), so ``Z_v`` and ``Z_c`` are symmetric by construction.
 """
 
 from __future__ import annotations
@@ -357,25 +357,33 @@ class QueryFuture:
         return self.model.futures(query.scene, [path], context, [None], self.consts)[0]
 
 
+def reception(rs: RealScene) -> tuple[np.ndarray, float]:
+    """The point and time where label generation values a completed pass: the plan's path at its arrival sample
+    (``kscev`` ``_pass_label``: ``path[arrival]``, ``SAMPLE_TIMES[arrival]``)."""
+    k = int(rs.plan.arrival)
+    return np.asarray(rs.plan.path[k, :2], float), float(SAMPLE_TIMES[k])
+
+
 def shape_counts(job) -> dict | None:
-    """``DefendersBeaten`` and ``PC_att`` (completed passes, at the plan's arrival) or ``DefendersOutOfPosition``
-    (turnovers, at the real interception time ``rs.t_end``, per PRD §6.1) for each source of the scene, from the
-    futures label generation builds (``label_future``)."""
+    """``DefendersBeaten`` and ``PC_att`` (completed passes, at the plan's reception point and time, as label
+    generation reads them) or ``DefendersOutOfPosition`` (turnovers, at the real interception point and time
+    ``rs.t_end``, per PRD §6.1) for each source of the scene, from the futures label generation builds
+    (``label_future``). ``x`` and ``y`` are the point read (its xT cell)."""
     ev, consts, kin = job
     rs = real_scene(ev, consts, kin)
     if rs is None:
         return None
-    out = {"x": float(rs.point[0]), "y": float(rs.point[1]), "completed": ev.completed}
-    t_read = float(SAMPLE_TIMES[rs.plan.arrival]) if ev.completed else rs.t_end
+    point, t_read = reception(rs) if ev.completed else (np.asarray(rs.point, float), rs.t_end)
+    out = {"x": float(point[0]), "y": float(point[1]), "completed": ev.completed}
     for source in SOURCES:
         future = label_future(source, rs, consts, event_seed(ev))
         scene = rs.scene if future is None else future.at(t_read)
         if ev.completed:
-            window = rs.t_end if future is None else consts.touch_time
-            out[f"db_{source}"] = defenders_beaten(scene, rs.point, window, consts)
-            out[f"pc_{source}"] = pitch_control_disc(scene, rs.point, consts)
+            window = t_read if future is None else consts.touch_time
+            out[f"db_{source}"] = defenders_beaten(scene, point, window, consts)
+            out[f"pc_{source}"] = pitch_control_disc(scene, point, consts)
         else:
-            out[f"oop_{source}"] = attackers_out_of_position(scene, rs.point, consts)
+            out[f"oop_{source}"] = attackers_out_of_position(scene, point, consts)
     out["y_for"] = ev.shot_for
     out["y_against"] = ev.shot_against
     return out
@@ -515,8 +523,8 @@ def main() -> None:
         "matches": matches,
         "note": "oracle samples of the 18 calibration matches; shots within 10 s of the reception or interception; "
         "Ŝ as label generation builds it: PassFutures over the engine's plan, read at its arrival, with one seeded "
-        "hidden-state draw (scene mode and per-player noise) of the learned model per pass; "
-        "every fit pooled with its exact left-right reflection",
+        "hidden-state draw (scene mode and per-player noise) of the learned model per pass; completed passes "
+        "featured at the plan's reception point, time and cell; every fit pooled with its exact left-right reflection",
         "touch_time": consts.touch_time,
         "sources": {s: fit_source(rows, s, xt) for s in SOURCES},
     }

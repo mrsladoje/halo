@@ -144,7 +144,9 @@ def test_turnover_shape_counts_reads_scene_at_real_interception_time(monkeypatch
     att = Team.build([(40.0, 34.0), (65.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
     dfn = Team.build([(48.0, 34.0), (80.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
     scene = Scene(att, dfn, 0)
-    plan = SimpleNamespace(arrival=40)  # SAMPLE_TIMES[40] == 2.0 s, far from real interception 0.4 s
+    path = np.zeros((SAMPLE_TIMES.size, 3))
+    path[:, :2] = (65.0, 34.0)
+    plan = SimpleNamespace(arrival=40, path=path)  # SAMPLE_TIMES[40] == 2.0 s, far from real interception 0.4 s
     rs = RealScene(scene, None, None, np.array([48.0, 34.0]), 0.4, [], 0, plan, np.array([65.0, 34.0]))
     seen_times: list[tuple[str, float]] = []
 
@@ -256,3 +258,34 @@ def test_value_shape_grids_equal_their_reflection():
         assert mirrored[key] == pytest.approx(fit[key], rel=1e-9, abs=1e-12)
     np.testing.assert_allclose(mirrored["z_v"], fit["z_v"], rtol=1e-9)
     np.testing.assert_allclose(mirrored["z_c"], fit["z_c"], rtol=1e-9)
+
+
+def test_completed_pass_features_are_read_at_the_labelers_reception():
+    """A completed pass's DB, PC_att and xT cell are read at the plan's reception point and time, as ``_pass_label``
+    reads them, not at the observed endpoint and duration."""
+    consts = EngineConstants(reaction=0.0)
+    att = Team.build([(40.0, 34.0), (65.0, 20.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    dfn = Team.build([(48.0, 34.0), (80.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    scene = Scene(att, dfn, 0)
+    path = np.zeros((SAMPLE_TIMES.size, 3))
+    path[:, :2] = (66.0, 21.0)
+    plan = SimpleNamespace(arrival=30, path=path)
+    rs = RealScene(scene, None, None, np.array([70.0, 40.0]), 1.1, [], 0, plan, np.array([70.0, 40.0]))
+    seen = []
+
+    def spy_db(sc, point, time, c):
+        seen.append((tuple(np.round(point, 9)), float(time)))
+        return 0
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(fvs, "real_scene", lambda ev, c, k: rs)
+    mp.setattr(fvs, "label_future", lambda src, r, c, seed: None)
+    mp.setattr(fvs, "defenders_beaten", spy_db)
+    try:
+        ev = PassEvent("m", 10, 0, 1, True, 21, 1, False, False, -1, target=1)
+        out = shape_counts((ev, consts, {}))
+    finally:
+        mp.undo()
+    assert (out["x"], out["y"]) == (66.0, 21.0)
+    assert set(seen) == {((66.0, 21.0), float(SAMPLE_TIMES[30]))}
+    assert out["pc_frame"] == pytest.approx(fvs.pitch_control_disc(scene, np.array([66.0, 21.0]), consts))
