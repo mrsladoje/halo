@@ -1,0 +1,59 @@
+# Gate 1c: 10-step environmental GRPO smoke with kscev_decision, Ministral 3 8B, 1 trainer H200 + 1 vLLM H200 in one
+# HF Jobs network group (PRD §6.4 Stage 2, §8 Gate 1c). Halo ships no environmental recipe for this family, but its
+# docs state the full-weight sync of a ministral3 tower on vLLM (agent-docs/models/ministral3.md "Loading",
+# agent-docs/infrastructure/rollout-servers.md "Dense mistral3 towers"); rollout_adapter_sync is refused, so it stays
+# unset. If this smoke fails, the PRD's offline GRPO path applies (examples/grpo/offline/ministral3/).
+# The server needs --config-format mistral on the Hub release (or --max-model-len 16384), else the preflight refuses it.
+# Learning rate 1.0e-5 (PRD DEFAULT: no Halo GRPO example for this family).
+# Launch: halo_sport/jobs/launch_gate1c.sh grpo ministral3
+
+model_name_or_path: mistralai/Ministral-3-8B-Instruct-2512-BF16
+use_liger_kernel: false
+
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+environment_type: kscev_decision
+max_turns: 1
+
+rollout_server_url: "http://localhost:8000"   # replaced by --rollout_server_url on the command line
+rollout_connection_timeout: 2400.0
+request_timeout: 300.0
+max_retries: 1
+episode_timeout: 900
+# rollout_thinking stays at its default: the hub template renders one prompt either way, which thinking-off refuses
+rollout_temperature: 0.8
+rollout_top_p: 0.95
+rollout_max_tokens: 360
+
+dataset:
+- /data/grpo.jsonl
+test_size: 0.05
+max_prompt_length: 1536       # measured p99 1261 tokens (summary layout) under the hub template
+
+num_generations: 16
+use_chunked_grpo_logprobs: true
+loss_type: dr_grpo
+beta: 0.02
+drop_degenerate_groups: true
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 16
+max_steps: 10
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 1
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+output_dir: /outputs/gate1c/ministral3/grpo-smoke
+save_strategy: steps
+save_steps: 10
+save_only_model: true
+save_completions: true
+eval_strategy: "no"
+logging_steps: 1
+logging_first_step: true
+report_to: none
