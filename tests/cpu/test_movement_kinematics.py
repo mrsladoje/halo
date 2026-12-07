@@ -3,6 +3,7 @@ a player held at the pitch margin reports no velocity across it, and only a goal
 above the outfield playable height."""
 
 import numpy as np
+import pytest
 
 from halo_sport import movement as mv
 from halo_sport.kscev import (
@@ -281,3 +282,43 @@ def test_velocity_at_horizon_does_not_extend_past_horizon():
     assert len(future.track_pos) == n_before  # no extension past HORIZON_END
     want = (future.at(mv.HORIZON_END).attackers.pos[0] - future.at(mv.HORIZON_END - mv.VEL_WINDOW_S).attackers.pos[0]) / mv.VEL_WINDOW_S
     np.testing.assert_allclose(got.vel[0], want, atol=1e-9)
+
+
+def test_contest_players_catches_between_sample_interception():
+    """A 25 m/s pass crosses a stationary defender at 0.025 s (between sample 0 and sample 1): contest_players
+    selects him at the interior crossing point with c.until = 0.025 s."""
+    consts = EngineConstants(reaction=0.0, timing_scale=0.3)
+    att = Team.build([(40.0, 34.0), (65.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    dfn = Team.build([(40.625, 34.0)], [(0.0, 0.0)], consts=consts)
+    scene = Scene(att, dfn, 0)
+    n = 21
+    samples = np.arange(n)
+    t = SAMPLE_TIMES[:n]
+    path = np.column_stack([40.0 + 25.0 * t, np.full(n, 34.0), np.zeros(n)])
+    intercept = np.zeros(n)
+    intercept[1] = 0.143
+    got = contest_players(scene, path, samples, intercept, 1, n - 1, consts)
+    defenders = [c for c in got if c.side == 1]
+    assert len(defenders) == 1
+    assert defenders[0].index == 0
+    np.testing.assert_allclose(defenders[0].point, (40.625, 34.0), atol=1e-6)
+    assert defenders[0].until == pytest.approx(0.025, abs=1e-6)
+    assert reach_time(dfn, np.array([defenders[0].point]), consts.reaction)[0, 0] <= defenders[0].until + 1e-9
+
+
+def test_contest_players_rejects_impossible_sideways_reach():
+    """A defender starting on the arrival point moving sideways at 8 m/s has reach_time == 0, but his momentum
+    carries him metres away before the ball arrives at 0.5 s: he must not be selected to chase it."""
+    consts = EngineConstants(reaction=0.0, timing_scale=0.3)
+    att = Team.build([(40.0, 34.0), (50.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    dfn = Team.build([(50.0, 34.0)], [(0.0, 8.0)], consts=consts)
+    scene = Scene(att, dfn, 0)
+    n = 11  # arrival at t = 0.50 s
+    samples = np.arange(n)
+    t = SAMPLE_TIMES[:n]
+    path = np.column_stack([40.0 + 20.0 * t, np.full(n, 34.0), np.zeros(n)])
+    intercept = np.zeros(n)
+    intercept[-1] = 0.5
+    assert reach_time(dfn, np.array([[50.0, 34.0]]), consts.reaction)[0, 0] == 0.0
+    got = contest_players(scene, path, samples, intercept, 1, n - 1, consts)
+    assert [c for c in got if c.side == 1] == []

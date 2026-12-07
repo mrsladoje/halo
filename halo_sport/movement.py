@@ -28,7 +28,9 @@ from halo_sport.kscev import (
     Team,
     _logistic,
     defender_can_play,
+    in_own_box,
     loss_query_times,
+    playable_heights,
     reach_time,
     reach_time_pairs,
 )
@@ -1332,6 +1334,83 @@ class CalibratedPhysics:
 # --------------------------------------------------------------------------------------------------------------------
 
 
+def _can_be_at(team: Team, who: np.ndarray, pts: np.ndarray, t: np.ndarray, reaction: float) -> np.ndarray:
+    """Whether player ``who[i]`` can physically occupy ``pts[i]`` at time ``t[i]`` without being carried past it by his
+    initial momentum (after ``reaction`` drift, braking at most ``max_dec`` and accelerating back at ``max_acc`` up to
+    ``top_speed``)."""
+    p0, v0 = team.pos[who], team.vel[who]
+    vmax, acc, dec = team.top_speed[who], team.max_acc[who], team.max_dec[who]
+    t = np.asarray(t, float)
+    p_r = p0 + v0 * np.minimum(t, reaction)[:, None]
+    tau = np.maximum(t - reaction, 0.0)
+    disp = pts - p_r
+    speed = np.hypot(v0[:, 0], v0[:, 1])
+    moving = speed > 1e-9
+    inv = np.where(moving, 1.0 / np.where(moving, speed, 1.0), 0.0)
+    along = (disp[:, 0] * v0[:, 0] + disp[:, 1] * v0[:, 1]) * inv
+    t_b = speed / dec
+    tau_rem = np.maximum(tau - t_b, 0.0)
+    t_acc = vmax / acc
+    d_back = np.where(tau_rem <= t_acc, 0.5 * acc * tau_rem * tau_rem, vmax * tau_rem - 0.5 * vmax * vmax / acc)
+    min_along = np.where(tau <= t_b, speed * tau - 0.5 * dec * tau * tau, 0.5 * speed * speed / dec - d_back)
+    at_drift = np.hypot(disp[:, 0], disp[:, 1]) <= 0.005 + 1e-6
+    return np.where(tau <= 0.0, at_drift, (~moving) | (along >= min_along - 0.005 - 1e-6))
+
+
+def _best_between_sample_chase(
+    dfn: Team,
+    d: int,
+    xy: np.ndarray,
+    z: np.ndarray,
+    t_ball: np.ndarray,
+    seg_ks: np.ndarray,
+    score_of_k: np.ndarray,
+    consts: EngineConstants,
+) -> tuple[float, tuple[float, float], float] | None:
+    """Best strictly-interior chase point ``(score, (x, y), t)`` for defender ``d`` on ball segments ``(k - 1, k)``
+    with ``k in seg_ks`` (both endpoints on pitch, ``k >= 1``), or ``None`` when none is playable and reachable."""
+    if len(seg_ks) == 0:
+        return None
+    a, b = xy[seg_ks - 1], xy[seg_ks]
+    dp = b - a
+    dt = t_ball[seg_ks] - t_ball[seg_ks - 1]
+    dp2 = dp[:, 0] * dp[:, 0] + dp[:, 1] * dp[:, 1]
+    moving = (dt > 1e-12) & (dp2 > 1e-12)
+    if not moving.any():
+        return None
+    ks = seg_ks[moving]
+    a, dp, dt, dp2 = a[moving], dp[moving], dt[moving], dp2[moving]
+    t0 = t_ball[ks - 1]
+    za, dz = z[ks - 1], z[ks] - z[ks - 1]
+    p_def, v_def = dfn.pos[d], dfn.vel[d]
+    # Two interior candidates per segment: closest approach to defender drift, and perpendicular projection from
+    # post-reaction position. Both coincide for a stationary defender.
+    r_drift = a - (p_def + v_def * t0[:, None])
+    dr = dp - v_def * dt[:, None]
+    dr2 = dr[:, 0] * dr[:, 0] + dr[:, 1] * dr[:, 1]
+    u_drift = -(r_drift[:, 0] * dr[:, 0] + r_drift[:, 1] * dr[:, 1]) / np.maximum(dr2, 1e-12)
+    r_perp = a - (p_def + v_def * np.minimum(t0, consts.reaction)[:, None])
+    u_perp = -(r_perp[:, 0] * dp[:, 0] + r_perp[:, 1] * dp[:, 1]) / dp2
+    us = np.concatenate([u_drift, u_perp])
+    idx = np.tile(np.arange(len(ks)), 2)
+    inside = (us > 1e-6) & (us < 1.0 - 1e-6)
+    if not inside.any():
+        return None
+    us, idx = us[inside], idx[inside]
+    pts = a[idx] + us[:, None] * dp[idx]
+    z_pts = za[idx] + us * dz[idx]
+    t_pts = t0[idx] + us * dt[idx]
+    who = np.full(len(us), d, int)
+    heights = playable_heights(np.full(len(us), bool(dfn.is_gk[d])), in_own_box(pts[:, 0], pts[:, 1]), consts)
+    ok = (z_pts <= heights) & (reach_time_pairs(dfn, who, pts, consts.reaction) <= t_pts + 1e-9)
+    ok &= _can_be_at(dfn, who, pts, t_pts, consts.reaction)
+    if not ok.any():
+        return None
+    scores = score_of_k[ks[idx]]
+    best = int(np.argmax(np.where(ok, scores, -1.0)))
+    return float(scores[best]), (float(pts[best, 0]), float(pts[best, 1])), float(t_pts[best])
+
+
 def contest_players(
     scene: Scene,
     path: np.ndarray,
@@ -1344,9 +1423,10 @@ def contest_players(
 ) -> list[Contest]:
     """The receiver plus every defender with at least ``share`` of the interception mass or of the "arrives first"
     contest at the arrival point, each with the point he chases and the ball's time there, after which he follows his
-    own intents (the receiver: the arrival point; a defender: of the path points up to the arrival he reaches before
-    the ball, the arrival point when his contest there is larger, else the one that carries most of his interception
-    mass). A defender who reaches no path point before the ball does not chase.
+    own intents (the receiver: the arrival point; a defender: of the path points up to the arrival he can physically
+    reach and occupy when the ball arrives — including strictly interior points between consecutive samples for fast
+    passes — the arrival point when his contest there is larger, else the one that carries most of his interception
+    mass). A defender who cannot occupy any playable path point at the ball's time does not chase.
 
     ``path`` ``(N_SAMPLES, 3)`` and ``samples`` are the ones ``evaluate_passes`` used, and ``intercept`` its chance
     that a defender is first to the ball at each sample (``PassOutcome.intercept``): a defender's interception share is
@@ -1372,15 +1452,31 @@ def contest_players(
     inter_share = owned.sum(axis=1) / total_int if total_int > 1e-12 else np.zeros(len(dfn))
     t_rec = float(reach_time(_single(scene.attackers, receiver), arr_xy[None], consts.reaction)[0, 0])
     first_share = (1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)) * playable[:, k_arr]
-    ahead = playable & (t_def <= t_ball[None])
+    n_def, n_s = len(dfn), len(samples)
+    can_at = (
+        _can_be_at(
+            dfn, np.repeat(np.arange(n_def), n_s), np.tile(xy, (n_def, 1)), np.tile(t_ball, n_def), consts.reaction
+        ).reshape(n_def, n_s)
+        if n_def
+        else np.zeros((0, n_s), bool)
+    )
+    ahead = playable & (t_def <= t_ball[None] + 1e-9) & can_at
     ahead[:, k_arr + 1 :] = False
     out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])), float(t_ball[k_arr]))]
-    for d in np.flatnonzero(((inter_share >= share) | (first_share >= share)) & ahead.any(axis=1)):
+    for d in np.flatnonzero((inter_share >= share) | (first_share >= share)):
         if first_share[d] >= inter_share[d] and ahead[d, k_arr]:
-            k = k_arr
-        else:
-            k = int(np.argmax(np.where(ahead[d], owned[d] + 1e-12 * chance[d], -1.0)))
-        out.append(Contest(1, int(d), (float(xy[k, 0]), float(xy[k, 1])), float(t_ball[k])))
+            out.append(Contest(1, int(d), (float(arr_xy[0]), float(arr_xy[1])), float(t_ball[k_arr])))
+            continue
+        scores = owned[d] + 1e-12 * chance[d]
+        best_sample = None
+        if ahead[d].any():
+            k = int(np.argmax(np.where(ahead[d], scores, -1.0)))
+            best_sample = (float(scores[k]), (float(xy[k, 0]), float(xy[k, 1])), float(t_ball[k]))
+        seg_ks = np.flatnonzero(in_play[: k_arr + 1] & ~ahead[d, : k_arr + 1])
+        best_mid = _best_between_sample_chase(dfn, int(d), xy, z, t_ball, seg_ks, scores, consts)
+        pick = best_sample if (best_mid is None or (best_sample is not None and best_sample[0] >= best_mid[0])) else best_mid
+        if pick is not None:
+            out.append(Contest(1, int(d), pick[1], pick[2]))
     return out
 
 
