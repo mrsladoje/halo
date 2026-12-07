@@ -42,6 +42,7 @@ from halo_sport.kscev import (
     node_table,
     normal_quantile,
     off_target_nodes,
+    offside_mask,
     on_target_share,
     pass_failure_cost,
     pass_value,
@@ -895,3 +896,17 @@ def test_an_impossible_option_says_so_on_its_label(engine):
     real, impossible = engine.label(scene, [Option("ground", (90.0, 34.0)), Option("ground", (60.01, 34.0))])
     assert real.feasible and not impossible.feasible
     assert (impossible.p, impossible.v, impossible.c, impossible.ev) == (0.0, 0.0, 0.0, 0.0)
+
+
+def test_the_offside_tolerance_does_not_move_the_halfway_line():
+    # Receivers at x 54 and 50 are 9 m and 5 m beyond the second-last defender; the passer stands at x 40.
+    # The 3 m tolerance covers tracking error at the defender line; it must not make x 54 an own-half position.
+    scene = _scene([(40.0, 34.0), (54.0, 34.0), (50.0, 20.0)], [(45.0, 30.0), (44.0, 40.0)])
+    assert offside_mask(scene, 3.0).tolist() == [False, True, False]
+    assert offside_mask(scene, 0.0).tolist() == [False, True, False]
+    # Within the tolerance of the defender line: onside.
+    near = _scene([(40.0, 34.0), (64.0, 34.0)], [(62.0, 30.0), (61.5, 40.0)])
+    assert offside_mask(near, 3.0).tolist() == [False, False]
+    # The no-offside switch still clears every position.
+    scene.offside_line = math.inf
+    assert not offside_mask(scene, 3.0).any()

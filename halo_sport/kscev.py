@@ -1726,11 +1726,13 @@ def second_last_defender_x(scene: Scene) -> float:
 
 
 def offside_mask(scene: Scene, tolerance: float = 0.0) -> np.ndarray:
-    """Attackers in an offside position at the moment of the pass (opponent half, ahead of ball and second-last),
-    by more than ``tolerance`` metres."""
-    x = scene.attackers.pos[:, 0] - tolerance
+    """Attackers in an offside position at the moment of the pass: in the opponent half, and more than ``tolerance``
+    metres ahead of the ball and of the second-last defender. The tolerance covers tracking error near those lines;
+    the halfway line is a fixed pitch marking, so no attacker in his own half is offside. ``scene.offside_line =
+    math.inf`` switches offside off."""
+    x = scene.attackers.pos[:, 0]
     line = second_last_defender_x(scene) if scene.offside_line is None else scene.offside_line
-    mask = (x > PITCH_X / 2) & (x > scene.ball[0]) & (x > line)
+    mask = (x > PITCH_X / 2) & (x - tolerance > scene.ball[0]) & (x - tolerance > line)
     mask[scene.passer] = False
     return mask
 
