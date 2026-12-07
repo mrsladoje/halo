@@ -25,6 +25,7 @@ from halo_sport.kscev import (
     Scene,
     Team,
     _logistic,
+    defender_can_play,
     loss_query_times,
     reach_time,
     reach_time_pairs,
@@ -662,7 +663,10 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     team = _joint_team(scene)
     n = len(team)
     raw = [f.raw(t) for f, t in rows]
-    pos = _clip_pitch(np.stack([r[0] for r in raw])).reshape(-1, 2)
+    free = np.stack([r[0] for r in raw]).reshape(-1, 2)
+    pos = _clip_pitch(free)
+    # A player held at the pitch margin on an axis has no velocity along it.
+    vel = np.where(pos == free, np.stack([r[1] for r in raw]).reshape(-1, 2), 0.0).reshape(len(rows), n, 2)
     t_of = np.repeat([t for _, t in rows], n)
     who = np.tile(np.arange(n), len(rows))
     late = reach_time_pairs(team, who, pos, consts.reaction) > t_of + _REACH_SLACK
@@ -680,7 +684,7 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
         pos[idx] = anchor + lo[:, None] * (pos[idx] - anchor)
     pos = pos.reshape(len(rows), n, 2)
     for j, (f, t) in enumerate(rows):
-        f._store(t, pos[j], raw[j][1])
+        f._store(t, pos[j], vel[j])
 
 
 def _clip_pitch(p: np.ndarray) -> np.ndarray:
@@ -705,8 +709,9 @@ def _drift_point(team: Team, who: np.ndarray, t: np.ndarray, reaction: float) ->
     p0, v0 = team.pos[who], team.vel[who]
     speed = np.hypot(v0[:, 0], v0[:, 1])
     scale = np.minimum(1.0, team.top_speed[who] / np.maximum(speed, 1e-9))
-    start = p0 + v0 * reaction
-    step = v0 * (scale * np.maximum(np.asarray(t) - reaction, 0.0))[:, None]
+    t = np.asarray(t, float)
+    start = p0 + v0 * np.minimum(t, reaction)[:, None]
+    step = v0 * (scale * np.maximum(t - reaction, 0.0))[:, None]
     lo = np.array([-PITCH_MARGIN, -PITCH_MARGIN])
     hi = np.array([PITCH_X + PITCH_MARGIN, PITCH_Y + PITCH_MARGIN])
     frac = np.ones(len(who))
@@ -909,7 +914,10 @@ def contest_players(
     dfn = scene.defenders
     k_arr = int(np.searchsorted(samples, arrival_sample))
     arr_xy = path[arrival_sample, :2]
-    playable = (z <= max(consts.playable_height, consts.keeper_playable_height))[None]
+    on_pitch = (xy[:, 0] >= 0) & (xy[:, 0] <= PITCH_X) & (xy[:, 1] >= 0) & (xy[:, 1] <= PITCH_Y)
+    in_play = np.logical_and.accumulate(on_pitch)
+    in_play[0] = False  # the passer's own foot, as in evaluate_passes
+    playable = defender_can_play(dfn, xy, z, in_play, consts)
     t_def = reach_time(dfn, xy, consts.reaction)
     chance = np.where(playable, _logistic(t_ball[None] - t_def, consts.timing_scale), 0.0)
     total = chance.sum(axis=0)
@@ -917,7 +925,7 @@ def contest_players(
     owned[:, k_arr + 1 :] = 0.0
     inter_share = owned.sum(axis=1)
     t_rec = float(reach_time(_single(scene.attackers, receiver), arr_xy[None], consts.reaction)[0, 0])
-    first_share = 1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)
+    first_share = (1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)) * playable[:, k_arr]
     out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])))]
     for d in np.flatnonzero((inter_share >= share) | (first_share >= share)):
         point = arr_xy if first_share[d] >= inter_share[d] else xy[int(np.argmax(owned[d]))]
