@@ -292,8 +292,9 @@ def kinematic_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT):
     return p_new, v_new
 
 
-def rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0):
-    """Positions and velocities ``(n_steps + 1, *pos.shape)`` every ``DT`` from the frame.
+def rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0, start: int = 0):
+    """Positions and velocities ``(n_steps + 1, *pos.shape)`` every ``DT`` from the state ``pos``, ``vel`` at step
+    ``start`` (0: the frame), so a rollout extends from its last state.
 
     ``goals`` ``(n_knots, ..., 2)`` and ``effort`` ``(n_knots, ...)`` per knot. For ``reaction`` seconds every player
     drifts with his frame velocity.
@@ -301,8 +302,8 @@ def rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reacti
     p = np.array(pos, float)
     v = np.array(vel, float)
     ps, vs = [p], [v]
-    knot = knot_of_step(n_steps)
-    for s in range(n_steps):
+    knot = knot_of_step(start + n_steps)
+    for s in range(start, start + n_steps):
         if s * DT < reaction - 1e-9:
             p = p + v * DT
         else:
@@ -459,26 +460,25 @@ class Network:
         self.goal_scale = float(config["goal_scale"])
         self.history = bool(config.get("history", 0))
 
-    def encode(self, scenes: list[Scene], contexts: list[SceneContext]) -> list[Encoded]:
-        """The encoder over scenes with the same number of players, in one batch."""
+    def encode(self, scene: Scene, context: SceneContext) -> Encoded:
+        """The encoder over one scene. One scene per call keeps the mode probabilities bit-identical however many
+        scenes a caller encodes, so a draw replays to the same mode."""
         w = self.w
-        feats = []
-        for scene, context in zip(scenes, contexts, strict=True):
-            f = player_features(scene, context)
-            feats.append(np.hstack([f, history_features(scene, context)]) if self.history else f)
-        players = np.stack(feats).astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
-        balls = np.stack([ball_features(s, c) for s, c in zip(scenes, contexts, strict=True)]).astype(np.float32)
-        ball = balls @ w["embed.ball.w"] + w["embed.ball.b"]
-        x = np.concatenate([players, ball[:, None]], axis=1)
+        feats = player_features(scene, context)
+        if self.history:
+            feats = np.hstack([feats, history_features(scene, context)])
+        players = feats.astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
+        ball = ball_features(scene, context).astype(np.float32) @ w["embed.ball.w"] + w["embed.ball.b"]
+        x = np.concatenate([players, ball[None]])
         for i in range(self.enc_layers):
             h = _layer_norm(x, w[f"enc.{i}.ln1.w"], w[f"enc.{i}.ln1.b"])
             x = x + _attention(h, h, w, f"enc.{i}.attn", self.heads)
             x = x + _feed_forward(_layer_norm(x, w[f"enc.{i}.ln2.w"], w[f"enc.{i}.ln2.b"]), w, f"enc.{i}.ff")
         x = _layer_norm(x, w["enc.ln.w"], w["enc.ln.b"])
-        logits = (x.mean(axis=1) @ w["mode.w"] + w["mode.b"]).astype(float)
-        logits = logits - logits.max(axis=1, keepdims=True)
-        prob = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)
-        return [Encoded(x[j, :-1], prob[j], scene) for j, scene in enumerate(scenes)]
+        logits = (x.mean(axis=0) @ w["mode.w"] + w["mode.b"]).astype(float)
+        logits = logits - logits.max()
+        prob = np.exp(logits) / np.exp(logits).sum()
+        return Encoded(x[:-1], prob, scene)
 
     def decode(self, encs: list[Encoded], paths: list[BallPath]) -> list[Intents]:
         """Intents for each ball path ``paths[j]`` of scene ``encs[j]`` (all with the same players), in one batch.
@@ -633,13 +633,16 @@ class PlannedFuture:
 
     def raw(self, t: float) -> tuple[np.ndarray, np.ndarray]:
         """Positions and velocities ``(n_att + n_def, 2)`` at ``t``, before the pitch and reach checks."""
-        if t > (len(self.track_pos) - 1) * DT + 1e-9:
+        have = len(self.track_pos) - 1
+        if t > have * DT + 1e-9:
             team = _joint_team(self.scene)
             goal, effort, chase = self.plan
-            self.track_pos, self.track_vel = rollout(
-                team.pos, team.vel, goal, effort, team.top_speed, team.max_acc, team.max_dec, chase,
-                int(np.ceil(t / DT - 1e-9)) + 1, self.consts.reaction,
+            p, v = rollout(
+                self.track_pos[-1], self.track_vel[-1], goal, effort, team.top_speed, team.max_acc, team.max_dec,
+                chase, int(np.ceil(t / DT - 1e-9)) + 1 - have, self.consts.reaction, start=have,
             )  # fmt: skip
+            self.track_pos = np.concatenate([self.track_pos, p[1:]])
+            self.track_vel = np.concatenate([self.track_vel, v[1:]])
         return _interp_steps(self.track_pos, t), _interp_steps(self.track_vel, t)
 
     def _store(self, t: float, p: np.ndarray, v: np.ndarray) -> None:
@@ -678,12 +681,20 @@ def plan_futures(
 
 
 def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
-    """Compute and cache ``Ŝ(t)`` for every future and each of its ``times`` (all of one scene), with one batched
-    reach check. A player the pitch or reach check moves at ``t`` or at ``t - DT`` gets the velocity of his checked
-    positions: the backward difference over ``DT`` (from the frame when ``t <= DT``)."""
-    rows = [(f, t) for f, ts in zip(futures, times, strict=True) for t in ts if t > 0.0 and t not in f._cache]
-    if not rows:
-        return
+    """Compute and cache ``Ŝ(t)`` for every future and each of its ``times``, with one batched reach check per group
+    of futures that share a scene and engine constants (a reaction time changes the reach model). A player the pitch
+    or reach check moves at ``t`` or at ``t - DT`` gets the velocity of his checked positions: the backward difference
+    over ``DT`` (from the frame when ``t <= DT``)."""
+    groups: dict[tuple[int, int], list[tuple[PlannedFuture, float]]] = {}
+    for f, ts in zip(futures, times, strict=True):
+        for t in ts:
+            if t > 0.0 and t not in f._cache:
+                groups.setdefault((id(f.scene), id(f.consts)), []).append((f, t))
+    for rows in groups.values():
+        _prefetch_group(rows)
+
+
+def _prefetch_group(rows: list[tuple[PlannedFuture, float]]) -> None:
     scene = rows[0][0].scene
     consts = rows[0][0].consts
     team = _joint_team(scene)
@@ -795,8 +806,7 @@ class MovementModel:
 
     def encode(self, scene: Scene, context: SceneContext | None = None) -> tuple[Encoded, Encoded]:
         context = context or SceneContext.from_scene(scene)
-        own, mirrored = self.network.encode([scene, mirror_scene(scene)], [context, context.mirrored()])
-        return own, mirrored
+        return self.network.encode(scene, context), self.network.encode(mirror_scene(scene), context.mirrored())
 
     def intents(self, encoded: tuple[Encoded, Encoded], paths: list[BallPath]) -> list[Intents]:
         """Mirror-averaged intents for each ball path of one scene."""

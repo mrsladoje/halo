@@ -4,6 +4,7 @@ above the outfield playable height."""
 
 import numpy as np
 
+from halo_sport import movement as mv
 from halo_sport.kscev import (
     BALL_TYPES,
     PITCH_X,
@@ -164,3 +165,55 @@ def test_the_covariance_holds_the_sigma_points_at_the_pitch_limit():
     cov = future.covariance(1.0)
     assert future.at(1.0).attackers.pos[0, 1] == -PITCH_MARGIN
     np.testing.assert_allclose(cov[0, 1, 1], OBS_NOISE**2, atol=1e-9)
+
+
+def _moving_scene(consts):
+    rng = np.random.default_rng(4)
+    att = Team.build(rng.uniform((20, 10), (90, 58), (6, 2)), rng.normal(0, 4, (6, 2)), consts=consts)
+    dfn = Team.build(rng.uniform((20, 10), (90, 58), (6, 2)), rng.normal(0, 4, (6, 2)), consts=consts)
+    return Scene(att, dfn, 0)
+
+
+def _far_goals(scene):
+    goal = np.zeros((1, len(KNOTS), 12, 2))
+    goal[...] = np.concatenate([scene.attackers.pos, scene.defenders.pos]) + (40.0, 0.0)
+    return goal
+
+
+def test_prefetch_checks_futures_with_different_reactions_apart():
+    """Batching two futures of one scene with reactions 0 s and 0.5 s gives each the result it gets alone."""
+    times = [[0.3, 1.0, 2.0]]
+    out = {}
+    for together in (False, True):
+        made = []
+        for reaction in (0.0, 0.5):
+            consts = EngineConstants(reaction=reaction)
+            scene = made[0][0].scene if made else _moving_scene(consts)
+            made.append(plan_futures(scene, _far_goals(scene), np.ones((1, len(KNOTS), 12)), np.zeros((1, 12), bool),
+                                     consts))  # fmt: skip
+        futures = [m[0] for m in made]
+        if together:
+            prefetch(futures, times * 2)
+        else:
+            for f in futures:
+                prefetch([f], times)
+        out[together] = [
+            np.concatenate([f.at(t).attackers.pos, f.at(t).defenders.pos]) for f in futures for t in (1.0, 2.0)
+        ]
+    for a, b in zip(out[False], out[True], strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_a_future_extends_its_rollout_from_its_last_state(monkeypatch):
+    consts = EngineConstants(reaction=0.3)
+    scene = _moving_scene(consts)
+    args = (scene, _far_goals(scene), np.full((1, len(KNOTS), 12), 0.7), np.zeros((1, 12), bool), consts)
+    short = plan_futures(*args, t_max=1.0)[0]
+    full = plan_futures(*args, t_max=3.5)[0]
+    starts = []
+    real = mv.rollout
+    monkeypatch.setattr(mv, "rollout", lambda *a, **k: starts.append(k.get("start", 0)) or real(*a, **k))
+    for t in (1.7, 2.4, 3.5):
+        np.testing.assert_array_equal(short.raw(t)[0], full.raw(t)[0])
+        np.testing.assert_array_equal(short.raw(t)[1], full.raw(t)[1])
+    assert starts == [21, 35, 49]  # a 1.0 s plan holds 21 steps; each call extends from the last one
