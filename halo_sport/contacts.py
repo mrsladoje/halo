@@ -193,9 +193,11 @@ class WoodworkHit:
 
 
 def woodwork_hit(y_line, z_line, v_in, cc: ContactConstants) -> WoodworkHit:
-    """Exact cylinder geometry: a ball whose centre would cross the goal line at ``(y_line, z_line)`` with velocity
-    ``v_in`` hits a post (vertical cylinder) or the bar (horizontal cylinder) when its centre passes within
-    ``POST_RADIUS + BALL_RADIUS`` of the axis. It reflects off the cylinder normal at the contact point with ``e_w``.
+    """Exact cylinder geometry on the swept path: a ball whose centre would cross the goal line at ``(y_line,
+    z_line)`` on a straight path with velocity ``v_in`` hits a post (vertical cylinder) or the bar (horizontal
+    cylinder) when that path enters ``POST_RADIUS + BALL_RADIUS`` of the axis at or before the crossing, within the
+    cylinder's length; an oblique path can meet a post well away from where it crosses. The first cylinder met wins.
+    It reflects off the cylinder normal at the contact point with ``e_w``.
     """
     y = np.atleast_1d(np.asarray(y_line, float))
     z = np.atleast_1d(np.asarray(z_line, float))
@@ -205,10 +207,11 @@ def woodwork_hit(y_line, z_line, v_in, cc: ContactConstants) -> WoodworkHit:
     cross = np.stack([np.full_like(y, PITCH_X), y, z], -1)
     contact = cross.copy()
     normal = np.zeros_like(v)
-    hit = np.zeros(len(y), bool)
-    # Each cylinder: the two coordinates across its axis (x and y for a post, x and z for the bar).
-    cylinders = [(1, p, np.abs(z) <= BAR_Z) for p in POST_Y]
-    cylinders.append((2, BAR_Z, np.abs(y - GOAL_Y) <= GOAL_HALF_WIDTH + POST_RADIUS))
+    first = np.full(len(y), np.inf)
+    # Each cylinder: the coordinate across its axis besides x (y for a post, z for the bar), its centre there, and
+    # whether a contact point lies along its length.
+    cylinders = [(1, p, lambda at: np.abs(at[:, 2]) <= BAR_Z) for p in POST_Y]
+    cylinders.append((2, BAR_Z, lambda at: np.abs(at[:, 1] - GOAL_Y) <= GOAL_HALF_WIDTH + POST_RADIUS))
     for axis, centre, along in cylinders:
         rel = np.stack([cross[:, 0] - PITCH_X, cross[:, axis] - centre], -1)
         d = np.stack([v_hat[:, 0], v_hat[:, axis]], -1)
@@ -216,14 +219,14 @@ def woodwork_hit(y_line, z_line, v_in, cc: ContactConstants) -> WoodworkHit:
         b = np.sum(rel * d, -1)
         c = np.sum(rel * rel, -1) - reach**2
         disc = b * b - a * c
-        new = along & (disc >= 0) & ~hit & (np.abs(rel[:, 1]) < reach)
         s = (-b - np.sqrt(np.maximum(disc, 0))) / a
         at = cross + s[:, None] * v_hat
+        new = (disc >= 0) & (s <= 1e-9) & along(at) & (s < first)
         n2 = np.stack([at[:, 0] - PITCH_X, at[:, axis] - centre], -1) / reach
         n = np.zeros_like(v)
         n[:, 0], n[:, axis] = n2[:, 0], n2[:, 1]
-        contact[new], normal[new] = at[new], n[new]
-        hit |= new
+        contact[new], normal[new], first[new] = at[new], n[new], s[new]
+    hit = np.isfinite(first)
     v_out = np.where(hit[:, None], reflect(v, normal, cc.post_restitution), v)
     return WoodworkHit(contact, v_out, hit)
 
@@ -253,7 +256,7 @@ class DeflectedPaths:
 
 
 def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
-    """Table paths over the flight horizon: bilinear in speed and elevation, nearest height, then rotated to the
+    """Table paths over the flight horizon: linear in speed, elevation and contact height, then rotated to the
     outgoing heading and moved to the contact point."""
     contact = np.atleast_2d(np.asarray(contact, float))
     v = np.atleast_2d(np.asarray(v_out, float))
@@ -266,15 +269,17 @@ def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
     step = TABLE_ELEVATIONS[1] - TABLE_ELEVATIONS[0]
     ei = np.minimum(((elev - TABLE_ELEVATIONS[0]) / step).astype(int), len(TABLE_ELEVATIONS) - 2)
     fe = ((elev - TABLE_ELEVATIONS[ei]) / step)[:, None]
-    hi = np.argmin(np.abs(TABLE_HEIGHTS[None] - np.clip(contact[:, 2:3], 0, None)), axis=1)
+    height = np.clip(contact[:, 2], TABLE_HEIGHTS[0], TABLE_HEIGHTS[-1])
+    hi = np.clip(np.searchsorted(TABLE_HEIGHTS, height, side="right") - 1, 0, len(TABLE_HEIGHTS) - 2)
+    fh = ((height - TABLE_HEIGHTS[hi]) / (TABLE_HEIGHTS[hi + 1] - TABLE_HEIGHTS[hi]))[:, None]
     corners = [
-        ((1 - fs) * (1 - fe), lo, ei),
-        (fs * (1 - fe), lo + 1, ei),
-        ((1 - fs) * fe, lo, ei + 1),
-        (fs * fe, lo + 1, ei + 1),
+        (ws * we * wh, lo + i, ei + j, hi + k)
+        for i, ws in enumerate((1 - fs, fs))
+        for j, we in enumerate((1 - fe, fe))
+        for k, wh in enumerate((1 - fh, fh))
     ]
-    local = sum(w[..., None] * pos_table[a, b, hi] for w, a, b in corners)
-    run = sum(w * speed_table[a, b, hi] for w, a, b in corners)
+    local = sum(w[..., None] * pos_table[a, b, c] for w, a, b, c in corners)
+    run = sum(w * speed_table[a, b, c] for w, a, b, c in corners)
     heading = np.arctan2(v[:, 1], v[:, 0])[:, None]
     c, s = np.cos(heading), np.sin(heading)
     out = np.empty_like(local)

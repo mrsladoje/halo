@@ -308,6 +308,28 @@ def test_post_hit_reflects_by_the_cylinder_geometry():
     assert not woodwork_hit(POST_Y[0] - reach - 0.01, 1.0, [25.0, 0.0, 0.0], cc).hit[0]
 
 
+def test_an_oblique_ball_meets_the_post_before_it_crosses_the_line():
+    """A ball running almost along the line crosses it 0.46 m inside the post, but its path passes 0.112 m from the
+    post's axis on the way, inside the 0.17 m reach: it hits the post on the field side."""
+    cc = ContactConstants()
+    v = np.array([5.0, 20.0, 0.0])
+    lateral = 0.112 * np.linalg.norm(v[:2]) / v[0]
+    hit = woodwork_hit(POST_Y[0] + lateral, 1.0, v, cc)
+    assert hit.hit[0]
+    assert hit.contact[0, 0] < PITCH_X
+    assert np.hypot(hit.contact[0, 0] - PITCH_X, hit.contact[0, 1] - POST_Y[0]) == pytest.approx(
+        POST_RADIUS + BALL_RADIUS
+    )
+    assert hit.v_out[0, 0] < 0  # it comes back off the post
+
+
+def test_a_deflection_starts_at_its_own_contact_height():
+    """The table reads the contact height between its rows: a ball off the bar's underside at 2.28 m starts there,
+    not at the 2.5 m row."""
+    paths = deflected_paths([[PITCH_X - 0.2, GOAL_Y, 2.28]], [[-8.0, 0.0, 0.0]], EngineConstants())
+    assert paths.pos[0, 0, 2] == pytest.approx(2.28, abs=0.01)
+
+
 def test_a_post_reflection_into_the_goal_is_a_goal():
     consts, model = EngineConstants(), ValueModel()
     cc = ContactConstants()
