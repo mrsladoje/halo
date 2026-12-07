@@ -57,8 +57,10 @@ _SIM_HORIZON = 0.5
 _NEVER = 1e6
 # Prune a player where his lower-bound reach time is this many timing scales after the ball (chance < 1e-4).
 _PRUNE_MARGIN = 5.5
-MAX_LAUNCHES = 8
 LAUNCH_P_TIE = 0.01
+# An execution node can need any launch speed up to the hardest kick (m/s): its path blends two launches of this grid,
+# each integrated, so it is never a stretched or clamped copy of the chosen launch.
+NODE_SPEEDS = np.arange(2.0, 36.0 + 1e-9, 1.0)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -772,13 +774,6 @@ def candidate_launches(ball_name: str, distance: float, consts: EngineConstants)
     return np.where(np.isfinite(t))[0]
 
 
-def spread_launches(idx: np.ndarray, limit: int = MAX_LAUNCHES) -> np.ndarray:
-    """At most ``limit`` launches spread evenly over ``idx`` (ordered by speed, then angle)."""
-    if len(idx) <= limit:
-        return idx
-    return idx[np.unique(np.linspace(0, len(idx) - 1, limit).round().astype(int))]
-
-
 @dataclass(frozen=True)
 class PlacedPaths:
     """Launches placed on the pitch: positions ``(n, S, 3)``, ball speed and the bouncing flag ``(n, S)``."""
@@ -838,42 +833,56 @@ def _place(ball: BallType, path, speed, bouncing, landing, origin: np.ndarray, a
     return PlacedPaths(world, speed, bouncing)
 
 
+@cache
+def node_table(ball_name: str, angle: float, consts: EngineConstants) -> Trajectories:
+    """Launches of one ball type at one angle on ``NODE_SPEEDS``, integrated once per type, angle and constants."""
+    ball = BALL_TYPES[ball_name]
+    spin = _spin_vectors(ball.spin_kind, ball.spin_rps, len(NODE_SPEEDS))
+    return integrate_flight(NODE_SPEEDS, np.full(len(NODE_SPEEDS), angle), spin, ball, consts)
+
+
 def perturbed_launch_paths(
     ball_name: str, launch: int, origin: np.ndarray, aim: np.ndarray, targets: np.ndarray, consts: EngineConstants
 ) -> PlacedPaths:
     """Launch ``launch`` (aimed at ``aim``) solved again for each of ``targets`` at the same launch angle, and placed.
 
-    The launch speed is solved so that a landing-aimed ball lands at the target and any other ball is at the target
-    when the chosen launch is at ``aim``: a longer target takes a faster ball, not a stretched one. The speed is
-    interpolated between the two launches of the table that bracket it, so a target at the aim gives the launch itself;
-    past the fastest launch of that angle the path is stretched.
+    The launch speed is solved so that a landing-aimed ball lands at the target, and any other ball is at the target
+    when the chosen launch is at ``aim`` (a target at the aim gives the launch itself): a longer target takes a faster
+    ball. The path blends the two integrated launches of ``node_table`` that bracket that speed; a target past the
+    hardest kick gets the hardest kick, which falls short. No node path is stretched, so a landing-aimed launch that
+    the nominal choice stretched to its aim (``candidate_launches`` tolerance) is kicked at its own speed here.
     """
     ball = BALL_TYPES[ball_name]
     grid, traj = launch_table(ball_name, consts)
-    rows = np.flatnonzero(grid[:, 1] == grid[launch, 1])
+    table = node_table(ball_name, float(grid[launch, 1]), consts)
     dist = float(np.hypot(*(np.asarray(aim, float) - origin)))
     if ball.aim_is_landing:
-        reach = traj.landing[rows]
+        reach = np.nan_to_num(table.landing, nan=0.0)
     else:
         t_aim = float(np.interp(dist, _distance_along(traj.pos[launch]), SAMPLE_TIMES))
         k = min(int(t_aim / DT_SAMPLE), N_SAMPLES - 2)
-        w = t_aim / DT_SAMPLE - k
-        along = _distance_along(traj.pos[rows])
-        reach = (1 - w) * along[:, k] + w * along[:, k + 1]
+        frac = t_aim / DT_SAMPLE - k
+        along = _distance_along(table.pos)
+        reach = (1 - frac) * along[:, k] + frac * along[:, k + 1]
     reach = np.maximum.accumulate(reach)
-    here = int(np.flatnonzero(rows == launch)[0])
-    want = reach[here] * np.hypot(*(np.asarray(targets, float) - origin).T) / max(dist, 1e-9)
-    at = np.interp(want, reach, np.arange(len(rows), dtype=float))
-    lo = np.minimum(np.floor(at).astype(int), max(len(rows) - 2, 0))
-    hi = np.minimum(lo + 1, len(rows) - 1)
+    here = int(np.flatnonzero(grid[launch, 0] == NODE_SPEEDS)[0])
+    span = np.asarray(targets, float) - origin
+    want = np.hypot(*span.T) if ball.aim_is_landing else reach[here] * np.hypot(*span.T) / max(dist, 1e-9)
+    at = np.interp(want, reach, np.arange(len(NODE_SPEEDS), dtype=float))
+    lo = np.minimum(np.floor(at).astype(int), len(NODE_SPEEDS) - 2)
     w = (at - lo)[:, None]
-    a, b = rows[lo], rows[hi]
+    a, b = lo, lo + 1
+    landing = (1 - w[:, 0]) * table.landing[a] + w[:, 0] * table.landing[b]
+    if ball.aim_is_landing:
+        # Placed at its own landing along the target's direction: rotated, never scaled.
+        direction = span / np.maximum(np.hypot(*span.T), 1e-9)[:, None]
+        targets = origin + direction * landing[:, None]
     return _place(
         ball,
-        (1 - w)[..., None] * traj.pos[a] + w[..., None] * traj.pos[b],
-        (1 - w) * traj.speed[a] + w * traj.speed[b],
-        np.where(w < 0.5, traj.bouncing[a], traj.bouncing[b]),
-        (1 - w[:, 0]) * traj.landing[a] + w[:, 0] * traj.landing[b],
+        (1 - w)[..., None] * table.pos[a] + w[..., None] * table.pos[b],
+        (1 - w) * table.speed[a] + w * table.speed[b],
+        np.where(w < 0.5, table.bouncing[a], table.bouncing[b]),
+        landing,
         origin,
         targets,
     )
@@ -1733,7 +1742,7 @@ class Engine:
             ball = BALL_TYPES[option.ball_type]
             aim = np.asarray(option.aim, float)
             dist = float(np.hypot(*(aim - origin)))
-            idx = spread_launches(candidate_launches(ball.name, dist, consts)) if dist >= 1.0 else np.array([], int)
+            idx = candidate_launches(ball.name, dist, consts) if dist >= 1.0 else np.array([], int)
             if len(idx) == 0:
                 labels[i] = OptionLabel(0.0, 0.0, 0.0, 0.0, False, feasible=False)
                 continue
