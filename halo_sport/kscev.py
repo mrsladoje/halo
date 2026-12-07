@@ -53,6 +53,7 @@ _NEVER = 1e6
 # Prune a player where his lower-bound reach time is this many timing scales after the ball (chance < 1e-4).
 _PRUNE_MARGIN = 5.5
 MAX_LAUNCHES = 8
+LAUNCH_P_TIE = 0.01
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1634,10 +1635,12 @@ class Engine:
         pressure = under_pressure(scene, consts)
         for (_, ball, aim, dist, idx), (lo, hi) in zip(live, spans, strict=True):
             paths = placed.pos[lo:hi]
-            # The launch with the highest P; among launches within 0.01 of it, the one that reaches the aim first.
+            # Among launches within LAUNCH_P_TIE of the highest P, the one that reaches the aim first (then higher P).
             reached = np.hypot(*(paths[..., :2] - origin).transpose(2, 0, 1)) >= dist - 1e-6
             t_aim = np.where(reached.any(axis=1), SAMPLE_TIMES[np.argmax(reached, axis=1)], np.inf)
-            pick = lo + int(np.lexsort((t_aim, -np.round(nominal.p[lo:hi], 2)))[0])
+            p_lo = nominal.p[lo:hi]
+            t_aim = np.where(p_lo >= p_lo.max() - LAUNCH_P_TIE, t_aim, np.inf)
+            pick = lo + int(np.lexsort((-p_lo, t_aim))[0])
             launch = launch_table(ball.name, consts)[0][idx[pick - lo]]
             sigma = execution_spread(ball.name, dist, float(launch[0]), pressure, consts)
             q_parts.append(self._quadrature_paths(ball.name, int(idx[pick - lo]), origin, aim, sigma))

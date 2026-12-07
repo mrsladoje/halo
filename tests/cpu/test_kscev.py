@@ -9,7 +9,9 @@ import pytest
 
 from halo_sport.kscev import (
     BALL_TYPES,
+    CHOICE_SAMPLES,
     GOAL_Y,
+    LAUNCH_P_TIE,
     PITCH_X,
     SAMPLE_TIMES,
     SPIN_CAP_RPS,
@@ -23,6 +25,7 @@ from halo_sport.kscev import (
     _spin_vectors,
     candidate_launches,
     defenders_beaten,
+    evaluate_passes,
     evaluate_shots,
     fit_cell_normalizer,
     integrate_flight,
@@ -39,6 +42,7 @@ from halo_sport.kscev import (
     reach_time,
     reach_time_pairs,
     simulate_reach_time,
+    spread_launches,
     truncated_nodes,
     turnover_cost,
     turnover_costs,
@@ -378,6 +382,26 @@ def test_an_offside_receiver_gets_no_completion_from_any_execution_node(engine):
     label = engine.label_option(scene, Option("driven", offside))
     assert label.offside and label.receiver == 1
     assert label.p == 0.0 and label.v == 0.0
+
+
+def test_the_launch_is_the_fastest_to_the_aim_among_those_near_the_best_p(engine):
+    # P rounded to two decimals chose a 1.70 s launch (P 0.698) over a 1.35 s one (P 0.694).
+    scene = _open_play([(44.4, 36.8), (70.2, 36.9)], [(53.9, 27.1), (67.6, 43.0)])
+    origin, aim = scene.ball.astype(float), np.array([70.2, 36.9])
+    dist = float(np.hypot(*(aim - origin)))
+    consts = engine.consts
+    idx = spread_launches(candidate_launches("driven", dist, consts))
+    placed = place_paths("driven", idx, origin, aim, consts)
+    p = evaluate_passes(scene, placed, np.full(len(idx), BALL_TYPES["driven"].control), consts, CHOICE_SAMPLES).p
+    reached = np.hypot(*(placed.pos[..., :2] - origin).transpose(2, 0, 1)) >= dist - 1e-6
+    t_aim = np.where(reached.any(axis=1), SAMPLE_TIMES[np.argmax(reached, axis=1)], np.inf)
+    eligible = p >= p.max() - LAUNCH_P_TIE
+    fastest = t_aim[eligible].min()
+    label = engine.label_option(scene, Option("driven", tuple(aim)))
+    grid, _ = launch_table("driven", consts)
+    chosen = int(np.flatnonzero((grid == label.launch).all(axis=1))[0])
+    assert t_aim[list(idx).index(chosen)] == fastest
+    assert fastest < t_aim[np.argmax(p)]
 
 
 def test_one_decision_with_eight_options_is_fast(engine):
