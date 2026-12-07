@@ -1,6 +1,7 @@
 """Perception, answer key, prompt and mirror of PRD §6.2."""
 
 import re
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -187,3 +188,48 @@ def test_perceive_skips_untracked_past_position_without_nan():
     perception = perceive(_frame(past_att_pos=past_att), np.random.default_rng(0))
     assert all(not (p.team == ATTACKERS and p.index == 6) for p in perception.players)
     assert all(np.isfinite([p.x, p.y, p.vx, p.vy]).all() for p in perception.players)
+
+
+def test_a_remembered_player_never_shows_his_hidden_current_velocity():
+    frame = _frame()
+    past = frame.att_pos.copy()
+    remembered = replace(frame, past_att_pos=past, past_def_pos=frame.def_pos.copy(), past_age=1.5)
+    att_vel = remembered.att_vel + 6.0
+    att_vel[frame.passer] = frame.att_vel[frame.passer]  # his own speed sets his view; only the others change
+    faster = replace(remembered, att_vel=att_vel, def_vel=remembered.def_vel - 6.0)
+    for seed in range(5):
+        a, b = perceive(remembered, np.random.default_rng(seed)), perceive(faster, np.random.default_rng(seed))
+        for pa, pb in zip(a.players, b.players, strict=True):
+            if pa.age_s > 0:
+                assert (pa.vx, pa.vy) == (pb.vx, pb.vy) == (0.0, 0.0)
+
+
+def test_the_passer_is_shown_and_labelled_at_one_decimal_and_keeps_his_keeper_flag():
+    frame = _frame()
+    att = frame.att_pos.copy()
+    att[frame.passer] += 0.001
+    a = perceive(frame, np.random.default_rng(1))
+    b = perceive(replace(frame, att_pos=att), np.random.default_rng(1))
+    assert a == b
+    keeper = perceive(replace(frame, att_gk=frame.passer), np.random.default_rng(1))
+    assert keeper.you.is_gk
+
+
+def test_a_player_with_a_missing_coordinate_is_not_perceived_and_a_bad_passer_raises():
+    frame = _frame()
+    dfn = frame.def_pos.copy()
+    dfn[0, 1] = np.nan
+    perception = perceive(replace(frame, def_pos=dfn), np.random.default_rng(0))
+    assert all(not (p.team != ATTACKERS and p.index == 0) for p in perception.players)
+    att = frame.att_pos.copy()
+    att[frame.passer, 1] = np.nan
+    with pytest.raises(ValueError):
+        perceive(replace(frame, att_pos=att), np.random.default_rng(0))
+
+
+def test_a_tiny_positive_weight_keeps_the_weighted_mean_and_the_identity():
+    p_i = np.array([9e-10] + [0.0] * 11)
+    v_i = np.array([95.0] * 12)
+    key = aggregate_samples(p_i, v_i, np.ones(12), False)
+    assert key.v == pytest.approx(95.0)
+    assert abs(key.ev - (key.p * key.v - (1 - key.p) * key.c)) < 1e-12

@@ -70,6 +70,8 @@ class Frame:
     past_att_pos: np.ndarray | None = None
     past_def_pos: np.ndarray | None = None
     past_age: float = 1.5
+    past_att_vel: np.ndarray | None = None
+    past_def_vel: np.ndarray | None = None
 
     def mirrored(self) -> Frame:
         """The left-right mirror ``y -> 68 - y``: a valid second state, because the physics is symmetric."""
@@ -95,6 +97,8 @@ class Frame:
             ball_from=None if self.ball_from is None else (self.ball_from[0], PITCH_Y - self.ball_from[1]),
             past_att_pos=flip(self.past_att_pos),
             past_def_pos=flip(self.past_def_pos),
+            past_att_vel=None if self.past_att_vel is None else flip_vel(self.past_att_vel),
+            past_def_vel=None if self.past_def_vel is None else flip_vel(self.past_def_vel),
         )
 
 
@@ -157,17 +161,34 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
     view = view_direction(frame, consts)
     view_deg = math.degrees(math.atan2(view[1], view[0]))
     speeds_hidden = bool(rng.random() < consts.hidden_speed_share)
-    you = SeenPlayer(ATTACKERS, frame.passer, False, *me, *frame.att_vel[frame.passer], 0.0, 0.0, 0.0)
+    my_vel = frame.att_vel[frame.passer]
+    if not (np.isfinite(me).all() and np.isfinite(my_vel).all()):
+        raise ValueError("the passer's position or velocity is not finite")
+    # Every shown number is canonical (one decimal) once, and the answer key reads the same numbers as the prompt.
+    you = SeenPlayer(
+        ATTACKERS,
+        frame.passer,
+        frame.att_gk == frame.passer,
+        round(float(me[0]), 1),
+        round(float(me[1]), 1),
+        round(float(my_vel[0]), 1),
+        round(float(my_vel[1]), 1),
+        0.0,
+        0.0,
+        0.0,
+    )
 
     seen = []
     teams = (
-        (ATTACKERS, frame.att_pos, frame.att_vel, frame.past_att_pos, frame.att_gk),
-        (DEFENDERS, frame.def_pos, frame.def_vel, frame.past_def_pos, frame.def_gk),
+        (ATTACKERS, frame.att_pos, frame.att_vel, frame.past_att_pos, frame.past_att_vel, frame.att_gk),
+        (DEFENDERS, frame.def_pos, frame.def_vel, frame.past_def_pos, frame.past_def_vel, frame.def_gk),
     )
-    for team, pos, vel, past, gk in teams:
+    for team, pos, vel, past, past_vel, gk in teams:
         for i in range(len(pos)):
             if team == ATTACKERS and i == frame.passer:
                 continue
+            if not (np.isfinite(pos[i]).all() and np.isfinite(vel[i]).all()):
+                continue  # a player without a complete tracked state is not perceived
             rel = pos[i] - me
             dist = float(np.hypot(*rel))
             angle = abs(math.degrees(math.atan2(view[0] * rel[1] - view[1] * rel[0], view @ rel))) if dist > 0 else 0
@@ -200,7 +221,10 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
                 off = shown_pos - pos[i]
                 if np.hypot(*off) > p_err:
                     shown_pos = pos[i] + off * (p_err / np.hypot(*off))
-                shown_vel = vel[i] + _uniform_in_disk(rng, v_err)
+                # The velocity of the same scan, never the hidden current one; with no measured scan velocity, the
+                # still prior inside the stated radius.
+                scan_vel = None if past_vel is None else np.asarray(past_vel[i], float)
+                shown_vel = scan_vel if scan_vel is not None and np.isfinite(scan_vel).all() else np.zeros(2)
             seen.append(
                 SeenPlayer(
                     team,
@@ -238,14 +262,16 @@ class KeyLabel:
 def aggregate_samples(p_i, v_i, c_i, is_shot: bool) -> KeyLabel:
     """``P`` = mean ``P_i``; ``V`` weighted by ``P_i``; ``C`` weighted by ``1 - P_i``; ``EV`` = mean ``EV_i``.
 
-    With these weights ``EV = P V - (1 - P) C`` holds exactly. A weight sum below 1e-9 falls back to the plain mean,
-    whose weight in ``EV`` is then 0.
+    With these weights ``EV = P V - (1 - P) C`` holds exactly. A zero weight sum falls back to the plain mean, whose
+    weight in ``EV`` is then 0; any positive sum, however small, keeps the weighted mean and the exact identity.
     """
     p_i, v_i, c_i = (np.asarray(x, float) for x in (p_i, v_i, c_i))
     ev_i = p_i * v_i - (1 - p_i) * c_i
     w_ok, w_fail = p_i.sum(), (1 - p_i).sum()
-    v = float((p_i * v_i).sum() / w_ok) if w_ok >= 1e-9 else float(v_i.mean())
-    c = float(((1 - p_i) * c_i).sum() / w_fail) if w_fail >= 1e-9 else float(c_i.mean())
+    v = float((p_i * v_i).sum() / w_ok) if w_ok > 0 else float(v_i.mean())
+    c = float(((1 - p_i) * c_i).sum() / w_fail) if w_fail > 0 else float(c_i.mean())
+    if not np.isfinite([p_i.mean(), v, c, ev_i.mean()]).all():
+        raise ValueError("a hidden-state sample gave a non-finite label")
     return KeyLabel(float(p_i.mean()), v, c, float(ev_i.mean()), is_shot, tuple(float(x) for x in ev_i))
 
 
