@@ -12,7 +12,7 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import gate1a_movement as g
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
-from halo_sport.kscev import PITCH_X, PITCH_Y, Scene, Team
+from halo_sport.kscev import PITCH_X, PITCH_Y, Engine, EngineConstants, Scene, Team, under_pressure, with_constants
 from halo_sport.validation_stats import auc_gain, paired_bootstrap, safe_auc, wilson
 
 FPS = 10.0
@@ -545,6 +545,27 @@ def test_chase_scene_starts_each_defender_from_his_predicted_state():
     np.testing.assert_allclose(d.vel[0], [4.0, 0.0])
     assert np.hypot(*d.vel[1]) <= 11.5 + 1e-9
     np.testing.assert_allclose(moved.attackers.pos, frame.attackers.pos)
+
+
+def test_same_delay_pass_ps_differ_only_by_the_defender_states(event):
+    q = g.build_query(event)
+    engine = Engine(EngineConstants())
+    # Constant velocity is what the reach model's reaction drift already assumes: both P must be equal.
+    p_pass, p_move = g.same_delay_pass_ps(engine, q, g.constant_velocity_factory(q), event.rp, 0.2)
+    assert p_pass == pytest.approx(p_move, abs=1e-12)
+    # The baseline uses the same delay, not the engine's own reaction.
+    delayed = with_constants(engine, reaction=0.2)
+    assert p_pass == pytest.approx(g.scene_pass_p(delayed, q.scene, event.rp), abs=1e-12)
+
+
+def test_pressure_held_keeps_the_release_pressure():
+    att = Team.build([[50.0, 30.0], [60.0, 30.0]], gk=None)
+    near = Scene(att, Team.build([[52.0, 30.0], [80.0, 40.0]], gk=None), 0)
+    far = Scene(att, Team.build([[62.0, 40.0], [80.0, 40.0]], gk=None), 0)
+    engine = Engine(EngineConstants())
+    assert under_pressure(near, engine.consts) and not under_pressure(far, engine.consts)
+    assert under_pressure(far, g.pressure_held(engine, near).consts)
+    assert not under_pressure(near, g.pressure_held(engine, far).consts)
 
 
 def test_decompose_noise_splits_variance_and_counts_flips():
