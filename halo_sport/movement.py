@@ -118,6 +118,24 @@ class BallPath:
     vel: np.ndarray
     possession: np.ndarray
 
+    def __post_init__(self):
+        """Finite, strictly increasing times and finite tokens: the causal masks read the array order as time order,
+        and a NaN token reaches every knot through the masked products. The arrays are stored read-only."""
+        times = np.array(self.times, float)
+        xyz = np.array(self.xyz, float)
+        vel = np.array(self.vel, float)
+        possession = np.array(self.possession, np.int64)
+        n = len(times)
+        if times.ndim != 1 or xyz.shape != (n, 3) or vel.shape != (n, 3) or possession.shape != (n,):
+            raise ValueError("a ball path needs times (T,), xyz (T, 3), vel (T, 3) and possession (T,)")
+        if not (np.isfinite(times).all() and np.isfinite(xyz).all() and np.isfinite(vel).all()):
+            raise ValueError("a ball path token is NaN or infinite")
+        if n and (times[0] < 0.0 or (np.diff(times) <= 0.0).any()):
+            raise ValueError("ball path times must start at or after the kick and increase strictly")
+        for name, arr in (("times", times), ("xyz", xyz), ("vel", vel), ("possession", possession)):
+            arr.flags.writeable = False
+            object.__setattr__(self, name, arr)
+
     @classmethod
     def from_samples(
         cls, xyz: np.ndarray, sample_dt: float = DT, control_time: float | None = None, owner: int = POSSESSION_OURS

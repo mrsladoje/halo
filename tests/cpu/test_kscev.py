@@ -873,3 +873,25 @@ def test_a_reception_too_unlikely_for_an_absolute_cutoff_still_takes_the_best_ar
     assert label.receiver == 1
     assert label.arrival_time == pytest.approx(2.7)
     assert label.arrival[0] == pytest.approx(54.9177, abs=1e-3)
+
+
+def test_a_nonfinite_coordinate_raises_instead_of_giving_a_nan_label(engine):
+    # A defender at (40, NaN) gave V and EV NaN; a NaN aim or velocity must also raise.
+    good = _scene([(30.0, 34.0), (50.0, 34.0)], [(45.0, 30.0), (104.0, GOAL_Y)], def_gk=1)
+    assert all(math.isfinite(lab.ev) for lab in engine.label(good, [Option("ground", (50.0, 34.0))]))
+    bad = _scene([(30.0, 34.0), (50.0, 34.0)], [(40.0, math.nan), (104.0, GOAL_Y)], def_gk=1)
+    with pytest.raises(ValueError, match="defender"):
+        engine.label(bad, [Option("ground", (50.0, 34.0))])
+    with pytest.raises(ValueError, match="aim"):
+        engine.label(good, [Option("ground", (50.0, math.inf))])
+    moving = _scene([(30.0, 34.0), (50.0, 34.0)], [(45.0, 30.0), (104.0, GOAL_Y)], def_vel=[(math.nan, 0), (0, 0)])
+    with pytest.raises(ValueError, match="vel"):
+        engine.label(moving, [Option("shot:power")])
+
+
+def test_an_impossible_option_says_so_on_its_label(engine):
+    # A one-centimetre ground pass has no launch: four zeros that are not an outcome, flagged feasible=False.
+    scene = _scene([(60.0, 34.0), (90.0, 34.0)], [(65.0, 34.0), (75.0, 34.0)], att_vel=[(2.0, 0.0), (0.0, 0.0)])
+    real, impossible = engine.label(scene, [Option("ground", (90.0, 34.0)), Option("ground", (60.01, 34.0))])
+    assert real.feasible and not impossible.feasible
+    assert (impossible.p, impossible.v, impossible.c, impossible.ev) == (0.0, 0.0, 0.0, 0.0)

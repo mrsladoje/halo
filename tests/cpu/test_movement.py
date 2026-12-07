@@ -520,3 +520,17 @@ def test_v2_network_causality_mirror_and_mlx_parity():
         np.testing.assert_allclose(it0.goal, goal_m, atol=1e-4)
     finally:
         mx.set_default_device(prev_dev)
+
+
+def test_a_ball_path_rejects_nonfinite_or_unordered_tokens_and_cannot_be_changed_later():
+    path = BallPath.from_samples(np.column_stack([np.linspace(30, 60, 31), np.full(31, 34.0), np.zeros(31)]), 0.1)
+    nan_height = path.xyz.copy()
+    nan_height[-1, 2] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        BallPath(path.times, nan_height, path.vel, path.possession)
+    order = np.arange(len(path.times))
+    order[[0, -1]] = order[[-1, 0]]
+    with pytest.raises(ValueError, match="increase"):
+        BallPath(*(getattr(path, k)[order] for k in ("times", "xyz", "vel", "possession")))
+    with pytest.raises(ValueError):
+        path.xyz[-1, 2] = np.nan

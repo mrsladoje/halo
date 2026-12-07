@@ -345,6 +345,19 @@ class Team:
         return Team(*(np.concatenate([getattr(self, f), getattr(other, f)]) for f in Team.__dataclass_fields__))
 
 
+def check_finite_scene(scene: Scene) -> None:
+    """Raise ``ValueError`` when a position, velocity or kinematic limit of the scene is NaN or infinite, or the
+    offside line is NaN (``math.inf`` switches offside off)."""
+    for name, team in (("attacker", scene.attackers), ("defender", scene.defenders)):
+        for f in ("pos", "vel", "top_speed", "max_acc", "max_dec"):
+            arr = getattr(team, f)
+            if not np.isfinite(arr).all():
+                bad = np.flatnonzero(~np.isfinite(arr.reshape(len(team), -1)).all(axis=1))
+                raise ValueError(f"{name} {bad.tolist()} has a nonfinite {f}")
+    if scene.offside_line is not None and math.isnan(scene.offside_line):
+        raise ValueError("the offside line is NaN")
+
+
 @dataclass
 class Scene:
     """One decision moment: ``attackers[passer]`` has the ball at its feet. ``offside_line`` fixes the offside line
@@ -2743,7 +2756,21 @@ class Engine:
 
     def label(self, scene: Scene, options: list[Option], future: SceneFuture | None = None) -> list[OptionLabel]:
         """Labels of every option. Pass options share one batched evaluation per stage. The event trees read the
-        players at each branch end from ``future`` (the frame at the pass when it is ``None``)."""
+        players at each branch end from ``future`` (the frame at the pass when it is ``None``).
+
+        Raises ``ValueError`` on a nonfinite scene or aim, and on a nonfinite label. An option that cannot be
+        played has ``feasible=False`` (its four numbers are zero and are not an outcome)."""
+        check_finite_scene(scene)
+        for option in options:
+            if option.aim is not None and not np.isfinite(np.asarray(option.aim, float)).all():
+                raise ValueError(f"option {option} has a nonfinite aim")
+        labels = self._label(scene, options, future)
+        for option, lab in zip(options, labels, strict=True):
+            if not all(math.isfinite(x) for x in (lab.p, lab.v, lab.c, lab.ev)):
+                raise ValueError(f"option {option} got a nonfinite label {lab}")
+        return labels
+
+    def _label(self, scene: Scene, options: list[Option], future: SceneFuture | None) -> list[OptionLabel]:
         labels: list[OptionLabel | None] = [None] * len(options)
         passes = []
         for i, option in enumerate(options):
