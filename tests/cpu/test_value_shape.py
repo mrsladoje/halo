@@ -3,15 +3,20 @@ every calibration match, one shot window from the reception, and contest players
 
 from dataclasses import replace
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
+from halo_sport import fit_value_shape as fvs
 from halo_sport import oracle
 from halo_sport import tracking_data as td
 from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES
 from halo_sport.decision import movement_draw
 from halo_sport.fit_value_shape import (
     SAMPLES,
+    PassEvent,
+    RealScene,
     engine_constants,
     event_seed,
     fit_shape,
@@ -19,8 +24,9 @@ from halo_sport.fit_value_shape import (
     load_samples,
     real_scene,
     sample_event,
+    shape_counts,
 )
-from halo_sport.kscev import SAMPLE_TIMES, Engine, Option
+from halo_sport.kscev import SAMPLE_TIMES, Engine, EngineConstants, Option, Scene, Team
 from halo_sport.movement import WEIGHTS, MovementModel, PassFutures
 
 
@@ -120,12 +126,87 @@ def test_the_value_shape_futures_are_the_ones_label_generation_builds():
             seen.extend(zip(plans, out, strict=True))
             return out
 
-        Engine(consts, futures=keep).label(rs.scene, [Option(t, tuple(rs.point)) for t in GROUND_TYPES + HIGH_TYPES])
+        aim = rs.point if rs.aim is None else rs.aim
+        Engine(consts, futures=keep).label(rs.scene, [Option(t, tuple(aim)) for t in GROUND_TYPES + HIGH_TYPES])
         twin = next(f for p, f in seen if p.receiver == rs.plan.receiver and p.arrival == rs.plan.arrival
                     and np.allclose(p.path, rs.plan.path))  # fmt: skip
-        t = float(SAMPLE_TIMES[rs.plan.arrival])
+        t = float(SAMPLE_TIMES[rs.plan.arrival]) if ev.completed else rs.t_end
         np.testing.assert_allclose(mine.at(t).defenders.pos, twin.at(t).defenders.pos, atol=1e-9)
         other = label_future("learned", rs, consts, seed + 1)
         assert not np.allclose(other.at(t).defenders.pos, mine.at(t).defenders.pos)
         checked += 1
     assert checked >= 3
+
+
+def test_turnover_shape_counts_reads_scene_at_real_interception_time(monkeypatch):
+    """For a turnover, shape_counts must query Ŝ at the real interception time rs.t_end, not SAMPLE_TIMES[plan.arrival];
+    for a completed pass, it queries at SAMPLE_TIMES[plan.arrival]."""
+    consts = EngineConstants(reaction=0.0)
+    att = Team.build([(40.0, 34.0), (65.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    dfn = Team.build([(48.0, 34.0), (80.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    scene = Scene(att, dfn, 0)
+    plan = SimpleNamespace(arrival=40)  # SAMPLE_TIMES[40] == 2.0 s, far from real interception 0.4 s
+    rs = RealScene(scene, None, None, np.array([48.0, 34.0]), 0.4, [], 0, plan, np.array([65.0, 34.0]))
+    seen_times: list[tuple[str, float]] = []
+
+    class _Probe:
+        def __init__(self, source: str):
+            self.source = source
+
+        def at(self, t: float) -> Scene:
+            seen_times.append((self.source, t))
+            return scene
+
+    monkeypatch.setattr(fvs, "real_scene", lambda ev, c, k: rs)
+    monkeypatch.setattr(fvs, "label_future", lambda src, r, c, seed: None if src == "frame" else _Probe(src))
+
+    turnover = PassEvent("m", 10, 0, 1, False, 14, 1, False, True, -1, target=1)
+    assert shape_counts((turnover, consts, {})) is not None
+    assert seen_times == [("physics", 0.4), ("learned", 0.4)]
+
+    seen_times.clear()
+    completed = PassEvent("m", 10, 0, 1, True, 14, 1, True, False, -1, target=1)
+    assert shape_counts((completed, consts, {})) is not None
+    assert seen_times == [("physics", float(SAMPLE_TIMES[40])), ("learned", float(SAMPLE_TIMES[40]))]
+
+
+def test_turnover_real_scene_aims_plan_at_intended_target(monkeypatch):
+    """A 25 m pass aimed at a teammate 25 m away and intercepted after 8 m aims pass_plan at the intended target
+    while keeping rs.point at the 8 m interception spot."""
+    consts = EngineConstants(reaction=0.0)
+    att = Team.build([(40.0, 34.0), (65.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    dfn = Team.build([(48.0, 34.0), (95.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    scene = Scene(att, dfn, 0)
+    n_frames = 50
+    pos = np.zeros((n_frames, 4, 2))
+    pos[:, 0] = (40.0, 34.0)  # passer
+    pos[:, 1] = (65.0, 34.0)  # intended receiver (25 m away)
+    pos[:, 2] = (48.0, 34.0)  # interceptor (8 m away)
+    pos[:, 3] = (95.0, 34.0)
+    ball = np.zeros((n_frames, 3))
+    ball[:, 0] = np.linspace(40.0, 48.0, n_frames)
+    ball[:, 1] = 34.0
+    ball[4:, 0] = 48.0
+    track = SimpleNamespace(fps=10.0, pos=pos, ball=ball, period=np.ones(n_frames, int))
+    slots = np.zeros((n_frames, 4, 2))
+    clock = np.zeros(n_frames)
+    to_m = np.arange(4)
+    sm = SimpleNamespace(scene=scene, att_cols=np.array([0, 1]), def_cols=np.array([2, 3]))
+    aims_seen: list[np.ndarray] = []
+    real_pass_plan = fvs.pass_plan
+
+    def spy_pass_plan(c, sc, aim, types):
+        aims_seen.append(np.array(aim, float))
+        return real_pass_plan(c, sc, aim, types)
+
+    monkeypatch.setattr(fvs, "match_state", lambda mid: (track, slots, clock, to_m))
+    monkeypatch.setattr(td, "scene_at", lambda tr, f, p, s, c, k: sm)
+    monkeypatch.setattr(fvs, "pass_plan", spy_pass_plan)
+
+    ev = PassEvent("m", 0, 0, 1, False, 4, 2, False, False, -1, target=1)
+    rs = real_scene(ev, consts, {})
+    assert rs is not None
+    np.testing.assert_allclose(rs.point, (48.0, 34.0), atol=1e-6)
+    np.testing.assert_allclose(rs.aim, (65.0, 34.0), atol=1e-6)
+    np.testing.assert_allclose(aims_seen[0], (65.0, 34.0), atol=1e-6)
+    assert rs.t_end == pytest.approx(0.4, abs=1e-9)

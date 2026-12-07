@@ -105,6 +105,7 @@ class PassEvent:
     shot_for: bool
     shot_against: bool
     choice: int
+    target: int = -1
 
 
 def possessions(match_id: str, track: td.Tracking) -> list[Possession]:
@@ -164,6 +165,7 @@ def pass_events(match_id: str, track: td.Tracking) -> list[PassEvent]:
                 oracle.shot_within(shots, p.team, nxt.frame_start, window, track.period),
                 oracle.shot_within(shots, 1 - p.team, nxt.frame_start, window, track.period),
                 choice,
+                p.target,
             )
         )
     return out
@@ -217,6 +219,7 @@ class RealScene:
     contest: list[Contest]
     taker: int
     plan: object
+    aim: np.ndarray | None = None
 
 
 def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) -> SceneContext:
@@ -267,21 +270,27 @@ def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene |
     path = BallPath.from_samples(xyz, PATH_DT, t_end, owner)
     end_ball = track.ball[ev.end, :2].astype(float)
     point = np.clip((end_ball - centre) * ev.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
-    found = pass_plan(consts, sm.scene, point, GROUND_TYPES + HIGH_TYPES)
+    aim = point
+    if not ev.completed and ev.target >= 0 and ev.target != ev.passer and np.isfinite(track.pos[f, ev.target]).all():
+        aim = np.clip((track.pos[f, ev.target] - centre) * ev.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
+    found = pass_plan(consts, sm.scene, aim, GROUND_TYPES + HIGH_TYPES)
+    if found is None and aim is not point:
+        aim = point
+        found = pass_plan(consts, sm.scene, point, GROUND_TYPES + HIGH_TYPES)
     if found is None:
         return None
     plan = found[1]
     contest = contest_players(sm.scene, plan.path, plan.samples, plan.intercept, plan.receiver, plan.arrival, consts)
     context = scene_context(ev.match_id, f, ev.sign, sm.att_cols, sm.def_cols)
     taker = np.flatnonzero((sm.att_cols if ev.completed else sm.def_cols) == ev.taker)
-    return RealScene(sm.scene, context, path, point, t_end, contest, int(taker[0]) if len(taker) else -1, plan)
+    return RealScene(sm.scene, context, path, point, t_end, contest, int(taker[0]) if len(taker) else -1, plan, aim)
 
 
 def sample_event(s: oracle.Sample) -> PassEvent:
     """An oracle sample as a ``PassEvent``: its shot outcome is the oracle's (from the reception or interception)."""
     done = s.kind == "pass"
     return PassEvent(s.match_id, s.kick_row, s.passer, s.sign, done, s.end_row, s.end_col, done and s.shot,
-                     not done and s.shot, -1)  # fmt: skip
+                     not done and s.shot, -1, s.target)  # fmt: skip
 
 
 _MODELS: dict = {}
@@ -350,17 +359,18 @@ class QueryFuture:
 
 
 def shape_counts(job) -> dict | None:
-    """``DefendersBeaten`` and ``PC_att`` (completed passes) or ``DefendersOutOfPosition`` (turnovers) for each
-    source of the scene, read at the plan's arrival from the futures label generation builds (``label_future``)."""
+    """``DefendersBeaten`` and ``PC_att`` (completed passes, at the plan's arrival) or ``DefendersOutOfPosition``
+    (turnovers, at the real interception time ``rs.t_end``, per PRD §6.1) for each source of the scene, from the
+    futures label generation builds (``label_future``)."""
     ev, consts, kin = job
     rs = real_scene(ev, consts, kin)
     if rs is None:
         return None
     out = {"x": float(rs.point[0]), "y": float(rs.point[1]), "completed": ev.completed}
-    t_arrival = float(SAMPLE_TIMES[rs.plan.arrival])
+    t_read = float(SAMPLE_TIMES[rs.plan.arrival]) if ev.completed else rs.t_end
     for source in SOURCES:
         future = label_future(source, rs, consts, event_seed(ev))
-        scene = rs.scene if future is None else future.at(t_arrival)
+        scene = rs.scene if future is None else future.at(t_read)
         if ev.completed:
             window = rs.t_end if future is None else consts.touch_time
             out[f"db_{source}"] = defenders_beaten(scene, rs.point, window, consts)
