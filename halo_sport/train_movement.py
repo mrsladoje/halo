@@ -496,6 +496,18 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
     return out
 
 
+def clipped_step(opt: torch.optim.Optimizer, params, max_norm: float = 1.0) -> bool:
+    """Clip the gradients to total norm ``max_norm`` and step, unless the norm is not finite: then the step is
+    skipped (clipping by an infinite norm would zero every gradient, and a NaN would reach the weights). Whether it
+    stepped; reading the norm waits for the device."""
+    params = list(params)
+    norm = torch.nn.utils.clip_grad_norm_(params, max_norm)
+    if not torch.isfinite(norm):
+        return False
+    opt.step()
+    return True
+
+
 def epoch_order(n_windows: int, stride: int, epoch: int, device) -> torch.Tensor:
     """The shuffled windows of one epoch: every ``stride``-th window (frame order within a match) from offset
     ``epoch % stride``, so ``stride`` epochs together use each window once."""
@@ -539,7 +551,7 @@ def train(args) -> None:
     start = time.time()
     for epoch in range(args.epochs):
         perm = epoch_order(len(tr), args.stride, epoch, device)[: steps_per_epoch * args.batch]
-        loss_sum = torch.zeros((), device=device)
+        loss_sum, skipped = torch.zeros((), device=device), 0
         for s in range(steps_per_epoch):
             idx = perm[s * args.batch : (s + 1) * args.batch]
             batch = mirror_batch(tr.take(idx), torch.rand(len(idx), device=device) < 0.5)
@@ -550,8 +562,7 @@ def train(args) -> None:
             )  # fmt: skip
             opt.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
-            opt.step()
+            skipped += not clipped_step(opt, net.parameters())
             sched.step()
             loss_sum += loss.detach()
         scores = evaluate(net, va, vis, args.reaction, rollout=rollout)
@@ -562,7 +573,8 @@ def train(args) -> None:
         val = {"nll": nll, "fde": fde13, "event": event13}[args.select]
         history.append({
             "epoch": epoch, "train_loss": float(loss_sum) / steps_per_epoch, "val_nll": nll, "fde_2s": scores["2s"]["fde_model"],
-            "fde_mean_1_3s": fde13, "event_fde_mode_1_3s": event13, "minutes": (time.time() - start) / 60,
+            "fde_mean_1_3s": fde13, "event_fde_mode_1_3s": event13, "skipped_steps": skipped,
+            "minutes": (time.time() - start) / 60,
         })  # fmt: skip
         _say(json.dumps(history[-1]))
         if val < best - 1e-4 and epoch >= args.wta_epochs:

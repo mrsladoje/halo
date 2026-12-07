@@ -32,6 +32,7 @@ from halo_sport.train_movement import (
     EVENT_WEIGHT,
     TorchNet,
     Windows,
+    clipped_step,
     epoch_order,
     horizon_loss,
     rollout_gaussian,
@@ -110,6 +111,20 @@ def test_the_rollout_read_at_each_window_step_is_the_full_rollout_there(run_thro
     got = torch.autograd.grad((got_p * weights).sum() + got_v.sum(), (goals, effort))
     for a, c in zip(got, want, strict=True):
         torch.testing.assert_close(a, c, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan")])
+def test_a_step_with_a_non_finite_gradient_norm_is_skipped(bad):
+    """A non-finite gradient leaves the weights and the optimizer state as they were; a finite one is clipped to norm
+    1 and applied."""
+    w = torch.nn.Parameter(torch.tensor([1.0, 2.0]))
+    opt = torch.optim.SGD([w], lr=1.0)
+    w.grad = torch.tensor([bad, 0.5])
+    assert not clipped_step(opt, [w])
+    torch.testing.assert_close(w.detach(), torch.tensor([1.0, 2.0]))
+    w.grad = torch.tensor([3.0, 4.0])
+    assert clipped_step(opt, [w])
+    torch.testing.assert_close(w.detach(), torch.tensor([1.0 - 0.6, 2.0 - 0.8]))
 
 
 def test_stride_epochs_split_the_windows_into_spaced_sweeps():
