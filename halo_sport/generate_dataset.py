@@ -1,0 +1,283 @@
+"""The decision generator of PRD §6.2: real tracking frames 0.2 s before a kick, perceived by the passer, labelled by
+the frozen label engine over hidden states, tagged (``causal_tags``), audited, filtered by ``g_min`` and balanced into
+traps and safe cases, and rendered as prompt and target rows.
+
+``python -m halo_sport.generate_dataset --out DIR [--count-only]`` writes ``rows.jsonl`` and ``manifest.json``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+import numpy as np
+
+from halo_sport import tracking_data as td
+from halo_sport.causal_tags import OptionTags, option_tags, perceived_scene
+from halo_sport.decision import (
+    ATTACKERS,
+    LAYOUTS,
+    Frame,
+    KeyLabel,
+    Perception,
+    PerceptionConstants,
+    PromptOption,
+    SeenPlayer,
+    answer_key,
+    assign_ids,
+    decision_gap,
+    perceive,
+    render_layout,
+)
+from halo_sport.gate1a_movement import decision_frame, label_engine, load_events, query_at, track
+from halo_sport.kscev import Option
+from halo_sport.options import SHOT, SPACE, generate_options, option_count
+from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
+
+LEAD_S = 0.2  # s before the kick (DEFAULT)
+NO_OFFSIDE_SHARE = 0.15
+TRAP_MARGIN = 0.25  # share of the EV range between the classes (DEFAULT)
+BANDS = (("easy", 0.40), ("medium", 0.20), ("hard", 0.0))
+CALIBRATION = td.IDSSE_MATCHES + td.SC_CALIBRATION
+ENGINE_FILES = ("halo_sport/kscev.py", "halo_sport/movement.py", "halo_sport/event_trees.py", "halo_sport/decision.py",
+                "halo_sport/causal_tags.py", "halo_sport/fitted")  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Moment:
+    """A decision moment: the kicker's frame ``LEAD_S`` before a real kick, optionally mirrored."""
+
+    match: str
+    frame: int
+    kicker: int
+    sign: int
+    mirrored: bool = False
+
+    @property
+    def key(self) -> str:
+        return f"{self.match}:{self.frame}{':m' if self.mirrored else ''}"
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One labelled decision: what the prompt shows, the answer key, the tags and the balance class."""
+
+    moment: Moment
+    perception: Perception
+    ids: dict[str, SeenPlayer]
+    prompt_options: list[PromptOption]
+    options: list[Option]
+    keys: list[KeyLabel]
+    tags: list[OptionTags]
+    offside: bool
+    g: float
+    g_min: float
+    kind: str  # trap | safe | neither
+    band: str
+
+    def truth(self) -> list[OptionTruth]:
+        return [OptionTruth(k.p, k.v, k.c, k.ev, k.is_shot, t.obstacle, t.upside, t.downside)
+                for k, t in zip(self.keys, self.tags, strict=True)]  # fmt: skip
+
+    @property
+    def listed_ids(self) -> frozenset[str]:
+        return frozenset(self.ids)
+
+
+def moments(matches) -> list[Moment]:
+    """Every kick of the oracle events (completed passes and clean interceptions) whose frame ``LEAD_S`` earlier is
+    in the same period with the kicker tracked."""
+    out = []
+    for e in load_events(matches):
+        tr = track(e.rp.match_id)
+        f = e.rp.frame - int(round(LEAD_S * tr.fps))
+        if f < 0 or tr.period[f] != tr.period[e.rp.frame] or np.isnan(tr.pos[f, e.rp.passer, 0]):
+            continue
+        out.append(Moment(e.rp.match_id, int(f), int(e.rp.passer), int(e.rp.attack_sign)))
+    return out
+
+
+def true_frame(m: Moment) -> Frame:
+    frame = decision_frame(query_at(m.match, m.frame, m.kicker, m.sign))
+    return frame.mirrored() if m.mirrored else frame
+
+
+def prompt_options(perception: Perception, ids: dict[str, SeenPlayer], options: list[Option], who: list[int]
+                   ) -> list[PromptOption]:  # fmt: skip
+    """Each option's target word: ``T<k>`` at a listed teammate, ``ahead:T<k>`` into his run, ``space:box`` or
+    ``goal``. Row ``r`` of the perceived scene's attackers is the passer (0) or the ``r``-th listed teammate."""
+    mates = [p for p in perception.players if p.team == ATTACKERS]
+    name_of = {id(p): n for n, p in ids.items()}
+    out = []
+    for opt, w in zip(options, who, strict=True):
+        if w == SHOT:
+            out.append(PromptOption("goal", None, opt.ball_type))
+        elif w == SPACE:
+            out.append(PromptOption("space:box", opt.aim, opt.ball_type))
+        else:
+            mate = mates[w - 1]
+            at = math.hypot(opt.aim[0] - mate.x, opt.aim[1] - mate.y) <= 0.75
+            name = name_of[id(mate)]
+            out.append(PromptOption(name if at else f"ahead:{name}", opt.aim, opt.ball_type))
+    return out
+
+
+def balance_class(keys: list[KeyLabel]) -> str:
+    """``trap`` (the best option is in the riskier half by ``P`` and beats the best safer-half option by
+    ``TRAP_MARGIN`` of the EV range), ``safe`` (the best is the safest or second-safest and beats the best riskier
+    option by the same margin), else ``neither``."""
+    p = np.array([k.p for k in keys])
+    ev = np.array([k.ev for k in keys])
+    order = np.argsort(p, kind="stable")  # riskiest first
+    risky, safe = order[: len(keys) // 2], order[len(keys) // 2 :]
+    best = int(np.argmax(ev))
+    margin = TRAP_MARGIN * (ev.max() - ev.min())
+    if best in risky and ev[best] - ev[safe].max() >= margin:
+        return "trap"
+    if best in order[-2:] and len(risky) and ev[best] - ev[risky].max() >= margin:
+        return "safe"
+    return "neither"
+
+
+def band_of(g: float) -> str:
+    return next(name for name, lo in BANDS if g >= lo)
+
+
+def label(m: Moment, seed: int, consts: PerceptionConstants, offside: bool | None = None) -> Decision | None:
+    """Label one moment; ``None`` when it has fewer than 2 options. ``offside=None`` draws the rule (15% none)."""
+    return label_frame(m, true_frame(m), seed, consts, offside)
+
+
+def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants, offside: bool | None = None
+                ) -> Decision | None:  # fmt: skip
+    """``label`` of a given true ``frame`` at moment ``m`` (counterfactual twins and the hidden-fact sweep)."""
+    rng = np.random.default_rng(seed)
+    if offside is None:
+        offside = bool(rng.random() >= NO_OFFSIDE_SHARE)
+    perception = perceive(frame, rng, consts)
+    ids = assign_ids(perception, rng)
+    scene = perceived_scene(perception, offside)
+    options, who = generate_options(scene, option_count(m.match, m.frame))
+    if len(options) < 2:
+        return None
+    engine = label_engine()
+    keys = answer_key(perception, options, engine, rng, consts, offside)
+    tags = option_tags(perception, ids, options, keys, engine, offside)
+    g, g_min = decision_gap(keys, consts.antithetic)
+    return Decision(m, perception, ids, prompt_options(perception, ids, options, who), options, keys, tags, offside,
+                    g, g_min, balance_class(keys), band_of(g))  # fmt: skip
+
+
+def keep(d: Decision | None) -> bool:
+    """The generator's filters: at least 2 options, ``g >= g_min``, a trap or a safe case, and an engine answer whose
+    printed numbers choose the true best option."""
+    return d is not None and d.g >= d.g_min and d.kind != "neither" and engine_answer_is_exact(d.truth())
+
+
+def render_row(d: Decision, layout: str, seed: int) -> dict:
+    """One SFT row: system prompt, prompt in ``layout``, the engine answer as target, and the labels."""
+    prompt = render_layout(d.perception, d.prompt_options, d.ids, layout, d.offside, np.random.default_rng(seed))
+    return {
+        "id": f"{d.moment.key}:{seed}",
+        "group": f"{d.moment.match}:{d.moment.frame}",
+        "match": d.moment.match,
+        "frame": d.moment.frame,
+        "mirrored": d.moment.mirrored,
+        "layout": layout,
+        "offside": d.offside,
+        "speeds_hidden": d.perception.speeds_hidden,
+        "kind": d.kind,
+        "band": d.band,
+        "g": d.g,
+        "g_min": d.g_min,
+        "system": SYSTEM_PROMPT,
+        "prompt": prompt,
+        "target": engine_answer(d.truth()),
+        "truth": [asdict(t) for t in d.truth()],
+        "listed_ids": sorted(d.ids),
+    }
+
+
+def _job(args) -> dict:
+    m, seed, consts = args
+    start = time.perf_counter()
+    d = label(m, seed, consts)
+    out = {"moment": m.key, "seconds": time.perf_counter() - start, "kept": keep(d)}
+    if d is not None:
+        out |= {"kind": d.kind, "band": d.band, "g": d.g, "g_min": d.g_min, "hidden": d.perception.speeds_hidden,
+                "offside": d.offside, "options": len(d.options)}  # fmt: skip
+    if out["kept"]:
+        out["row"] = render_row(d, LAYOUTS[seed % len(LAYOUTS)], seed)
+    return out
+
+
+def engine_commit() -> str:
+    root = Path(__file__).resolve().parent.parent
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
+    dirty = subprocess.run(["git", "status", "--porcelain", "--", *ENGINE_FILES], cwd=root, capture_output=True,
+                           text=True, check=True)  # fmt: skip
+    return head.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "")
+
+
+def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, seed: int, mirror: bool) -> dict:
+    """Label ``n`` moments drawn in a fixed random order (each with its mirror when ``mirror``) and write the kept
+    rows and the yield."""
+    found = moments(matches)
+    order = np.random.default_rng(seed).permutation(len(found))[:n]
+    picked = [found[int(i)] for i in order]
+    if mirror:
+        picked = [x for m in picked for x in (m, replace(m, mirrored=True))]
+    jobs = [(m, seed * 1_000_003 + k, consts) for k, m in enumerate(picked)]
+    results = []
+    with ProcessPoolExecutor(workers) as ex, (out / "rows.jsonl").open("w") as f:
+        for r in ex.map(_job, jobs, chunksize=4):
+            if "row" in r:
+                f.write(json.dumps(r.pop("row")) + "\n")
+            results.append(r)
+            if len(results) % 50 == 0:
+                (out / "progress.txt").write_text(f"{len(results)} of {len(jobs)}\n")
+    (out / "decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results))
+    labelled = [r for r in results if "kind" in r]
+    manifest = {
+        "engine_commit": engine_commit(),
+        "key_samples": consts.key_samples,
+        "antithetic": consts.antithetic,
+        "seed": seed,
+        "matches": list(matches),
+        "moments": len(picked),
+        "labelled": len(labelled),
+        "kept": sum(r["kept"] for r in results),
+        "kinds": {k: sum(r.get("kind") == k for r in results) for k in ("trap", "safe", "neither")},
+        "passed_g_min": sum(r["g"] >= r["g_min"] for r in labelled),
+        "bands_kept": {b: sum(r["kept"] and r.get("band") == b for r in results) for b, _ in BANDS},
+        "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])),
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    return manifest
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--moments", type=int, default=200)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--key-samples", type=int, default=PerceptionConstants.key_samples)
+    ap.add_argument("--antithetic", action="store_true")
+    ap.add_argument("--no-mirror", action="store_true")
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    consts = PerceptionConstants(key_samples=args.key_samples, antithetic=args.antithetic)
+    report = run(CALIBRATION, args.moments, args.workers, args.out, consts, args.seed, not args.no_mirror)
+    sys.stdout.write(json.dumps(report, indent=1) + "\n")
+
+
+if __name__ == "__main__":
+    main()
