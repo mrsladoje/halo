@@ -15,6 +15,7 @@ import argparse
 import json
 import math
 from concurrent.futures import ProcessPoolExecutor
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -78,6 +79,13 @@ VARIANTS = {
 # distance and closing speed, the receiver's velocity towards goal, the players ahead of the point (attackers ahead,
 # defenders bypassed) and the defensive line height.
 ADDED_FEATURES = ("nearest_def", "closing_speed", "receiver_to_goal", "att_ahead", "def_bypassed", "line_height")
+# The two pressers nearest the point (the defending team's outfield players): distance and closing speed (velocity
+# towards the point) of the nearest, then of the second.
+PRESS_FEATURES = ("press_d1", "press_c1", "press_d2", "press_c2")
+# Every column a scene source holds.
+READ_FEATURES = (*SCENE_FEATURES, *PRESS_FEATURES)
+# The regain window after the opponent controls the ball.
+REGAIN_S = 3.0
 # The sources whose ADDED_FEATURES are added to the frame model, each against the frame model alone.
 ADDED_SOURCES = ("true", "constant_velocity", "learned", *PREDICTED_SOURCES)
 # Launch types a release is matched against: one per height and speed band.
@@ -224,9 +232,7 @@ def predicted_features(s: oracle.Sample, track: td.Tracking, consts: EngineConst
         scenes = {name: (handed_over(scene, who), budget) for name, (scene, budget) in scenes.items()}
     out.update({f"release:{k}": float(v) for k, v in point_features(point).items()})
     for name, (scene, budget) in scenes.items():
-        out.update(
-            {f"{name}:{k}": float(v) for k, v in scene_features(scene, point, who, kick_x, budget, consts).items()}
-        )
+        out.update({f"{name}:{k}": float(v) for k, v in _read(scene, point, who, kick_x, budget, consts).items()})
     return out
 
 
@@ -242,7 +248,7 @@ def sample_features(s: oracle.Sample, consts: EngineConstants, kin: dict) -> dic
     if not np.isfinite(kick_ball).all():
         kick_ball = track.pos[s.kick_row, s.passer].astype(float)
     kick_xy = (kick_ball - centre) * s.sign + centre
-    out: dict = {"x": float(point[0]), "y": float(point[1]), "shot": float(s.shot)}
+    out: dict = {"x": float(point[0]), "y": float(point[1]), "shot": float(s.shot), "regain": regain(s, track)}
     if s.kind == "turnover":
         # The opponent gets the ball: turn every scene so they attack towards x = PITCH_X.
         out["cells"] = oracle.opponent_cells(s, track)
@@ -260,23 +266,70 @@ def sample_features(s: oracle.Sample, consts: EngineConstants, kin: dict) -> dic
     }
     for name, (scene, budget) in scenes.items():
         idx = receiver if name != "true" else int(np.flatnonzero(at_end.att_cols == holder)[0])
-        for key, value in scene_features(scene, point, idx, float(kick_xy[0]), budget, consts).items():
+        for key, value in _read(scene, point, idx, float(kick_xy[0]), budget, consts).items():
             out[f"{name}:{key}"] = float(value)
     try:
         ours = oracle.end_point(track, s)
         learned = learned_scene(s, track, consts, kin, ours)
         idx = receiver if s.kind == "pass" else learned.passer
-        got = scene_features(learned, point, idx, float(kick_xy[0]), consts.touch_time, consts)
+        got = _read(learned, point, idx, float(kick_xy[0]), consts.touch_time, consts)
     except (IndexError, ValueError):
-        got = dict.fromkeys(SCENE_FEATURES, math.nan)
+        got = dict.fromkeys(READ_FEATURES, math.nan)
     for key, value in got.items():
         out[f"learned:{key}"] = float(value)
     try:
         out.update(predicted_features(s, track, consts, kin))
     except (IndexError, ValueError):
         out.update(dict.fromkeys([f"release:{k}" for k in ("x", "y", *POINT_FEATURES)], math.nan))
-        out.update(dict.fromkeys([f"{n}:{k}" for n in PREDICTED_SOURCES for k in SCENE_FEATURES], math.nan))
+        out.update(dict.fromkeys([f"{n}:{k}" for n in PREDICTED_SOURCES for k in READ_FEATURES], math.nan))
     return out
+
+
+def press_features(scene: Scene, point: np.ndarray) -> dict[str, float]:
+    """``PRESS_FEATURES`` of the defending team at ``point``; with one outfield defender the second reads 50 m, still."""
+    dfn = scene.defenders
+    field = np.flatnonzero(~dfn.is_gk)
+    gap = point[None] - dfn.pos[field]
+    dist = np.hypot(gap[:, 0], gap[:, 1])
+    order = np.argsort(dist)[:2]
+    closing = np.einsum("ij,ij->i", dfn.vel[field][order], gap[order]) / np.maximum(dist[order], 1e-9)
+    d = [*dist[order], 50.0, 50.0][:2]
+    c = [*closing, 0.0, 0.0][:2]
+    return {"press_d1": float(d[0]), "press_c1": float(c[0]), "press_d2": float(d[1]), "press_c2": float(c[1])}
+
+
+def _read(scene: Scene, point: np.ndarray, who: int, kick_x: float, budget: float, consts) -> dict[str, float]:
+    """The ``READ_FEATURES`` of one scene at ``point``."""
+    return {**scene_features(scene, point, who, kick_x, budget, consts), **press_features(scene, point)}
+
+
+@cache
+def _possessions(match_id: str) -> list[dict]:
+    return td.skillcorner_possessions(match_id)
+
+
+def regain(s: oracle.Sample, track: td.Tracking) -> float:
+    """For a SkillCorner turnover: 1 when the losing team starts a possession within ``REGAIN_S`` of the opponent's
+    control (``end_row``), 0 when it does not and play runs on through the window, NaN when the ball goes dead first,
+    the window leaves the period or the event is not a SkillCorner turnover."""
+    if s.kind != "turnover" or s.source != "skillcorner":
+        return math.nan
+    limit = s.end_row + round(REGAIN_S * track.fps)
+    if limit >= len(track.period) or track.period[limit] != track.period[s.end_row]:
+        return math.nan
+    rows = _possessions(s.match_id)
+    start = next((i for i, r in enumerate(rows) if int(r["frame_start"]) == s.end_row), None)
+    if start is None:
+        return math.nan
+    winner = rows[start]["team_id"]
+    for r in rows[start:]:
+        if int(r["frame_start"]) > limit:
+            break
+        if r["team_id"] != winner:
+            return 1.0
+        if r["game_interruption_after"] and int(r["frame_end"]) <= limit:
+            return math.nan
+    return 0.0
 
 
 def _job(args) -> dict[str, float] | None:
@@ -293,13 +346,17 @@ def _job(args) -> dict[str, float] | None:
 
 
 def design(
-    table: dict[str, np.ndarray], scenes: tuple[str, ...], point: str = "", added: tuple[str, ...] = ()
+    table: dict[str, np.ndarray],
+    scenes: tuple[str, ...],
+    point: str = "",
+    added: tuple[str, ...] = (),
+    added_features: tuple[str, ...] = ADDED_FEATURES,
 ) -> np.ndarray:
     """The feature matrix: the point features (of the ``point`` prefix: ``""`` the observed point, ``"release:"`` the
-    predicted one), then the scene features of each of ``scenes``, then the ``ADDED_FEATURES`` of each of ``added``."""
+    predicted one), then the scene features of each of ``scenes``, then ``added_features`` of each of ``added``."""
     cols = [table[f"{point}{f}"] for f in POINT_FEATURES]
     cols += [table[f"{scene}:{f}"] for scene in scenes for f in SCENE_FEATURES]
-    cols += [table[f"{source}:{f}"] for source in added for f in ADDED_FEATURES]
+    cols += [table[f"{source}:{f}"] for source in added for f in added_features]
     return np.column_stack(cols)
 
 
@@ -315,9 +372,10 @@ def fold_design(
     scenes: tuple[str, ...],
     point: str = "",
     added: tuple[str, ...] = (),
+    added_features: tuple[str, ...] = ADDED_FEATURES,
 ) -> dict[str, np.ndarray]:
     """``{match: design of every row read with that fold's kinematic prior}`` (``oracle.fold_table``)."""
-    return {g: design(oracle.fold_table(tables, g), scenes, point, added) for g in np.unique(groups)}
+    return {g: design(oracle.fold_table(tables, g), scenes, point, added, added_features) for g in np.unique(groups)}
 
 
 def held_out(values: dict[str, np.ndarray], groups: np.ndarray) -> np.ndarray:
@@ -508,12 +566,13 @@ def added_report(
 
 
 def _added_rows(
-    tables: dict[str, dict[str, np.ndarray]], groups: np.ndarray
+    tables: dict[str, dict[str, np.ndarray]], groups: np.ndarray, columns: tuple[str, ...] = ()
 ) -> tuple[dict[str, dict[str, np.ndarray]], np.ndarray, int]:
-    """The rows where every ``ADDED_SOURCES`` feature has a value under every prior: the tables, the groups and the
-    count dropped."""
+    """The rows where every ``ADDED_SOURCES`` feature and every one of ``columns`` has a value under every prior: the
+    tables, the groups and the count dropped."""
     keep = np.logical_and.reduce(
-        [np.isfinite(t[f"{x}:{f}"]) for t in tables.values() for x in ADDED_SOURCES for f in ADDED_FEATURES]
+        [np.isfinite(t[f"{x}:{f}"]) for t in tables.values() for x in ADDED_SOURCES for f in READ_FEATURES]
+        + [np.isfinite(t[c]) for t in tables.values() for c in columns]
     )
     kept = {key: {f: col[keep] for f, col in table.items()} for key, table in tables.items()}
     return kept, groups[keep], int((~keep).sum())
@@ -567,11 +626,27 @@ def added_geometry(
     return out
 
 
+def pressing(tables: dict[str, dict[str, dict[str, np.ndarray]]], groups: dict[str, np.ndarray], draws: int) -> dict:
+    """Pressing after loss: does the losing team regain the ball within ``REGAIN_S`` of the opponent's control
+    (SkillCorner turnovers whose window runs in open play)? The frame model (the observed point and the
+    ``PRESS_FEATURES`` of the frame at the pass) against the same model plus the ``PRESS_FEATURES`` of each of
+    ``ADDED_SOURCES``; leave-one-match-out logistic, AUC with a match-cluster CI."""
+    c, g, dropped = _added_rows(tables["turnover"], groups["turnover"], ("regain",))
+    y = c[oracle.ALL_PRIOR]["regain"].astype(bool)
+    zero = np.zeros(len(g))
+    frame = fold_design(c, g, (), added=("frame",), added_features=PRESS_FEATURES)
+    sc = {x: held_out_scores(fold_design(c, g, (), added=("frame", x), added_features=PRESS_FEATURES), zero, y, g,
+                             "logistic") for x in ADDED_SOURCES}  # fmt: skip
+    return {"events": int(len(g)), "dropped": dropped, "regains": int(y.sum()), "matches": int(np.unique(g).size),
+            "features": list(PRESS_FEATURES),
+            "regain": added_report(sc, held_out_scores(frame, zero, y, g, "logistic"), y, g, draws)}  # fmt: skip
+
+
 def report(tables: dict[str, dict[str, dict[str, np.ndarray]]], groups: dict[str, np.ndarray], draws: int) -> dict:
     """Every score is leave-one-match-out, with the xT grid (offsets and the C target) and the kinematic prior (the
     scene features of the training and the scored rows) fitted without the scored match. ``tables`` is
     ``{kind: {prior key: table}}``."""
-    out = {"added_geometry": added_geometry(tables, groups, draws)}
+    out = {"added_geometry": added_geometry(tables, groups, draws), "pressing": pressing(tables, groups, draws)}
     # Every variant is scored on the events where the movement model gave a future under every prior.
     keep = {kind: np.logical_and.reduce([np.isfinite(t["learned:db"]) for t in by_prior.values()])
             for kind, by_prior in tables.items()}  # fmt: skip
