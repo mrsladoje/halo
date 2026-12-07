@@ -51,7 +51,7 @@ from halo_sport.movement import (
     Contest,
     MovementModel,
 )
-from halo_sport.movement_data import TRAIN_MATCHES
+from halo_sport.movement_data import TRAIN_MATCHES, VAL_MATCHES
 from halo_sport.scene_future import ConstantVelocityFuture
 
 # Feature sets fitted on top of xT: the point alone, then each scene and the frame plus an end scene. ``learned`` is
@@ -70,8 +70,9 @@ VARIANTS = {
 }
 # Launch types a release is matched against: one per height and speed band.
 RELEASE_TYPES = ("ground", "driven", "lofted:long", "lofted:chip")
-# The calibration matches the movement model was not trained on: its future is out of sample only there.
-MOVEMENT_UNSEEN = tuple(m for m in td.IDSSE_MATCHES + td.SC_CALIBRATION if m not in TRAIN_MATCHES)
+# The calibration matches the movement model never saw, in training or in checkpoint selection: its future is out
+# of sample only there.
+MOVEMENT_UNSEEN = tuple(m for m in td.IDSSE_MATCHES + td.SC_CALIBRATION if m not in TRAIN_MATCHES + VAL_MATCHES)
 RIDGE = 10.0
 # The layout of the saved feature tables: raise it whenever a feature is added, removed or computed differently.
 TABLE_VERSION = 2
@@ -353,15 +354,29 @@ def recovery(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndar
             "draws_with_oracle_gain": int(len(got))}  # fmt: skip
 
 
-def unseen_gain(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndarray, draws: int) -> dict:
-    """``scene_gain`` and ``recovery`` on the matches the movement model never saw. Two matches give no
-    match-cluster interval, so each event is its own cluster here."""
-    rows = np.isin(groups, MOVEMENT_UNSEEN)
+def unseen_gain(
+    scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndarray, draws: int, unseen=MOVEMENT_UNSEEN
+) -> dict:
+    """``scene_gain`` and ``recovery`` on the matches the movement model never saw (``unseen``), and per match the
+    concordance of ``frame``, ``frame+learned`` and ``frame+true``. With fewer than two such matches there is no
+    match-cluster interval, so each event is its own cluster; with none, nothing is scored."""
+    rows = np.isin(groups, unseen)
+    out: dict = {"matches": list(unseen), "events": int(rows.sum())}
+    if not rows.any():
+        out["undefined"] = "no calibration match is unseen by the movement model (training or checkpoint selection)"
+        return out
+    by_match = {}
+    for m in unseen:
+        r = groups == m
+        if np.unique(outcome[r]).size > 1:
+            by_match[m] = {"events": int(r.sum()),
+                           **{n: oracle.concordance(scores[n][r], outcome[r]) for n in ("frame", "frame+learned", "frame+true")}}  # fmt: skip
     sub = {n: sc[rows] for n, sc in scores.items()}
-    events = np.arange(int(rows.sum())).astype(str)
-    return {"matches": list(MOVEMENT_UNSEEN), "events": int(rows.sum()), "bootstrap": "events (two matches)",
-            "end_scene": scene_gain(sub, outcome[rows], events, draws),
-            "learned_recovery": recovery(sub, outcome[rows], events, draws)}  # fmt: skip
+    clusters = groups[rows] if len(unseen) > 1 else np.arange(int(rows.sum())).astype(str)
+    out |= {"bootstrap": "matches" if len(unseen) > 1 else "events (one match)", "by_match": by_match,
+            "end_scene": scene_gain(sub, outcome[rows], clusters, draws),
+            "learned_recovery": recovery(sub, outcome[rows], clusters, draws)}  # fmt: skip
+    return out
 
 
 def release_report(
@@ -398,7 +413,8 @@ def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarra
     sc = {n: held_out_scores(design(v, s), offset, y, g, "logistic") for n, s in VARIANTS.items()}
     out["V"] = {"events": int(len(y)), "shots": int(y.sum()), "own_shot": evaluate(sc, base, y, g, draws),
                 "end_scene": scene_gain(sc, y, g, draws), "learned_recovery": recovery(sc, y, g, draws),
-                "movement_unseen": unseen_gain(sc, y, g, draws), "release": release_report(v, g, y, sc, draws)}  # fmt: skip
+                "movement_unseen": unseen_gain(sc, y, g, draws), "release": release_report(v, g, y, sc, draws),
+                "learned_scored_on_matches_the_movement_model_saw": sorted(set(g.tolist()) - set(MOVEMENT_UNSEEN))}  # fmt: skip
 
     c, g = tables["turnover"], groups["turnover"]
     gain = per_fold(lambda xt: oracle.opponent_xt_gain(xt, c["x"], c["y"], c["cells"]), g)

@@ -16,7 +16,8 @@ from halo_sport.kscev import (
     scene_features,
     space_ahead,
 )
-from halo_sport.scene_value import TABLE_VERSION, held_out_scores, load_tables, recovery
+from halo_sport.movement_data import TRAIN_MATCHES, VAL_MATCHES
+from halo_sport.scene_value import MOVEMENT_UNSEEN, TABLE_VERSION, held_out_scores, load_tables, recovery, unseen_gain
 
 CONSTS = EngineConstants()
 
@@ -129,6 +130,25 @@ def test_load_tables_refuses_a_cache_of_another_version(tmp_path):
         np.savez(tmp_path / f"scene_value_{kind}.npz", match=np.array(["a"]), x=np.array([1.0]), version=TABLE_VERSION)
     tables, groups = load_tables(tmp_path)
     assert set(tables["pass"]) == {"x"} and groups["pass"].tolist() == ["a"]
+
+
+def test_matches_used_to_select_the_movement_checkpoint_are_not_unseen():
+    assert not set(MOVEMENT_UNSEEN) & set(TRAIN_MATCHES + VAL_MATCHES)
+
+
+def test_unseen_gain_scores_only_unseen_matches_and_reports_each():
+    rng = np.random.default_rng(4)
+    n = 1800
+    groups = np.repeat(np.arange(18), n // 18).astype(str)
+    y = rng.random(n) < 0.15
+    frame = rng.random(n)
+    scores = {"frame": frame, "frame+true": frame + y, "frame+learned": frame + 0.5 * y,
+              "frame+constant_velocity": frame}  # fmt: skip
+    got = unseen_gain(scores, y, groups, 50, unseen=("3", "7"))
+    assert got["events"] == 200 and set(got["by_match"]) == {"3", "7"}
+    assert got["by_match"]["3"]["frame+true"] > got["by_match"]["3"]["frame"]
+    empty = unseen_gain(scores, y, groups, 50, unseen=())
+    assert empty["events"] == 0 and "undefined" in empty and "learned_recovery" not in empty
 
 
 if __name__ == "__main__":
