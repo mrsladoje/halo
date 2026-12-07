@@ -29,16 +29,14 @@ from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
     SAMPLE_TIMES,
-    Engine,
     EngineConstants,
-    Option,
     PassPlan,
     Scene,
     pitch_control_disc,
     reach_time,
 )
-from halo_sport.movement import CalibratedPhysics, MovementModel, PassFutures
-from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
+from halo_sport.movement import CalibratedPhysics, MovementModel, PassFutures, pass_plan
+from halo_sport.scene_future import ConstantVelocityFuture, SceneFuture
 
 OUT = td.CACHE / "pass_p_stack"
 SOURCES = ("frame", "constant_velocity", "physics", "learned", "true")
@@ -58,31 +56,13 @@ _CENTRE = np.array([PITCH_X / 2, PITCH_Y / 2])
 # --------------------------------------------------------------------------------------------------------------------
 
 
-class _PlanRecorder:
-    """An engine ``futures`` callable that keeps the plans it is given and answers with the frame."""
-
-    def __init__(self):
-        self.plans: list[PassPlan] = []
-
-    def __call__(self, scene: Scene, plans: list[PassPlan]) -> list[SceneFuture]:
-        self.plans.extend(plans)
-        return [FrameFuture(scene)] * len(plans)
-
-
 def played_plan(consts: EngineConstants, scene: Scene, rp: td.RealPass) -> tuple[float, PassPlan] | None:
-    """The engine's ``P`` of the played pass (as ``calibration.scene_pass_p``) and the nominal plan of the label that
-    gives it; ``None`` when no ball type reaches the aim."""
+    """The engine's ``P`` of the played pass (as ``calibration.scene_pass_p``: the ball types of its height first)
+    and the nominal plan that gives it; ``None`` when no ball type reaches the aim."""
     for types in (HIGH_TYPES, GROUND_TYPES) if rp.high else (GROUND_TYPES, HIGH_TYPES):
-        rec = _PlanRecorder()
-        labels = Engine(consts, futures=rec).label(scene, [Option(t, rp.played_aim) for t in types])
-        best = max((lab for lab in labels if lab.feasible), key=lambda lab: lab.p, default=None)
-        if best is None:
-            continue
-        for plan in rec.plans:
-            point = plan.path[plan.arrival, :2]
-            if plan.receiver == best.receiver and np.allclose(point, best.arrival):
-                return best.p, plan
-        raise RuntimeError("no recorded plan matches the chosen pass label")
+        found = pass_plan(consts, scene, rp.played_aim, types)
+        if found is not None:
+            return found
     return None
 
 

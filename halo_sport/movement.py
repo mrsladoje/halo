@@ -18,7 +18,9 @@ from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
     SAMPLE_TIMES,
+    Engine,
     EngineConstants,
+    Option,
     PassPlan,
     Scene,
     Team,
@@ -959,6 +961,31 @@ class PassFutures:
             futures = self.source.futures(scene, paths, self.context, contests, self.consts, t_max)
         prefetch(futures, [_query_times(p, t) for p, t in zip(plans, arrivals, strict=True)])
         return futures
+
+
+class _PlanRecorder:
+    """An engine ``futures`` callable that keeps the plans it is given and answers with no future."""
+
+    def __init__(self):
+        self.plans: list[PassPlan] = []
+
+    def __call__(self, scene: Scene, plans: list[PassPlan]) -> list[None]:
+        self.plans.extend(plans)
+        return [None] * len(plans)
+
+
+def pass_plan(consts: EngineConstants, scene: Scene, aim, ball_types) -> tuple[float, PassPlan] | None:
+    """The engine's ``P`` of the best feasible pass to ``aim`` over ``ball_types`` and its nominal plan (the path and
+    contest inputs ``PassFutures`` reads live); ``None`` when no ball type reaches the aim."""
+    rec = _PlanRecorder()
+    labels = Engine(consts, futures=rec).label(scene, [Option(t, tuple(aim)) for t in ball_types])
+    best = max((lab for lab in labels if lab.feasible), key=lambda lab: lab.p, default=None)
+    if best is None:
+        return None
+    for plan in rec.plans:
+        if plan.receiver == best.receiver and np.allclose(plan.path[plan.arrival, :2], best.arrival):
+            return best.p, plan
+    raise RuntimeError("no recorded plan matches the chosen pass label")
 
 
 def _query_times(plan: PassPlan, arrival: float) -> list[float]:
