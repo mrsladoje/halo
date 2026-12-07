@@ -41,6 +41,26 @@ positions at 1-3 s): FDE 1-3 s static 3.689, constant velocity 2.073, calibrated
 | Run | Change | Epochs | FDE 1-3 s model | FDE 1-3 s mean | ADE 0-3 s mean | Att / Def / GK FDE (mean) | Verdict |
 |---|---|---|---|---|---|---|---|
 | 1 | Width 64, 3+2 layers, 6 modes, tau_obs 0.15 s, NLL + 0.1 velocity L1, WTA epoch 1, lr 3e-4 cosine, batch 512, checkpoint by NLL | 30 | 1.638 | 1.603 | 1.161 | 1.664 / 1.632 / 0.945 | Mode: 26% below physics (bar 20%, pass), 37% below constant velocity (bar 40%, fail). Mean: 27% and 38%. Committed as the first weights |
+| 2 | Clean labels (empty horizons skipped, two-detection velocity, exact-row resampling, referees out, 105 x 68 m SkillCorner pitch), loss through the rollout at 5 sigma points plus 0.15 m tracking noise, event windows and involved players weighted 3x, 1 s player history, checkpoint by the most likely mode's 1-3 s FDE on the 2,879 inner event windows (1.581 m at epoch 28) | 30 | see below | see below | see below | see below | Development check 2: passes both FDE bars, fails coverage (0.907, bar 0.86 +/- 0.04). Weights 08497a08 |
+
+Run 1 trained on labels with leaks and false labels that later fixes removed; its numbers do not compare with run 2.
+Run 2's inner numbers chose its checkpoint, so they are selection scores, not clean scores.
+
+## Development check 2 (run 2)
+
+Session D's check-2 player errors on the 3 development matches (2,043 events, 19,781 detected-player positions at
+1-3 s), physics refitted without empty-team horizons (3b13f168). Intervals: 95% match-cluster bootstrap; with 3
+matches they span the per-match values.
+
+| Source | FDE 1-3 s | ADE 1-3 s | FDE per match 2006363 / 2007448 / 2007721 |
+|---|---|---|---|
+| Model (most likely mode) | 1.160 (1.107, 1.233) | 0.521 (0.483, 0.560) | 1.162 / 1.233 / 1.107 |
+| Constant velocity | 2.184 (2.092, 2.322) | 0.938 (0.882, 1.007) | 2.174 / 2.322 / 2.092 |
+| Calibrated physics | 1.752 (1.675, 1.866) | 0.846 (0.787, 0.912) | 1.745 / 1.866 / 1.675 |
+
+FDE cut: 46.9% (46.6, 47.1) against constant velocity (bar 40%, pass) and 33.8% (33.4, 33.9) against physics (bar
+20%, pass). ADE cut: 44.5% and 38.5%. 2-sigma coverage: 0.907 (0.901, 0.915), per match 0.903 / 0.901 / 0.915; bar
+0.86 +/- 0.04, fail: the ellipses are too wide.
 
 ## Movement-based pass P (check 3 input)
 
