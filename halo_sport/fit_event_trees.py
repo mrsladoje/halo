@@ -344,8 +344,29 @@ FREE_FLIGHT_M = 4.0
 TOUCH_MIN_SPEED = 3.0
 # The touch threshold is this quantile of the velocity change in free flight: the tracking noise a touch must beat.
 TOUCH_NOISE_QUANTILE = 0.95
-# A team keeps a touched ball when it holds it this long from the touch.
+# A team keeps a touched ball when it holds it this long from the touch, each of its possessions starting at most
+# KEPT_GAP_S after the touch or after the one before (continuous possession).
 KEPT_S = 1.0
+KEPT_GAP_S = 0.5
+
+
+def is_kept(spans: list[tuple[int, int, int]], contact: int, team: int, fps: float) -> bool:
+    """Whether ``team`` keeps the ball after the touch at frame ``contact``: ``spans`` are the possessions
+    ``(frame_start, frame_end, team)`` after the pass, in order. The team's first possession starts within
+    ``KEPT_GAP_S`` of the touch, and no opponent possession starts before ``KEPT_S`` from it; a pass between two of
+    its players inside that time still counts. Possessions that end before ``KEPT_S`` with nothing after are not
+    kept."""
+    if not spans or spans[0][2] != team or spans[0][0] - contact > KEPT_GAP_S * fps:
+        return False
+    until = contact + KEPT_S * fps
+    for start, end, holder in spans:
+        if start > until:
+            return True
+        if holder != team:
+            return False
+        if end >= until:
+            return True
+    return False
 
 
 def velocity_change(track: td.Tracking, frames: np.ndarray) -> np.ndarray:
@@ -417,7 +438,7 @@ def q_ctrl_samples(
     """``(ball speed, ball height, kept, completed)`` at the defenders' first touch (``first_touch``) of every pass
     with an outcome, completed or not: the engine's interception is a touch, and a touched pass can still reach its
     receiver. The touch is searched from the release to the start of the next possession. ``kept``: the defenders
-    hold the ball ``KEPT_S`` from the touch."""
+    keep the ball for ``KEPT_S`` from the touch (``is_kept``)."""
     rows = []
     with (td.SKILLCORNER / "matches" / match / f"{match}_dynamic_events.csv").open() as f:
         for row in csv.DictReader(f):
@@ -443,12 +464,10 @@ def q_ctrl_samples(
         if contact is None or contact < 2 or np.isnan(track.ball[contact - 2 : contact + 1]).any():
             continue
         v = (track.ball[contact] - track.ball[contact - 2]) * track.fps / 2
-        kept_until = contact
-        for later in rows[i + 1 :]:
-            if later["player_id"] not in team_of or team_of[later["player_id"]] == ours:
-                break
-            kept_until = int(later["frame_end"])
-        kept = (kept_until - contact) / track.fps >= KEPT_S
+        spans = [
+            (int(r["frame_start"]), int(r["frame_end"]), team_of.get(r["player_id"], -1)) for r in rows[i + 1 : i + 6]
+        ]
+        kept = is_kept(spans, contact, 1 - ours, track.fps)
         completed = row["pass_outcome"] == "successful"
         out.append((float(np.linalg.norm(v[:2])), float(track.ball[contact, 2]), bool(kept), completed))
     return out

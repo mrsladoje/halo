@@ -661,7 +661,8 @@ def plan_futures(
 
 def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     """Compute and cache ``Ŝ(t)`` for every future and each of its ``times`` (all of one scene), with one batched
-    reach check."""
+    reach check. A player the pitch or reach check moves gets the velocity of his checked positions: the backward
+    difference over ``DT`` (from the frame when ``t <= DT``)."""
     rows = [(f, t) for f, ts in zip(futures, times, strict=True) for t in ts if t > 0.0 and t not in f._cache]
     if not rows:
         return
@@ -671,27 +672,42 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     n = len(team)
     raw = [f.raw(t) for f, t in rows]
     free = np.stack([r[0] for r in raw]).reshape(-1, 2)
-    pos = _clip_pitch(free)
-    # A player held at the pitch margin on an axis has no velocity along it.
-    vel = np.where(pos == free, np.stack([r[1] for r in raw]).reshape(-1, 2), 0.0).reshape(len(rows), n, 2)
     t_of = np.repeat([t for _, t in rows], n)
     who = np.tile(np.arange(n), len(rows))
-    late = reach_time_pairs(team, who, pos, consts.reaction) > t_of + _REACH_SLACK
+    pos = _checked(team, who, free, t_of, consts.reaction)
+    vel = np.stack([r[1] for r in raw]).reshape(-1, 2)
+    moved = np.flatnonzero((pos != free).any(axis=1))
+    if len(moved):
+        row = moved // n
+        t_prev = np.maximum(t_of[moved] - DT, 0.0)
+        prev_free = np.stack([rows[j][0].raw(float(tp))[0][i] for j, i, tp in zip(row, who[moved], t_prev, strict=True)])
+        prev = np.where((t_prev > 0.0)[:, None], prev_free, team.pos[who[moved]])
+        prev = _checked(team, who[moved], prev, t_prev, consts.reaction)
+        vel[moved] = (pos[moved] - prev) / (t_of[moved] - t_prev)[:, None]
+    pos = pos.reshape(len(rows), n, 2)
+    vel = vel.reshape(len(rows), n, 2)
+    for j, (f, t) in enumerate(rows):
+        f._store(t, pos[j], vel[j])
+
+
+def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, reaction: float) -> np.ndarray:
+    """Positions ``free`` of players ``who`` at times ``t`` held within ``PITCH_MARGIN`` of the pitch, and a position
+    out of reach moved back towards the player's drift point until it is in reach."""
+    pos = _clip_pitch(free)
+    late = (t > 0.0) & (reach_time_pairs(team, who, pos, reaction) > t + _REACH_SLACK)
     if late.any():
         idx = np.flatnonzero(late)
-        anchor = _drift_point(team, who[idx], t_of[idx], consts.reaction)
+        anchor = _drift_point(team, who[idx], t[idx], reaction)
         lo = np.zeros(len(idx))
         hi = np.ones(len(idx))
         for _ in range(_BISECT_ROUNDS):
             mid = (lo + hi) / 2
             pts = anchor + mid[:, None] * (pos[idx] - anchor)
-            ok = reach_time_pairs(team, who[idx], pts, consts.reaction) <= t_of[idx] + _REACH_SLACK
+            ok = reach_time_pairs(team, who[idx], pts, reaction) <= t[idx] + _REACH_SLACK
             lo = np.where(ok, mid, lo)
             hi = np.where(ok, hi, mid)
         pos[idx] = anchor + lo[:, None] * (pos[idx] - anchor)
-    pos = pos.reshape(len(rows), n, 2)
-    for j, (f, t) in enumerate(rows):
-        f._store(t, pos[j], vel[j])
+    return pos
 
 
 def _clip_pitch(p: np.ndarray) -> np.ndarray:
@@ -923,7 +939,7 @@ def contest_players(
     scene: Scene,
     path: np.ndarray,
     samples: np.ndarray,
-    fail_weights: np.ndarray,
+    intercept: np.ndarray,
     receiver: int,
     arrival_sample: int,
     consts: EngineConstants,
@@ -933,7 +949,9 @@ def contest_players(
     contest at the arrival point, each with the point he chases (the receiver: the arrival point; a defender: the
     path point that carries most of his interception mass, or the arrival point when his contest there is larger).
 
-    ``path`` ``(N_SAMPLES, 3)`` and ``fail_weights`` over ``samples`` are the ones ``evaluate_passes`` used.
+    ``path`` ``(N_SAMPLES, 3)`` and ``samples`` are the ones ``evaluate_passes`` used, and ``intercept`` its chance
+    that a defender is first to the ball at each sample (``PassOutcome.intercept``): a defender's interception mass is
+    his share of it, so the loose-ball and miscontrol mass at the arrival is nobody's interception.
     """
     xy = path[samples, :2]
     z = path[samples, 2]
@@ -948,7 +966,7 @@ def contest_players(
     t_def = reach_time(dfn, xy, consts.reaction)
     chance = np.where(playable, _logistic(t_ball[None] - t_def, consts.timing_scale), 0.0)
     total = chance.sum(axis=0)
-    owned = np.where(total > 1e-12, chance / np.maximum(total, 1e-12), 0.0) * fail_weights[None]
+    owned = np.where(total > 1e-12, chance / np.maximum(total, 1e-12), 0.0) * intercept[None]
     owned[:, k_arr + 1 :] = 0.0
     inter_share = owned.sum(axis=1)
     t_rec = float(reach_time(_single(scene.attackers, receiver), arr_xy[None], consts.reaction)[0, 0])
@@ -990,7 +1008,7 @@ class PassFutures:
             for p, t in zip(plans, arrivals, strict=True)
         ]
         contests = [
-            contest_players(scene, p.path, p.samples, p.fail_weights, p.receiver, p.arrival, self.consts)
+            contest_players(scene, p.path, p.samples, p.intercept, p.receiver, p.arrival, self.consts)
             if p.receiver >= 0
             else None
             for p in plans

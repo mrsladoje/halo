@@ -66,3 +66,17 @@ def test_free_flight_reads_only_frames_with_nobody_near():
     tr.pos[:, 1] = (90.0, 60.0)
     dv = fet.free_flight_change(tr)
     assert len(dv) > 0 and np.allclose(dv, 0.0, atol=1e-3)
+
+
+def test_kept_needs_their_possession_at_once_and_no_opponent_possession_for_a_second():
+    """At 10 fps, a touch at frame 100: the defenders (team 1) start a possession within 0.5 s, and the attackers
+    have none before 1 s."""
+    assert fet.is_kept([(100, 112, 1)], 100, 1, FPS)
+    assert fet.is_kept([(103, 106, 1), (109, 115, 1)], 100, 1, FPS)  # a pass between two defenders
+    assert fet.is_kept([(100, 104, 1), (112, 130, 1)], 100, 1, FPS)  # a longer pass between two defenders
+    assert fet.is_kept([(100, 104, 1), (115, 130, 0)], 100, 1, FPS)  # the attackers win it back only after 1 s
+    assert not fet.is_kept([(106, 140, 1)], 100, 1, FPS)  # their possession starts 0.6 s after the touch
+    assert not fet.is_kept([(100, 105, 1), (106, 130, 0)], 100, 1, FPS)  # the passer's team wins it back
+    assert not fet.is_kept([(100, 104, 1), (109, 130, 0)], 100, 1, FPS)  # an opponent possession at 0.9 s
+    assert not fet.is_kept([(102, 130, 0)], 100, 1, FPS)  # the attackers have the next possession
+    assert not fet.is_kept([(100, 105, 1)], 100, 1, FPS)  # held only 0.5 s, then nothing

@@ -18,6 +18,7 @@ from halo_sport.kscev import (
     N_SAMPLES,
     PITCH_X,
     SAMPLE_TIMES,
+    SHOT_HEIGHT_TOLERANCE,
     SPIN_CAP_RPS,
     XT_SHAPE,
     Engine,
@@ -47,6 +48,7 @@ from halo_sport.kscev import (
     place_paths,
     reach_time,
     reach_time_pairs,
+    shot_node_path,
     simulate_reach_time,
     spread_launches,
     truncated_nodes,
@@ -304,6 +306,47 @@ def test_the_keeper_meets_the_ball_where_and_when_it_crosses_his_line(engine):
     margin = 14.0 / 30.0 - float(keeper_need_time(np.array([1.4]), engine.consts)[0])
     expected = 1.0 / (1.0 + math.exp(-math.pi / math.sqrt(3) * margin / engine.consts.keeper_timing_scale))
     assert out.saved[0] == pytest.approx(expected * (1 - out.blocked[0]))
+
+
+@pytest.mark.parametrize("aim_z", [0.5, 1.8, 3.5, 6.0])
+def test_a_spread_node_crosses_at_the_height_it_asks_for(aim_z):
+    """A node above the bar never borrows a low path: its path crosses the line at its own height."""
+    consts = EngineConstants()
+    origin = np.array([PITCH_X - 20.0, GOAL_Y])
+    path = shot_node_path("shot:placed", 20.0, origin, (GOAL_Y + 1.0, aim_z), consts)
+    assert path is not None
+    k = int(np.argmax(path[:, 0] >= PITCH_X))
+    f = (PITCH_X - path[k - 1, 0]) / (path[k, 0] - path[k - 1, 0])
+    crossing = path[k - 1] + f * (path[k] - path[k - 1])
+    assert abs(crossing[2] - aim_z) <= SHOT_HEIGHT_TOLERANCE + 0.05
+    assert crossing[1] == pytest.approx(GOAL_Y + 1.0, abs=0.05)
+
+
+def test_a_node_no_launch_reaches_is_a_miss_not_a_goal():
+    consts = EngineConstants()
+    assert shot_node_path("shot:placed", 18.0, np.array([PITCH_X - 30.0, GOAL_Y]), (GOAL_Y, 40.0), consts) is None
+
+
+def test_the_spread_above_the_bar_never_scores():
+    """At 20 m the spread's mass above the bar reaches the tree as paths that cross above the bar, or as misses."""
+    seen = []
+
+    class Recorder:
+        def shot_cost(self, engine, scene, future, shot):
+            seen.append(shot)
+            return 0.0
+
+    engine = Engine(load_fitted_constants(), trees=Recorder())
+    scene = _keeper_scene((PITCH_X - 20.0, GOAL_Y))
+    engine.label_option(scene, Option("shot:placed"))
+    shot = seen[0]
+    over = sum(w for (y, z), w in off_target_nodes(shot.aim, shot.sigma) if z > CROSSBAR)
+    k = np.argmax(shot.paths[:, :, 0] >= PITCH_X, axis=1)
+    z_line = shot.paths[np.arange(len(k)), k - 1, 2]
+    high = shot.weights[z_line > GOAL_INNER_HEIGHT]
+    assert over > 0.01
+    assert high.sum() + shot.missed >= over - 1e-9
+    assert float(shot.weights[z_line > GOAL_INNER_HEIGHT] @ shot.outcome.p[z_line > GOAL_INNER_HEIGHT]) == 0.0
 
 
 def test_shot_probability_bounds(engine):

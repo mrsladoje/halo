@@ -71,13 +71,13 @@ def reliability(p: np.ndarray, y: np.ndarray, bins: int = 10) -> list[tuple[floa
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def xpass_features(track: Tracking, rp: RealPass, played: bool = False) -> np.ndarray:
+def xpass_features(track: Tracking, rp: RealPass) -> np.ndarray:
     """Distance, angle (cosine and absolute sine of the pass direction against the attacking direction), and the
-    nearest-defender distance to the aim, all at the release; ``played`` picks ``played_aim`` over ``aim``."""
+    nearest-defender distance to the release-time ``aim``, all at the release."""
     sm = scene_at(track, rp.frame, rp.passer, rp.attack_sign)
     scene = sm.scene
     origin = scene.ball
-    aim = np.array(rp.played_aim if played else rp.aim)
+    aim = np.array(rp.aim)
     delta = aim - origin
     dist = float(np.hypot(*delta))
     cos = delta[0] / max(dist, 1e-6)

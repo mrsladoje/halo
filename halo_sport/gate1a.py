@@ -2,11 +2,12 @@
 
     python -m halo_sport.gate1a [--workers 12] [--out DIR]
 
-Steps, all fitted on the calibration passes only: player kinematics on IDSSE; logistic ``xPass``; reaction delay and
-timing scale by grid search on the two-fold (whole matches) log loss of the engine's ``P`` after a beta calibration
-map, then the map itself. Last, the engine and ``xPass`` on every development pass. ``--aim release`` gives the
-engine the release-time lead aim that ``xPass`` uses. Writes ``gate1a.json`` and ``reliability.svg`` to ``--out``
-and the fitted constants to ``--constants`` (``halo_sport/fitted/constants.json``).
+Steps, all fitted on the calibration passes only: player kinematics on IDSSE; logistic ``xPass``; reaction delay,
+timing scale and offside tolerance by grid search on the two-fold (whole matches) log loss of the engine's ``P`` after
+a beta calibration map, then the map itself; the same selection nested in outer match folds gives an unbiased
+calibration score. Last, the engine and ``xPass`` on every development pass, pooled and per match. Both models score
+the release-time lead aim (``aim``). Writes ``gate1a.json`` and ``reliability.svg`` to ``--out`` and the fitted
+constants to ``--constants``.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import argparse
 import json
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -32,12 +34,14 @@ from halo_sport.calibration import (
     gate_1a,
     log_loss,
     logistic_recalibration,
+    match_folds,
     reliability,
     two_fold,
     usable,
     xpass_features,
 )
 from halo_sport.kscev import Engine, EngineConstants
+from halo_sport.validation_stats import auc_gain, brier_cut
 
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
 REACTIONS = (0.0, 0.1, 0.2, 0.3)
@@ -68,7 +72,7 @@ def load_passes(matches) -> list[td.RealPass]:
 
 def release_only(passes: list[td.RealPass]) -> list[td.RealPass]:
     """The passes with ``played_aim`` set to the release-time lead aim, so the engine scores the option a passer
-    could name at the release, as ``xPass`` does with ``lead_aim``."""
+    could name at the release, as ``xPass`` does: the ball's direction after the release never enters the gate."""
     return [replace(p, played_aim=p.aim) for p in passes]
 
 
@@ -107,8 +111,76 @@ def _features(rp) -> np.ndarray:
     return xpass_features(_track(rp.match_id), rp)
 
 
-def _played_features(rp) -> np.ndarray:
-    return xpass_features(_track(rp.match_id), rp, played=True)
+GridPoint = tuple[float, float, float | None]
+
+
+def select_constants(
+    p_of: Callable[[GridPoint], np.ndarray], y: np.ndarray, groups: np.ndarray, rows: np.ndarray
+) -> tuple[dict, list[dict]]:
+    """The grid point with the lowest two-fold (by match, within ``rows``) log loss after the beta map: first reaction
+    and timing scale at the default offside tolerance (``None``), then the tolerance at that pair. Returns the best
+    entry, with its beta map fitted on ``rows``, and every scored entry."""
+    y_r, g_r = y[rows], groups[rows]
+
+    def score(key: GridPoint) -> dict:
+        p = p_of(key)[rows]
+        oof = two_fold(fit_beta_map, apply_beta_map, p, y_r, g_r)
+        reaction, scale, tolerance = key
+        return {
+            "reaction": reaction,
+            "timing_scale": scale,
+            "offside_tolerance": tolerance,
+            "auc": auc(p, y_r),
+            "raw_brier": brier(p, y_r),
+            "mapped_log_loss": log_loss(oof, y_r),
+            "mapped_brier": brier(oof, y_r),
+            "map": fit_beta_map(p, y_r),
+        }
+
+    grid = [score((r, s, None)) for r in REACTIONS for s in TIMING_SCALES]
+    pair = min(grid, key=lambda g: g["mapped_log_loss"])
+    grid += [score((pair["reaction"], pair["timing_scale"], t)) for t in OFFSIDE_TOLERANCES]
+    return min(grid, key=lambda g: g["mapped_log_loss"]), grid
+
+
+def nested_selection(p_of: Callable[[GridPoint], np.ndarray], y: np.ndarray, groups: np.ndarray) -> dict:
+    """``select_constants`` inside each of two outer folds by match: each outer half is scored by the point and map
+    chosen on the other half only, so the reported calibration score does not reuse the folds of the selection."""
+    outer = match_folds(groups)
+    p_out = np.zeros(len(y))
+    chosen = []
+    for k in (0, 1):
+        best, _ = select_constants(p_of, y, groups, outer != k)
+        key = (best["reaction"], best["timing_scale"], best["offside_tolerance"])
+        p_out[outer == k] = apply_beta_map(p_of(key)[outer == k], best["map"])
+        chosen.append({k2: best[k2] for k2 in ("reaction", "timing_scale", "offside_tolerance")})
+    return {
+        "chosen_per_outer_fold": chosen,
+        "auc": auc(p_out, y),
+        "brier": brier(p_out, y),
+        "log_loss": log_loss(p_out, y),
+    }
+
+
+def compare_by_match(engine_p: np.ndarray, xpass_p: np.ndarray, y: np.ndarray, groups: np.ndarray) -> dict:
+    """Engine and ``xPass`` AUC and Brier per match and pooled, with the pooled engine-minus-xPass AUC gain and
+    Brier cut, each as ``[point, low, high]`` of a match-cluster bootstrap 95% interval."""
+    by_match = {}
+    for m in sorted(set(groups.tolist())):
+        i = groups == m
+        by_match[m] = {
+            "n": int(i.sum()),
+            "engine_auc": auc(engine_p[i], y[i]),
+            "xpass_auc": auc(xpass_p[i], y[i]),
+            "engine_brier": brier(engine_p[i], y[i]),
+            "xpass_brier": brier(xpass_p[i], y[i]),
+        }
+    return {
+        "by_match": by_match,
+        "pooled_auc_gain_and_ci95": auc_gain(engine_p, xpass_p, y, groups).as_list(),
+        "pooled_brier_cut_and_ci95": brier_cut(engine_p, xpass_p, y, groups).as_list(),
+        "clusters": len(by_match),
+    }
 
 
 def svg_reliability(rows_engine, rows_xpass) -> str:
@@ -147,12 +219,6 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--out", type=Path, default=td.CACHE / "gate1a")
-    ap.add_argument(
-        "--aim",
-        choices=("played", "release"),
-        default="played",
-        help="the engine's option: played (direction of the first 0.3 s of flight) or release (the lead aim, as xPass)",
-    )
     ap.add_argument("--constants", type=Path, default=FITTED, help="where the fitted engine constants are written")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -161,78 +227,42 @@ def main() -> None:
     kin, kin_report = group_kinematics()
     _say(f"kinematics {kin_report} ({time.time() - start:.0f}s)")
 
-    calib = load_passes(td.SC_CALIBRATION)
-    dev = load_passes(td.SC_DEVELOPMENT)
-    if args.aim == "release":
-        calib, dev = release_only(calib), release_only(dev)
+    calib = release_only(load_passes(td.SC_CALIBRATION))
+    dev = release_only(load_passes(td.SC_DEVELOPMENT))
     y_cal = np.array([p.completed for p in calib], float)
     cal_matches = np.array([p.match_id for p in calib])
     y_dev = np.array([p.completed for p in dev], float)
+    dev_matches = np.array([p.match_id for p in dev])
     _say(f"passes: calibration {len(calib)} ({y_cal.mean():.3f} completed), development {len(dev)}")
 
-    # xPass: fitted on the calibration passes with the aim that serves it better (two-fold Brier).
-    xpass_cv = {}
-    feats = {}
     with ProcessPoolExecutor(args.workers) as ex:
-        for played in (False, True):
-            fn = _played_features if played else _features
-            feats[played] = (
-                np.array(list(ex.map(fn, calib, chunksize=64))),
-                np.array(list(ex.map(fn, dev, chunksize=64))),
-            )
-            oof = two_fold(fit_logistic, lambda x, m: m.predict(x), feats[played][0], y_cal, cal_matches)
-            xpass_cv["played_aim" if played else "lead_aim"] = {"brier": brier(oof, y_cal), "auc": auc(oof, y_cal)}
-    xpass_played = xpass_cv["played_aim"]["brier"] < xpass_cv["lead_aim"]["brier"]
-    x_cal, x_dev = feats[xpass_played]
+        x_cal = np.array(list(ex.map(_features, calib, chunksize=64)))
+        x_dev = np.array(list(ex.map(_features, dev, chunksize=64)))
+    oof = two_fold(fit_logistic, lambda x, m: m.predict(x), x_cal, y_cal, cal_matches)
+    xpass_cv = {"brier": brier(oof, y_cal), "auc": auc(oof, y_cal)}
     xpass = fit_logistic(x_cal, y_cal)
     xp_dev = xpass.predict(x_dev)
     _say(f"xpass two-fold on calibration {xpass_cv}")
 
-    # Reaction delay and timing scale: grid on every calibration pass, scored by the two-fold log loss after the
-    # beta map, which is then fitted on all calibration passes.
-    grid = []
-    for reaction in REACTIONS:
-        for scale in TIMING_SCALES:
-            p = engine_ps(calib, EngineConstants(reaction=reaction, timing_scale=scale), kin, args.workers)
-            oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal, cal_matches)
-            grid.append(
-                {
-                    "reaction": reaction,
-                    "timing_scale": scale,
-                    "auc": auc(p, y_cal),
-                    "raw_brier": brier(p, y_cal),
-                    "mapped_log_loss": log_loss(oof, y_cal),
-                    "mapped_brier": brier(oof, y_cal),
-                    "map": fit_beta_map(p, y_cal),
-                }
+    cache: dict[GridPoint, np.ndarray] = {}
+
+    def p_of(key: GridPoint) -> np.ndarray:
+        if key not in cache:
+            reaction, scale, tolerance = key
+            extra = {} if tolerance is None else {"offside_tolerance": tolerance}
+            cache[key] = engine_ps(
+                calib, EngineConstants(reaction=reaction, timing_scale=scale, **extra), kin, args.workers
             )
-            _say(f"fit {grid[-1]} ({time.time() - start:.0f}s)")
-    best = min(grid, key=lambda g: g["mapped_log_loss"])
-    # Second stage: the offside tolerance, at the chosen reaction delay and timing scale.
-    for tolerance in OFFSIDE_TOLERANCES:
-        consts = EngineConstants(
-            reaction=best["reaction"], timing_scale=best["timing_scale"], offside_tolerance=tolerance
-        )
-        p = engine_ps(calib, consts, kin, args.workers)
-        oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal, cal_matches)
-        grid.append(
-            {
-                **best,
-                "offside_tolerance": tolerance,
-                "auc": auc(p, y_cal),
-                "raw_brier": brier(p, y_cal),
-                "mapped_log_loss": log_loss(oof, y_cal),
-                "mapped_brier": brier(oof, y_cal),
-                "map": fit_beta_map(p, y_cal),
-            }
-        )
-        _say(f"fit {grid[-1]} ({time.time() - start:.0f}s)")
-    best = min(grid, key=lambda g: g["mapped_log_loss"])
+            _say(f"engine P at {key} ({time.time() - start:.0f}s)")
+        return cache[key]
+
+    everything = np.ones(len(y_cal), bool)
+    best, grid = select_constants(p_of, y_cal, cal_matches, everything)
+    nested = nested_selection(p_of, y_cal, cal_matches)
+    _say(f"best {best}; nested {nested} ({time.time() - start:.0f}s)")
+    tolerance = {} if best["offside_tolerance"] is None else {"offside_tolerance": best["offside_tolerance"]}
     consts = EngineConstants(
-        reaction=best["reaction"],
-        timing_scale=best["timing_scale"],
-        offside_tolerance=best.get("offside_tolerance", 0.0),
-        pass_p_map=best["map"],
+        reaction=best["reaction"], timing_scale=best["timing_scale"], pass_p_map=best["map"], **tolerance
     )
 
     p_dev = engine_ps(dev, consts, kin, args.workers)
@@ -241,17 +271,14 @@ def main() -> None:
     report = {
         "gate_passed": result.passed,
         "result": asdict(result),
+        "development": compare_by_match(p_dev, xp_dev, y_dev, dev_matches),
         "engine_recalibration_slope_intercept": [slope, intercept],
         "engine_reliability": reliability(p_dev, y_dev),
         "xpass_reliability": reliability(xp_dev, y_dev),
-        "fit": {"best": best, "grid": grid, "calibration_passes": len(calib)},
-        "xpass": {
-            "aim": "played_aim" if xpass_played else "lead_aim",
-            "two_fold": xpass_cv,
-            "coef": xpass.coef.tolist(),
-        },
-        "engine_aim": args.aim,
-        "folds": "two folds of whole calibration matches",
+        "fit": {"best": best, "grid": grid, "nested": nested, "calibration_passes": len(calib)},
+        "xpass": {"aim": "lead_aim", "two_fold": xpass_cv, "coef": xpass.coef.tolist()},
+        "aim": "release-time lead aim for both models",
+        "folds": "two folds of whole calibration matches; the reported calibration score nests the selection",
         "kinematics": kin_report,
         "seconds": round(time.time() - start),
     }
@@ -259,14 +286,14 @@ def main() -> None:
     (args.out / "reliability.svg").write_text(
         svg_reliability(report["engine_reliability"], report["xpass_reliability"])
     )
-    np.savez(args.out / "development.npz", engine=p_dev, xpass=xp_dev, completed=y_dev)
+    np.savez(args.out / "development.npz", engine=p_dev, xpass=xp_dev, completed=y_dev, match=dev_matches)
     args.constants.parent.mkdir(parents=True, exist_ok=True)
     args.constants.write_text(
         json.dumps(
             {
-                "reaction": best["reaction"],
-                "timing_scale": best["timing_scale"],
-                "offside_tolerance": best.get("offside_tolerance", 0.0),
+                "reaction": consts.reaction,
+                "timing_scale": consts.timing_scale,
+                "offside_tolerance": consts.offside_tolerance,
                 "pass_p_map": [round(x, 5) for x in best["map"]],
                 "group_kinematics": {g: [round(x, 3) for x in v] for g, v in kin.items()},
             },
@@ -274,7 +301,7 @@ def main() -> None:
         )
         + "\n"
     )
-    _say(json.dumps({k: report[k] for k in ("gate_passed", "result", "engine_recalibration_slope_intercept")}))
+    _say(json.dumps({k: report[k] for k in ("gate_passed", "result", "development")}))
 
 
 if __name__ == "__main__":
