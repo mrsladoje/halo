@@ -26,6 +26,7 @@ from halo_sport.movement import (
     DEFAULT_CONFIG,
     DT,
     GOAL_LEAD,
+    KINEMATICS_DEFAULT,
     KNOT_ENDS,
     KNOTS,
     MIN_EFFORT,
@@ -41,6 +42,7 @@ from halo_sport.movement import (
     ArrayOps,
     closed_form,
     knot_visibility,
+    uses_closed_kinematics,
     weight_shapes,
 )
 from halo_sport.movement_data import (
@@ -274,7 +276,7 @@ def horizon_loss(p, config: dict, w: dict, h_idx: np.ndarray, vis, reaction: flo
     pos_p = mx.broadcast_to(pos[:, :, None], (*pos.shape[:2], n_pts, *pos.shape[2:]))
     vel_p = mx.broadcast_to(vel[:, :, None], pos_p.shape)
     steps = np.rint((h_idx + 1) / HZ / DT).astype(np.int64)
-    closed = config.get("kinematics", "euler") == "closed"
+    closed = uses_closed_kinematics(config)
     ps, vs = (closed_at if closed else rollout_sorted)(
         pos_p, vel_p, goals.transpose(3, 0, 1, 2, 4, 5), efforts.transpose(3, 0, 1, 2, 4),
         kin[..., 0], kin[..., 1], kin[..., 2], steps, reaction, bool(config.get("run_through", 0)),
@@ -536,7 +538,7 @@ def main() -> None:
     t.add_argument("--history", type=int, choices=(0, 1), default=1)
     t.add_argument("--width", type=int, default=DEFAULT_CONFIG["width"])
     t.add_argument("--run-through", type=int, choices=(0, 1), default=0)
-    t.add_argument("--kinematics", choices=("euler", "closed"), default="euler")
+    t.add_argument("--kinematics", choices=("euler", "closed"), default=KINEMATICS_DEFAULT)
     t.add_argument("--with-2019", action="store_true")
     t.add_argument("--reaction", type=float, default=0.0)
     t.add_argument("--lr", type=float, default=3e-4)

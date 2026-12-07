@@ -492,6 +492,17 @@ def closed_form(
     return ops.stack([out[0], out[1]]), ops.stack([out[2], out[3]])
 
 
+KINEMATICS_DEFAULT = "closed"  # a weights config without "kinematics" runs the closed form; "euler" the stepped law
+
+
+def uses_closed_kinematics(config: dict) -> bool:
+    """Whether a network config runs ``closed_form`` (the default) rather than the stepped law (``"euler"``)."""
+    kinematics = config.get("kinematics", KINEMATICS_DEFAULT)
+    if kinematics not in ("closed", "euler"):
+        raise ValueError(f"kinematics {kinematics!r}: expected 'closed' or 'euler'")
+    return kinematics == "closed"
+
+
 def closed_rollout(
     pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0, start: int = 0,
     chase_goal=None, chase_until=None, run_through: bool = False,
@@ -520,7 +531,7 @@ def closed_rollout(
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# Stepped (Euler) kinematics, the default: ``kinematics: euler`` in the network config. The PyTorch twin in
+# Stepped (Euler) kinematics, kept as a reference: ``kinematics: euler`` in the network config. The PyTorch twin in
 # ``train_movement.torch_rollout`` repeats these operations one to one
 # --------------------------------------------------------------------------------------------------------------------
 
@@ -738,8 +749,7 @@ class Network:
         self.history = bool(config.get("history", 0))
         # The kinematics the weights were trained with: run through the knot goals before the last one.
         self.run_through = bool(config.get("run_through", 0))
-        # "euler" (the stepped law, default) or "closed" (``closed_form``)
-        self.closed = config.get("kinematics", "euler") == "closed"
+        self.closed = uses_closed_kinematics(config)
 
     @property
     def kinematics(self) -> tuple[bool, bool]:
@@ -900,7 +910,7 @@ class PlannedFuture:
 
     def __init__(
         self, scene: Scene, pos: np.ndarray, vel: np.ndarray, plan: tuple, consts: EngineConstants,
-        run_through: bool = False, closed: bool = False,
+        run_through: bool = False, closed: bool = True,
     ):  # fmt: skip
         self.scene = scene
         self.run_through = run_through
@@ -992,11 +1002,11 @@ def plan_futures(
     chase_goal: np.ndarray | None = None,
     chase_until: np.ndarray | None = None,
     run_through: bool = False,
-    closed: bool = False,
+    closed: bool = True,
 ) -> list[PlannedFuture]:
     """Roll out ``B`` futures of one scene in one batch: ``goal (B, K, n, 2)``, ``effort (B, K, n)``, ``chase
     (B, n)``, and optionally ``chase_goal (B, n, 2)``, ``chase_until (B, n)`` and ``run_through`` (``rollout``);
-    ``closed`` uses ``closed_rollout``."""
+    ``closed=False`` uses the stepped ``rollout``."""
     team = _joint_team(scene)
     n_steps = max(int(np.ceil(t_max / DT - 1e-9)), 1) + 1
     p, v = (closed_rollout if closed else rollout)(
@@ -1140,7 +1150,7 @@ def _plan_batch(
     consts: EngineConstants,
     t_max: float,
     run_through: bool = False,
-    closed: bool = False,
+    closed: bool = True,
 ) -> list[PlannedFuture]:
     """``plan_futures`` of the ``_contest_arrays`` plans of one scene."""
     goal, effort, chase, chase_goal, chase_until = (np.stack([x[j] for x in plans]) for j in range(5))

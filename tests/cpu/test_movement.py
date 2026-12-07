@@ -42,6 +42,7 @@ from halo_sport.movement import (
     PassFutures,
     SceneContext,
     ball_features,
+    closed_rollout,
     contest_players,
     history_features,
     knot_visibility,
@@ -246,8 +247,9 @@ def test_contest_players_sit_on_their_chase_paths(model):
         at = future.at(t_reach + 0.25)
         got = (at.attackers if side == 0 else at.defenders).pos[i]
         np.testing.assert_allclose(got, point, atol=1e-6)
-        # On the way he follows the full-effort chase rollout wherever the reach-time model can reach it in time.
-        alone = rollout(
+        # On the way he follows the full-effort chase rollout (the default closed form) wherever the reach-time model
+        # can reach it in time.
+        alone = closed_rollout(
             team.pos[i], team.vel[i], np.broadcast_to(point, (6, 2)), np.ones(6), team.top_speed[i],
             team.max_acc[i], team.max_dec[i], True, 60,
         )[0]  # fmt: skip

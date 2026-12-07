@@ -29,6 +29,7 @@ from halo_sport.movement import (
     DT,
     FITTED,
     GOAL_LEAD,
+    KINEMATICS_DEFAULT,
     KNOT_ENDS,
     KNOTS,
     MIN_EFFORT,
@@ -45,6 +46,7 @@ from halo_sport.movement import (
     ArrayOps,
     closed_form,
     knot_visibility,
+    uses_closed_kinematics,
     weight_shapes,
 )
 from halo_sport.movement_data import (
@@ -415,7 +417,7 @@ def predict(net: TorchNet, w: Windows, vis: torch.Tensor, steps: torch.Tensor, r
     kin = w.kin[:, None, None]
     pos_p = pos[:, :, None].expand(-1, -1, n_pts, -1, -1)
     vel_p = vel[:, :, None].expand(-1, -1, n_pts, -1, -1)
-    if net.config.get("kinematics", "euler") == "closed":
+    if uses_closed_kinematics(net.config):
         ps, vs = (rollout or {}).get("closed_fn", torch_closed_at)(
             pos_p, vel_p, goals.permute(3, 0, 1, 2, 4, 5), efforts.permute(3, 0, 1, 2, 4),
             kin[..., 0], kin[..., 1], kin[..., 2], steps, reaction, bool(net.config.get("run_through", 0)),
@@ -695,7 +697,7 @@ def main() -> None:
     t.add_argument(
         "--kinematics",
         choices=("euler", "closed"),
-        default="euler",
+        default=KINEMATICS_DEFAULT,
         help="the stepped law or its closed form (movement.closed_form, no 80-step loop)",
     )
     t.add_argument("--with-2019", action="store_true", help="train on the SkillCorner 2019/20 matches too")

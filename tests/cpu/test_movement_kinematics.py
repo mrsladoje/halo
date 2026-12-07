@@ -236,8 +236,8 @@ def test_a_future_extends_its_rollout_from_its_last_state(monkeypatch):
     short = plan_futures(*args, t_max=1.0)[0]
     full = plan_futures(*args, t_max=3.5)[0]
     starts = []
-    real = mv.rollout
-    monkeypatch.setattr(mv, "rollout", lambda *a, **k: starts.append(k.get("start", 0)) or real(*a, **k))
+    real = mv.closed_rollout
+    monkeypatch.setattr(mv, "closed_rollout", lambda *a, **k: starts.append(k.get("start", 0)) or real(*a, **k))
     for t in (1.7, 2.4, 3.5):
         np.testing.assert_array_equal(short.raw(t)[0], full.raw(t)[0])
         np.testing.assert_array_equal(short.raw(t)[1], full.raw(t)[1])
