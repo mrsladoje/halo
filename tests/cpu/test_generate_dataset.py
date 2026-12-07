@@ -55,3 +55,35 @@ def test_option_order_is_shuffled_with_the_labels():
         slots += [i for i, po in enumerate(d.prompt_options, start=1) if po.target == "goal"]
     assert len(slots) >= 5
     assert set(slots) != {1}
+
+
+def test_scan_velocity_is_nan_where_a_player_is_missing():
+    pos = np.zeros((10, 2, 2))
+    pos[:, 0, 0] = np.arange(10.0)  # player 0 runs at 1 unit per frame
+    pos[5, 1] = np.nan  # player 1 is missing at the window start
+    tr = td.Tracking("idsse", "m", 10.0, np.ones(10, int), np.zeros((10, 3)), pos, np.ones((10, 2), bool),
+                     np.zeros(2), np.zeros(2, int), np.zeros(2, bool), np.zeros(2))  # fmt: skip
+    vel = gd.scan_velocity(tr, 8)
+    assert np.allclose(vel[0], [10.0, 0.0])
+    assert np.isnan(vel[1]).all()
+
+
+@needs_data
+def test_remembered_players_show_the_velocity_of_their_scan():
+    found = gd.moments(gd.CALIBRATION, carries=False)
+    consts = PerceptionConstants(key_samples=1)
+    remembered = moving = 0
+    for k in np.random.default_rng(5).choice(len(found), 30, replace=False):
+        m = found[int(k)]
+        frame = gd.true_frame(m)
+        d = gd.label(m, int(k), consts)
+        if d is None or frame.past_att_vel is None:
+            continue
+        for p in d.perception.players:
+            if p.age_s > 0:
+                scan = (frame.past_att_vel if p.team == "attackers" else frame.past_def_vel)[p.index]
+                remembered += 1
+                moving += p.vx != 0 or p.vy != 0
+                if np.isfinite(scan).all():
+                    assert (p.vx, p.vy) == (round(float(scan[0]), 1), round(float(scan[1]), 1))
+    assert remembered > 0 and moving > remembered // 2

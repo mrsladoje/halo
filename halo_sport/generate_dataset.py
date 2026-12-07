@@ -148,9 +148,49 @@ def moment_counts(found: list[Moment]) -> dict[str, dict[str, int]]:
     return out
 
 
+def scan_velocity(tr: td.Tracking, frame: int, window_s: float = 0.3) -> np.ndarray:
+    """Velocities ``(players, 2)`` at ``frame`` as ``Tracking.velocity`` measures them (past ``window_s``, same
+    period), but NaN where a player is missing at either end, so a remembered player with no measured scan velocity
+    gets the still prior of ``perceive``."""
+    k = max(1, round(window_s * tr.fps))
+    lo = max(0, frame - k)
+    while tr.period[lo] != tr.period[frame]:
+        lo += 1
+    if lo == frame:
+        return np.full(tr.pos.shape[1:], np.nan)
+    return (tr.pos[frame] - tr.pos[lo]) * tr.fps / (frame - lo)
+
+
+def past_frame(m: Moment, frame: Frame) -> int | None:
+    """The tracking frame of the passer's last scan behind him (``decision_frame``'s ``past_*_pos``)."""
+    if frame.past_att_pos is None:
+        return None
+    return m.frame - int(round(frame.past_age * track(m.match).fps))
+
+
 def true_frame(m: Moment) -> Frame:
-    frame = decision_frame(query_at(m.match, m.frame, m.kicker, m.sign))
+    """The true state at moment ``m``; the remembered players carry the positions and the velocities of the same
+    past scan (NaN where the tracking has none)."""
+    query = query_at(m.match, m.frame, m.kicker, m.sign)
+    frame = decision_frame(query)
+    pf = past_frame(m, frame)
+    if pf is not None:
+        vel = scan_velocity(query.track, pf) * m.sign
+        frame = replace(frame, past_att_vel=vel[query.att_cols], past_def_vel=vel[query.def_cols])
     return frame.mirrored() if m.mirrored else frame
+
+
+def extrapolated_memory(m: Moment, d: Decision) -> tuple[int, int]:
+    """Remembered players of decision ``d``, and how many of them the provider extrapolated (off camera, SkillCorner
+    ``is_detected = false``) at the scan."""
+    tr = track(m.match)
+    remembered = [p for p in d.perception.players if p.age_s > 0]
+    pf = past_frame(m, true_frame(m)) if remembered else None
+    if pf is None:
+        return len(remembered), 0
+    query = query_at(m.match, m.frame, m.kicker, m.sign)
+    cols = [(query.att_cols if p.team == ATTACKERS else query.def_cols)[p.index] for p in remembered]
+    return len(remembered), int(np.sum(~tr.detected[pf, cols]))
 
 
 def prompt_options(perception: Perception, ids: dict[str, SeenPlayer], options: list[Option], who: list[int]
