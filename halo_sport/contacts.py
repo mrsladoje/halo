@@ -40,7 +40,7 @@ LEG_SIDE = 0.25
 
 # Deflection table grid: outgoing speed (m/s), elevation (degrees), contact height (m).
 TABLE_SPEEDS = np.arange(0.0, 37.0, 1.0)
-TABLE_ELEVATIONS = np.arange(-30.0, 71.0, 5.0)
+TABLE_ELEVATIONS = np.arange(-90.0, 91.0, 5.0)
 TABLE_HEIGHTS = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5])
 # A loose ball runs on past the table's horizon until it is slower than REST_SPEED (m/s), for at most ROLL_ON more
 # horizons.
@@ -253,7 +253,7 @@ class DeflectedPaths:
 
 
 def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
-    """Table paths over the flight horizon: linear in speed, nearest elevation and height, then rotated to the
+    """Table paths over the flight horizon: bilinear in speed and elevation, nearest height, then rotated to the
     outgoing heading and moved to the contact point."""
     contact = np.atleast_2d(np.asarray(contact, float))
     v = np.atleast_2d(np.asarray(v_out, float))
@@ -261,12 +261,20 @@ def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
     flat = np.hypot(v[:, 0], v[:, 1])
     speed = np.clip(np.linalg.norm(v, axis=1), TABLE_SPEEDS[0], TABLE_SPEEDS[-1])
     lo = np.minimum((speed - TABLE_SPEEDS[0]).astype(int), len(TABLE_SPEEDS) - 2)
-    frac = (speed - TABLE_SPEEDS[lo])[:, None, None]
+    fs = (speed - TABLE_SPEEDS[lo])[:, None]
     elev = np.degrees(np.arctan2(v[:, 2], flat))
-    ei = np.clip(np.round((elev - TABLE_ELEVATIONS[0]) / 5.0).astype(int), 0, len(TABLE_ELEVATIONS) - 1)
+    step = TABLE_ELEVATIONS[1] - TABLE_ELEVATIONS[0]
+    ei = np.minimum(((elev - TABLE_ELEVATIONS[0]) / step).astype(int), len(TABLE_ELEVATIONS) - 2)
+    fe = ((elev - TABLE_ELEVATIONS[ei]) / step)[:, None]
     hi = np.argmin(np.abs(TABLE_HEIGHTS[None] - np.clip(contact[:, 2:3], 0, None)), axis=1)
-    local = (1 - frac) * pos_table[lo, ei, hi] + frac * pos_table[lo + 1, ei, hi]
-    run = (1 - frac[..., 0]) * speed_table[lo, ei, hi] + frac[..., 0] * speed_table[lo + 1, ei, hi]
+    corners = [
+        ((1 - fs) * (1 - fe), lo, ei),
+        (fs * (1 - fe), lo + 1, ei),
+        ((1 - fs) * fe, lo, ei + 1),
+        (fs * fe, lo + 1, ei + 1),
+    ]
+    local = sum(w[..., None] * pos_table[a, b, hi] for w, a, b in corners)
+    run = sum(w * speed_table[a, b, hi] for w, a, b in corners)
     heading = np.arctan2(v[:, 1], v[:, 0])[:, None]
     c, s = np.cos(heading), np.sin(heading)
     out = np.empty_like(local)

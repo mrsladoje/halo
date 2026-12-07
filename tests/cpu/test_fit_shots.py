@@ -2,12 +2,14 @@
 curve of the fitted shot model."""
 
 import math
+from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from halo_sport import fit_shots as fs
-from halo_sport.kscev import GOAL_Y, PITCH_X, Scene, Team, load_fitted_constants
+from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, EngineConstants, Option, Scene, Team, load_fitted_constants
 
 
 def _shot(outcome: str, goal: bool) -> fs.RealShot:
@@ -42,12 +44,50 @@ def test_band_table_counts_each_shot_once():
 
 def test_the_fitted_shot_model_falls_smoothly_with_distance():
     """Central, unblocked shots against a set keeper: ``P`` falls with distance and is never 0 (PRD sanity bounds:
-    above 0.30 from 8 m, below 0.10 from 30 m); the share off target rises."""
+    above 0.30 from 8 m, below 0.10 from 30 m); the share of the spread off target rises."""
     consts = load_fitted_constants()
     for ball in fs.SHOT_TYPES:
         rows = [r[ball] for r in fs.sanity_curve(consts)]
         p = np.array([r["p"] for r in rows])
-        off = np.array([r["off_target"] for r in rows])
+        geometric = np.array([r["spread_off_target"] for r in rows])
         assert np.all(np.diff(p) < 0) and p[-1] > fs.SANITY_MIN_P
         assert p[0] > 0.30 and p[-1] < 0.10
-        assert np.all(np.diff(off) > 0)
+        assert np.all(np.diff(geometric) > 0)
+
+
+@pytest.mark.parametrize("ball", fs.SHOT_TYPES)
+def test_the_untouched_miss_is_what_the_keeper_leaves_of_the_spread_off_target(ball):
+    """The untouched miss is the spread off target less what the keeper and blockers touch: never more than the
+    spread off target, and less when a keeper stands in the goal (raw shares, before the calibration map)."""
+    engine = Engine(replace(load_fitted_constants(), shot_p_map=(1.0, 1.0, 0.0)))
+    for d in fs.SANITY_DISTANCES:
+        shooter = Team.build([(PITCH_X - d, GOAL_Y), (20.0, 10.0)])
+        keeper = Team.build([(20.0, 60.0), (PITCH_X - 1.0, GOAL_Y)], gk=1)
+        label = engine.label_option(Scene(shooter, keeper, 0), Option(ball))
+        assert 0.0 < label.fail_modes["off_target"] < label.spread_off_target
+
+
+def test_every_fit_starts_from_the_default_constants(monkeypatch, tmp_path):
+    """The match-fold fits and the final fit start from the defaults, never from the fitted constants they replace."""
+    starts = []
+    monkeypatch.setattr(fs, "load_shots", lambda: SimpleNamespace(shots=[], scenes=[]))
+    monkeypatch.setattr(fs, "counts", lambda data: {})
+    monkeypatch.setattr(fs, "references", lambda data: {})
+    monkeypatch.setattr(fs, "report", lambda *a, **k: {})
+    monkeypatch.setattr(fs, "write_fit", lambda consts: None)
+
+    def nested(start, data, pool, sweeps):
+        starts.append(start)
+        return {"foot": {"brier": [0.0], "auc": [0.5]}}
+
+    def model(start, data, pool, sweeps):
+        starts.append(start)
+        return start, {"pick": "identity", "families": {}}, []
+
+    monkeypatch.setattr(fs, "nested_score", nested)
+    monkeypatch.setattr(fs, "fit_shot_model", model)
+    fs.main(["--fit", "--workers", "1", "--out", str(tmp_path)])
+    defaults = EngineConstants()
+    assert len(starts) == 2
+    for start in starts:
+        assert all(getattr(start, k) == getattr(defaults, k) for k in (*fs.FIT_GRID, "shot_p_map"))

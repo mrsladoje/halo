@@ -42,6 +42,10 @@ DT_SAMPLE = 0.05
 HORIZON = 5.0
 N_SAMPLES = int(round(HORIZON / DT_SAMPLE)) + 1
 SAMPLE_TIMES = np.arange(N_SAMPLES) * DT_SAMPLE
+# A shot path serves an aim only if it crosses the goal line within this height of the aim (m); the spread's nodes
+# are solved on this angle grid (degrees).
+SHOT_HEIGHT_TOLERANCE = 0.25
+SHOT_NODE_ANGLES = np.arange(0.0, 45.0 + 1e-9, 0.25)
 
 _LOGISTIC_K = math.pi / math.sqrt(3.0)
 _SIM_RADIUS = 0.005
@@ -357,7 +361,9 @@ class Option:
 
 @dataclass(frozen=True)
 class OptionLabel:
-    """Engine labels of one option; ``launch`` is ``(speed, angle)`` of the chosen launch values."""
+    """Engine labels of one option; ``launch`` is ``(speed, angle)`` of the chosen launch values. A shot's
+    ``spread_off_target`` is the share of its execution spread outside the goal mouth, touched or not; its
+    ``fail_modes["off_target"]`` is only the miss nobody touches."""
 
     p: float
     v: float
@@ -371,6 +377,7 @@ class OptionLabel:
     offside: bool = False
     launch: tuple[float, float] | None = None
     fail_modes: dict[str, float] | None = None
+    spread_off_target: float | None = None
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -681,6 +688,45 @@ def launch_table(ball_name: str, consts: EngineConstants) -> tuple[np.ndarray, T
     grid = np.array([(s, a) for s in speeds for a in angles], float)
     spin = _spin_vectors(ball.spin_kind, ball.spin_rps, len(grid))
     return grid, integrate_flight(grid[:, 0], grid[:, 1], spin, ball, consts)
+
+
+@cache
+def shot_angle_table(ball_name: str, speed: float, consts: EngineConstants) -> Trajectories:
+    """Launches of a shot type at one speed on a fine angle grid (``SHOT_NODE_ANGLES``): an execution error can send
+    the ball steeper than the type's own angles."""
+    ball = BALL_TYPES[ball_name]
+    spin = _spin_vectors(ball.spin_kind, ball.spin_rps, len(SHOT_NODE_ANGLES))
+    return integrate_flight(np.full(len(SHOT_NODE_ANGLES), speed), SHOT_NODE_ANGLES, spin, ball, consts)
+
+
+def shot_node_path(
+    ball_name: str, speed: float, origin: np.ndarray, aim_yz: tuple[float, float], consts: EngineConstants
+) -> np.ndarray | None:
+    """The path ``(S, 3)`` at ``speed`` whose centre crosses the goal line at ``aim_yz``: the angle of
+    ``shot_angle_table`` whose height at the line (interpolated) is nearest, or ``None`` when no angle crosses within
+    ``SHOT_HEIGHT_TOLERANCE`` of it."""
+    traj = shot_angle_table(ball_name, float(speed), consts)
+    target = np.array([PITCH_X, aim_yz[0]])
+    delta = target - origin
+    dist = float(np.hypot(*delta))
+    d = _distance_along(traj.pos)
+    reached = (d >= dist).any(axis=1)
+    k1 = np.maximum(np.argmax(d >= dist, axis=1), 1)
+    rows = np.arange(len(d))
+    frac = np.clip((dist - d[rows, k1 - 1]) / np.maximum(d[rows, k1] - d[rows, k1 - 1], 1e-9), 0, 1)
+    z_at = traj.pos[rows, k1 - 1, 2] + frac * (traj.pos[rows, k1, 2] - traj.pos[rows, k1 - 1, 2])
+    err = np.where(reached, np.abs(z_at - aim_yz[1]), np.inf)
+    best = int(np.argmin(err))
+    if err[best] > SHOT_HEIGHT_TOLERANCE:
+        return None
+    rot = math.atan2(delta[1], delta[0])
+    c, s = math.cos(rot), math.sin(rot)
+    local = traj.pos[best]
+    world = np.empty_like(local)
+    world[:, 0] = origin[0] + c * local[:, 0] - s * local[:, 1]
+    world[:, 1] = origin[1] + s * local[:, 0] + c * local[:, 1]
+    world[:, 2] = local[:, 2]
+    return world
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1780,7 +1826,8 @@ class Engine:
     def _shot_paths(
         self, ball: BallType, origin: np.ndarray, aim_yz: tuple[float, float]
     ) -> tuple[np.ndarray, np.ndarray]:
-        """For each speed of the ball type, the launch angle whose path crosses the goal line nearest to ``aim_yz``."""
+        """For each speed of the ball type, the launch angle whose path crosses the goal line nearest to ``aim_yz``.
+        These nominal paths pick the aim and the launch; ``P`` comes from the spread's nodes (``shot_node_path``)."""
         grid, traj = launch_table(ball.name, self.consts)
         target = np.array([PITCH_X, aim_yz[0]])
         dist = float(np.hypot(*(target - origin)))
@@ -1835,12 +1882,13 @@ class Engine:
         nodes += off_target_nodes(aim, sigma)
         weights, q_paths = [], []
         missed = 0.0
+        # Each node is the chosen launch speed solved for its own crossing; a node no angle reaches is a miss.
         for (y, z), w in nodes:
-            idx, paths = self._shot_paths(ball, origin, (y, max(0.05, z)))
-            if len(idx) == 0:
-                missed += w
+            path = shot_node_path(ball.name, launch[0], origin, (y, max(0.05, z)), consts)
+            if path is None:
+                missed += float(w)
                 continue
-            q_paths.append(paths[int(np.argmin(np.abs(grid[idx, 0] - launch[0])))])
+            q_paths.append(path)
             weights.append(w)
         modes = {"off_target": missed, "blocked": 0.0, "saved": 0.0}
         p = 0.0
@@ -1879,6 +1927,7 @@ class Engine:
             True,
             launch=(float(launch[0]), float(launch[1])),
             fail_modes=modes,
+            spread_off_target=1.0 - float(on_target),
         )
 
 

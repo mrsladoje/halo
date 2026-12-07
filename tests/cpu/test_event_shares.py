@@ -1,11 +1,14 @@
 """Gate 1a check 5 (event shares): the measured outcome rules on synthetic tracks and the simulated shares on
 hand-built trees."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from halo_sport import event_shares as es
 from halo_sport import tracking_data as td
+from halo_sport.contacts import ContactConstants
 from halo_sport.event_trees import (
     EventTrees,
     LooseBalls,
@@ -15,7 +18,7 @@ from halo_sport.event_trees import (
     clearance_features,
     loose_ball_race,
 )
-from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, EngineConstants, Option, Scene, Team
+from halo_sport.kscev import GOAL_Y, PITCH_X, PITCH_Y, Engine, EngineConstants, Option, Scene, Team
 from halo_sport.scene_future import FrameFuture
 from halo_sport.validation_stats import wilson
 
@@ -175,9 +178,9 @@ def test_pass_shares_split_the_tree_masses():
     assert float(np.dot(shares, masses)) == pytest.approx(us)
 
 
-def test_a_clearance_takes_its_share_of_the_reach_and_counts_as_out_of_play():
-    """The clearance takes ``c`` of each interception sample; the clean and touched parts keep their ratio, so the
-    clean share is unchanged, and the cleared mass is out of play."""
+def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_deflection_does():
+    """The clearance takes ``c`` of the uncontrolled mass only: the clean mass is the whole ``w q``. Each cleared ball
+    leaves the pitch where a deflected path of the touch crosses a line, never at a nearest-line guess."""
     scene = Scene(
         Team.build([(50.0, 34.0), (70.0, 34.0)]), Team.build([(60.0, 35.0), (100.0, 60.0), (104.0, GOAL_Y)], gk=2), 0
     )
@@ -187,27 +190,52 @@ def test_a_clearance_takes_its_share_of_the_reach_and_counts_as_out_of_play():
     clearing = TreeConstants(clearance=(-1.0, 0.0, 0.0, 0.0))
     tree = EventTrees(clearing).pass_trees(*trees.pass_inputs[0])
     c = 1.0 / (1.0 + np.exp(1.0))
-    w = bare.clean_mass.sum() + bare.loose_mass[0][0]
-    assert tree.clear_mass.sum() == pytest.approx(c * w)
-    assert tree.clean_mass.sum() == pytest.approx((1 - c) * bare.clean_mass.sum())
-    assert tree.loose_mass[0][0] == pytest.approx((1 - c) * bare.loose_mass[0][0])
+    uncontrolled = bare.loose_mass[0][0]
+    assert bare.clearable[0] == pytest.approx(uncontrolled) and uncontrolled > 1e-3
+    assert tree.clean_mass.sum() == pytest.approx(bare.clean_mass.sum())
+    assert tree.clear_mass.sum() == pytest.approx(c * uncontrolled)
+    assert tree.loose_mass[0][0] == pytest.approx((1 - c) * uncontrolled)
+    # Every exit is on a line of the pitch, and the costs read them as the opponent's last touch.
+    x, y = tree.clear_points.T
+    on_line = np.isclose(x, 0) | np.isclose(x, PITCH_X) | np.isclose(y, 0) | np.isclose(y, PITCH_Y)
+    assert on_line.all() and len(x) > 0
+    assert set(tree.clear_line) <= {"far_line", "own_line", "side_line", "goal_for", "goal_against"}
     got, before = es.pass_shares(tree), es.pass_shares(bare)
-    assert got["clean_interception"] == pytest.approx(before["clean_interception"])
     assert got["out_of_play_pass"] > before["out_of_play_pass"]
+    assert before["clearable"] == pytest.approx(uncontrolled / (bare.clean_mass.sum() + uncontrolled))
 
 
-def test_the_clearance_fit_recovers_a_known_logit_and_keeps_the_touched_exits():
+def test_a_touch_whose_deflections_stay_on_the_pitch_is_never_cleared():
+    """Without a deflected path off the pitch there is no exit to clear over: the uncontrolled mass stays loose. A
+    dead leg (restitution 0.1) keeps every deflection of a short midfield pass on the pitch."""
+    scene = Scene(Team.build([(45.0, 34.0), (53.0, 34.0)]), Team.build([(49.0, 34.4), (104.0, GOAL_Y)], gk=1), 0)
+    trees = es.RecordedTrees(TreeConstants())
+    Engine(EngineConstants(), trees=trees).label_option(scene, Option("ground", (53.0, 34.0)))
+    dead = TreeConstants(clearance=(5.0, 0.0, 0.0, 0.0), contacts=ContactConstants(leg_restitution=0.1))
+    tree = EventTrees(dead).pass_trees(*trees.pass_inputs[0])
+    assert tree.loose_mass[0][0] > 1e-2
+    assert tree.clearable[0] == 0.0 and tree.clear_mass.sum() == 0.0
+    assert es.pass_shares(tree)["clearable"] is None
+
+
+def test_the_clearance_fit_recovers_a_known_logit_from_the_clearable_share():
+    """``P(out) = u + c (v - u)``: the clearance moves only the clearable share ``v``; rows with nothing clearable
+    (``clearable`` ``None``) leave the ball out at the touched rate ``u`` whatever ``c`` is."""
     rng = np.random.default_rng(0)
-    n = 4000
+    n = 6000
     goal = rng.uniform(5.0, 60.0, n)
     feats = np.stack([goal, rng.uniform(0.0, 2.0, n), rng.uniform(0.5, 10.0, n)], -1)
     truth = (1.0, -0.08, 0.0, 0.0)
     c = clearance_chance(feats, TreeConstants(clearance=truth))
     u = np.full(n, 0.1)
-    out = rng.random(n) < c + (1 - c) * u
+    v = np.where(np.arange(n) % 5 == 0, np.nan, 0.6)
+    out = rng.random(n) < np.where(np.isnan(v), u, u + c * (v - u))
     passes = [
-        ({"cleared": bool(o), "contact": tuple(f), "match_id": f"m{i % 6}"}, {"touched_exit": 0.1})
-        for i, (o, f) in enumerate(zip(out, feats, strict=True))
+        (
+            {"cleared": bool(o), "contact": tuple(f), "match_id": f"m{i % 6}"},
+            {"touched_exit": 0.1, "clearable": None if np.isnan(vi) else 0.6},
+        )
+        for i, (o, f, vi) in enumerate(zip(out, feats, v, strict=True))
     ]
     logit, report = es.fit_clearance(passes)
     assert report["model"] in ("goal", "goal+height", "goal+height+pressure")
@@ -232,3 +260,50 @@ def test_a_block_over_the_goal_line_is_a_corner_share():
     assert got["corner_after_shot"] == pytest.approx(0.25, abs=1e-3)
     assert got["branch_blocked"] == pytest.approx(0.25)
     assert got["branch_wide"] == pytest.approx(0.75)
+
+
+def test_a_shot_simulation_never_reads_its_recorded_outcome(monkeypatch):
+    """The same shot recorded as blocked, saved or missed gets the same simulated shares."""
+    scene = Scene(
+        Team.build([(PITCH_X - 18.0, GOAL_Y), (95.0, 40.0)]),
+        Team.build([(PITCH_X - 12.0, GOAL_Y + 1.0), (20.0, 60.0), (PITCH_X - 1.0, GOAL_Y)], gk=2),
+        0,
+    )
+    monkeypatch.setattr(es.gm, "query_at", lambda *a: SimpleNamespace(scene=scene))
+    tcs = [TreeConstants()]
+
+    def shares(branch):
+        shot = es.FailedShot("m", 0, 0, 1, 20.0, (GOAL_Y + 3.0, 0.6), branch, None, True, False, None, None)
+        return es.simulate_shot(shot, tcs, None)
+
+    blocked = shares("blocked")
+    assert blocked is not None
+    assert shares("missed") == blocked
+    assert shares("saved") == blocked
+
+
+def test_the_failed_pass_check_counts_only_unsuccessful_passes(monkeypatch):
+    """A completed pass a defender touched on its way does not take the failure tree, so the check skips it."""
+    n = 60
+    ball = np.zeros((n, 3))
+    ball[:, 0] = np.linspace(40.0, 60.0, n)
+    ball[:, 1] = GOAL_Y
+    pos = np.zeros((n, 3, 2))
+    pos[:, 0] = (40.0, GOAL_Y)
+    pos[:, 1] = (50.0, GOAL_Y + 1.0)
+    pos[:, 2] = (60.0, GOAL_Y)
+    track = _track(ball, pos, team=(0, 1, 0))
+
+    def poss(outcome):
+        return [
+            es.Possession(0, 10, 0, 0, "pass", outcome, "", 1),
+            es.Possession(20, 40, 1 if outcome == "unsuccessful" else 2, 1 if outcome == "unsuccessful" else 0,
+                          "pass", "successful", "", 1),
+            es.Possession(41, 50, 2, 0, "pass", "successful", "", 1),
+        ]  # fmt: skip
+
+    monkeypatch.setattr(es, "first_touch", lambda *a, **k: 15)
+    monkeypatch.setattr(es, "possessions", lambda m, t: poss("successful"))
+    assert es.failed_passes("synthetic", track, 4.0) == []
+    monkeypatch.setattr(es, "possessions", lambda m, t: poss("unsuccessful"))
+    assert len(es.failed_passes("synthetic", track, 4.0)) == 1
