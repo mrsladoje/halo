@@ -404,6 +404,25 @@ def test_the_launch_is_the_fastest_to_the_aim_among_those_near_the_best_p(engine
     assert fastest < t_aim[np.argmax(p)]
 
 
+def test_fallback_loss_weights_sit_on_the_sample_where_the_defender_gets_to_the_ball():
+    # One defender 3 m off the lane: the loss weight of each sample before the arrival is the rise of his chance to
+    # have reached the ball by that sample, not the rise of the sample before.
+    consts = EngineConstants(reaction=0.0)
+    origin = np.array([30.0, 34.0])
+    defender = np.array([[42.0, 37.0]])
+    scene = _scene([tuple(origin), (60.0, 34.0)], [tuple(defender[0]), (100.0, 10.0), (104.0, GOAL_Y)], def_gk=2)
+    idx = candidate_launches("ground", 30.0, consts)[:1]
+    placed = place_paths("ground", idx, origin, np.array([60.0, 34.0]), consts)
+    out = evaluate_passes(scene, placed, np.array([BALL_TYPES["ground"].control]), consts)
+    t_def = reach_time(Team.build(defender), placed.pos[0, :, :2], 0.0)[0]
+    reached = 1 / (1 + np.exp(-math.pi / math.sqrt(3) * (SAMPLE_TIMES - t_def) / consts.timing_scale))
+    reached[0] = 0.0
+    rise = np.diff(np.maximum.accumulate(reached), prepend=0.0)
+    arrival = int(out.arrival[0])
+    assert rise[:arrival].max() > 0.05
+    assert int(np.argmax(out.fail_weights[0, :arrival])) == int(np.argmax(rise[:arrival]))
+
+
 def test_one_decision_with_eight_options_is_fast(engine):
     rng = np.random.default_rng(5)
     att = [(60, 34), (70, 25), (72, 45), (80, 34), (55, 20), (50, 50), (40, 34), (45, 10), (45, 58), (85, 40), (5, 34)]

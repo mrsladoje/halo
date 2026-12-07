@@ -1065,18 +1065,18 @@ def evaluate_passes(
     offside = offside_mask(scene, consts.offside_tolerance)[receiver]
     p = np.where(offside, 0.0, reach_p * ctrl)
 
-    # Where the ball is lost: interception mass along the path up to the arrival point, the rest at the arrival.
     k = np.arange(s)[None]
-    first_reach = np.clip(np.diff(np.concatenate([np.zeros((n, 1)), 1 - clear_before], axis=1), axis=1), 0, None)
-    weights = np.where(k <= arrival[:, None], first_reach, 0.0)
-    weights[rows, arrival] += np.maximum(0.0, 1 - weights.sum(axis=1) - p)
-    weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-12)
-
     clear_at = clear_before[rows, arrival]
     first_at = first[receiver, rows, arrival]
     defender_at = 1 - np.prod(1 - pi_def[:, rows, arrival], axis=0)
     after = np.concatenate([clear_before[:, 1:], clear_before[:, -1:]], axis=1)
     intercept = np.where(k < arrival[:, None], clear_before - after, 0.0)
+
+    # Where the ball is lost: the interception mass at each sample before the arrival point, the rest at the arrival.
+    weights = intercept.copy()
+    weights[rows, arrival] = np.maximum(0.0, 1 - weights.sum(axis=1) - p)
+    weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-12)
+
     intercept[rows, arrival] = clear_at * (1 - first_at) * defender_at
     unclaimed = clear_at * (1 - first_at) * (1 - defender_at)
     return PassOutcome(p, receiver, samples[arrival], weights, offside, samples, intercept, reach_p, ctrl, unclaimed)
