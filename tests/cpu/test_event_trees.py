@@ -2,6 +2,7 @@
 
 import math
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -12,7 +13,9 @@ from halo_sport.contacts import (
     POST_RADIUS,
     POST_Y,
     ContactConstants,
+    DeflectedPaths,
     deflected_paths,
+    run_on,
     woodwork_hit,
 )
 from halo_sport.event_trees import (
@@ -239,6 +242,33 @@ def test_the_woodwork_takes_only_the_mass_nobody_touched():
     assert woodwork(blocked) < 1.1 * woodwork(free) * (1 - share(blocked, "blocked"))
 
 
+def test_the_woodwork_takes_no_mass_that_no_path_carries_to_it():
+    """A shot at the post with every off-target path taken out (their weight left as missed nodes): wide mass stays,
+    but no surviving path crosses by the woodwork, so the woodwork gets none of it."""
+    option = Option("shot:placed", (GOAL_Y + 3.6, 0.5))
+    trees = event_trees.EventTrees(TreeConstants())
+    seen = []
+    original = trees.shot_tree
+
+    def record(engine, sc, future, shot):
+        seen.append((engine, sc, future, shot))
+        return original(engine, sc, future, shot)
+
+    trees.shot_tree = record
+    Engine(EngineConstants(), ValueModel(), trees).label_option(_keeper_scene((PITCH_X - 16.0, GOAL_Y)), option)
+    engine, sc, future, shot = seen[0]
+    out = shot.outcome
+    keep = out.off_target < 0.5
+    gone = float(shot.weights[~keep].sum())
+    assert gone > 0.05
+    rows = {f: getattr(out, f)[keep] for f in out.__dataclass_fields__}
+    probe = replace(shot, paths=shot.paths[keep], weights=shot.weights[keep], outcome=replace(out, **rows),
+                    missed=shot.missed + gone)  # fmt: skip
+    tree = original(engine, sc, future, probe)
+    assert sum(m for name, m, _ in tree.settled if name == "wide") > 0.05
+    assert not any(name == "woodwork" for name, *_ in tree.loose)
+
+
 def test_keeper_state_machine_and_get_up_delay():
     consts = EngineConstants()
     keeper = KeeperState((104.0, GOAL_Y), 2.0, consts, t_up=0.9)
@@ -306,6 +336,28 @@ def test_post_hit_reflects_by_the_cylinder_geometry():
     assert np.linalg.norm(hit.contact[0, :2] - [PITCH_X, POST_Y[0]]) == pytest.approx(reach)
     # Wide of the reach: no contact.
     assert not woodwork_hit(POST_Y[0] - reach - 0.01, 1.0, [25.0, 0.0, 0.0], cc).hit[0]
+
+
+def test_an_oblique_ball_meets_the_post_before_it_crosses_the_line():
+    """A ball running almost along the line crosses it 0.46 m inside the post, but its path passes 0.112 m from the
+    post's axis on the way, inside the 0.17 m reach: it hits the post on the field side."""
+    cc = ContactConstants()
+    v = np.array([5.0, 20.0, 0.0])
+    lateral = 0.112 * np.linalg.norm(v[:2]) / v[0]
+    hit = woodwork_hit(POST_Y[0] + lateral, 1.0, v, cc)
+    assert hit.hit[0]
+    assert hit.contact[0, 0] < PITCH_X
+    assert np.hypot(hit.contact[0, 0] - PITCH_X, hit.contact[0, 1] - POST_Y[0]) == pytest.approx(
+        POST_RADIUS + BALL_RADIUS
+    )
+    assert hit.v_out[0, 0] < 0  # it comes back off the post
+
+
+def test_a_deflection_starts_at_its_own_contact_height():
+    """The table reads the contact height between its rows: a ball off the bar's underside at 2.28 m starts there,
+    not at the 2.5 m row."""
+    paths = deflected_paths([[PITCH_X - 0.2, GOAL_Y, 2.28]], [[-8.0, 0.0, 0.0]], EngineConstants())
+    assert paths.pos[0, 0, 2] == pytest.approx(2.28, abs=0.01)
 
 
 def test_a_post_reflection_into_the_goal_is_a_goal():
@@ -382,6 +434,33 @@ def test_a_fast_ball_runs_on_past_the_horizon_until_it_rests():
     assert paths.speed[0, -1] < paths.speed[0, len(SAMPLE_TIMES) - 1] / 2
     steps = np.linalg.norm(np.diff(paths.pos[0], axis=0), axis=1)
     assert steps.max() < 30.0 * 0.05 + 1e-6  # no jump where one lookup joins the next
+
+
+def test_a_ball_at_its_last_sample_runs_on_with_its_own_velocity():
+    """A ground ball whose path has only its last sample left (4.95 m/s at 5 s) has no step to read a heading from:
+    with its velocity it rolls on about 14.4 m, not stops where it is."""
+    one = DeflectedPaths(np.array([[[50.0, 34.0, 0.0]]]), np.array([[4.95]]))
+    out = run_on(one, EngineConstants(), np.array([[4.95, 0.0, 0.0]]))
+    assert out.pos[0, -1, 0] - 50.0 == pytest.approx(14.44, abs=0.1) and out.speed[0, -1] == 0.0
+
+
+def test_the_unclaimed_ball_runs_on_with_the_velocity_at_the_end_of_its_path(monkeypatch):
+    seen = []
+
+    def spy(paths, consts, v_end=None):
+        seen.append((paths, v_end))
+        return run_on(paths, consts, v_end)
+
+    monkeypatch.setattr(event_trees, "run_on", spy)
+    scene = _scene(
+        [(20.0, 34.0), (60.0, 34.0), (1.0, GOAL_Y)], [(40.0, 35.5), (100.0, 60.0), (104.0, GOAL_Y)], att_gk=2, def_gk=2
+    )
+    tree_engine().label_option(scene, Option("ground", (60.0, 34.0)))
+    assert seen
+    for paths, v_end in seen:
+        assert v_end is not None
+        assert np.linalg.norm(v_end[0]) == pytest.approx(paths.speed[0, -1], rel=0.05)
+        assert v_end[0, 0] > 0 and abs(v_end[0, 1]) < 1e-6
 
 
 @pytest.mark.parametrize("end", ["far", "own"])
