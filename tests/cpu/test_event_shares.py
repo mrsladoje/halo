@@ -240,9 +240,9 @@ def test_pass_shares_split_the_tree_masses():
 
 def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_deflection_does():
     """The clearance takes ``c`` of the uncontrolled mass only: the clean mass is the whole ``w q``. It takes from
-    each deflected path that leaves the pitch, at that path's own mass: here one of the four equal paths (1.74% of
-    6.95% uncontrolled) leaves, so even a sure clearance takes 1.74%. Each cleared ball leaves where its path
-    crosses a line, never at a nearest-line guess."""
+    each deflected path that leaves the pitch, at that path's own mass: some but not all of the four equal paths
+    (each a quarter of the uncontrolled mass ``w (1 - q)``, ``q`` = 0.75) leave, so even a sure clearance takes
+    only their quarters. Each cleared ball leaves where its path crosses a line, never at a nearest-line guess."""
     scene = Scene(
         Team.build([(50.0, 34.0), (70.0, 34.0)]), Team.build([(60.0, 35.0), (100.0, 60.0), (104.0, GOAL_Y)], gk=2), 0
     )
@@ -254,13 +254,19 @@ def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_def
     c = 1.0 / (1.0 + np.exp(1.0))
     uncontrolled = bare.loose_mass[0][0]
     n = TreeConstants().deflection_samples
-    assert uncontrolled == pytest.approx(0.0695, abs=5e-4) and len(bare.clear_mass) == 1
-    assert bare.clearable[0] == pytest.approx(uncontrolled / n)
+    _, _, _, outcome, rows = trees.pass_inputs[0]
+    # The interception mass depends on the launch the engine chooses; the split of it does not.
+    intercept = float(outcome.intercept[rows[0]].sum())
+    assert intercept > 0.1 and uncontrolled == pytest.approx(0.25 * intercept)
+    leaving = len(bare.clear_mass)
+    assert 0 < leaving < n
+    out = leaving * uncontrolled / n
+    assert bare.clearable[0] == pytest.approx(out)
     assert tree.clean_mass.sum() == pytest.approx(bare.clean_mass.sum())
-    assert tree.clear_mass.sum() == pytest.approx(c * uncontrolled / n)
-    assert tree.loose_mass[0][0] == pytest.approx(uncontrolled - c * uncontrolled / n)
+    assert tree.clear_mass.sum() == pytest.approx(c * out)
+    assert tree.loose_mass[0][0] == pytest.approx(uncontrolled - c * out)
     sure = EventTrees(TreeConstants(clearance=(20.0, 0.0, 0.0, 0.0))).pass_trees(*trees.pass_inputs[0])
-    assert sure.clear_mass.sum() == pytest.approx(uncontrolled / n)
+    assert sure.clear_mass.sum() == pytest.approx(out)
     # Every exit is on a line of the pitch, and the costs read them as the opponent's last touch.
     x, y = tree.clear_points.T
     on_line = np.isclose(x, 0) | np.isclose(x, PITCH_X) | np.isclose(y, 0) | np.isclose(y, PITCH_Y)
@@ -268,7 +274,7 @@ def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_def
     assert set(tree.clear_line) <= {"far_line", "own_line", "side_line", "goal_for", "goal_against"}
     got, before = es.pass_shares(tree), es.pass_shares(bare)
     assert got["out_of_play_pass"] > before["out_of_play_pass"]
-    assert before["clearable"] == pytest.approx(uncontrolled / n / (bare.clean_mass.sum() + uncontrolled))
+    assert before["clearable"] == pytest.approx(out / (bare.clean_mass.sum() + uncontrolled))
     reached = bare.clean_mass.sum() + uncontrolled
     assert before["defender_touch"] == pytest.approx(reached / (reached + sum(bare.loose_mass[0][1:])))
 
