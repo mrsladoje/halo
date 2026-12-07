@@ -44,6 +44,11 @@ from halo_sport.validation_stats import auc_gain
 
 FITTED = Path(__file__).parent / "fitted" / "lookahead.json"
 SHOT_RANGE = 35.0  # m from the goal centre: SHOOT is an option (PRD §6.2)
+SHOT, SPACE = -2, -3  # ``who`` of the shot and of the open-space option
+AHEAD_MIN_SPEED = 2.0  # m/s: a teammate this fast gets a pass ahead of him along his run
+BOX_SPACE = np.array([PITCH_X - 9.0, GOAL_Y])  # open space in the box, aimed at no player
+BOX_SPACE_FROM_X = 70.0  # the receiver is in the attacking third
+BOX_SPACE_MIN_DIST = 10.0
 GROUND_MAX = 25.0
 DRIVEN_MAX = 40.0
 LEAD_SPEED = 13.0
@@ -63,6 +68,12 @@ class LookaheadPolicy:
     temperature: float
     hold_logit: float
 
+    def __post_init__(self):
+        if not (np.isfinite(self.temperature) and self.temperature > 0):
+            raise ValueError(f"LookaheadPolicy needs a finite temperature > 0, got {self.temperature}")
+        if not np.isfinite(self.hold_logit):
+            raise ValueError(f"LookaheadPolicy needs a finite hold logit, got {self.hold_logit}")
+
     @classmethod
     def load(cls, path: Path = FITTED) -> LookaheadPolicy:
         d = json.loads(path.read_text())
@@ -72,6 +83,8 @@ class LookaheadPolicy:
         """``π`` over the options and hold (last)."""
         logits = np.append(np.asarray(pv, float), v_hold) / self.temperature
         logits[-1] += self.hold_logit
+        if not np.isfinite(logits).all():
+            raise ValueError(f"non-finite lookahead logits from P V {pv} and hold value {v_hold}")
         logits -= logits.max()
         e = np.exp(logits)
         return e / e.sum()
@@ -81,29 +94,55 @@ def look_value(labels: list[OptionLabel], v_hold: float, policy: LookaheadPolicy
     """``V_look``: gross units, so a lost ball counts 0 and every term is at least 0."""
     pv = np.array([max(lab.p * lab.v, 0.0) for lab in labels if lab.feasible])
     pi = policy.weights(pv, v_hold)
-    return float(min(cap, pi[-1] * v_hold + pi[:-1] @ pv))
+    value = float(pi[-1] * v_hold + pi[:-1] @ pv)
+    if not np.isfinite(value):
+        raise ValueError(f"non-finite V_look from weights {pi}")
+    return min(cap, value)
+
+
+def _pass_option(origin: np.ndarray, aim: np.ndarray) -> Option:
+    aim = np.clip(aim, (0.5, 0.5), (PITCH_X - 0.5, PITCH_Y - 0.5))
+    dist = float(np.hypot(*(aim - origin)))
+    kind = "ground" if dist <= GROUND_MAX else "driven" if dist <= DRIVEN_MAX else "lofted:long"
+    return Option(kind, (float(aim[0]), float(aim[1])))
 
 
 def receiver_options(scene: Scene) -> tuple[list[Option], list[int]]:
-    """The receiver's options (stand-in for the generator's rules of PRD §6.2 until ``generate_dataset.py`` lands):
-    one pass to each teammate's lead point (ground up to 25 m, driven up to 40 m, lofted beyond), plus SHOOT within
-    35 m of goal. Returns the options and, per option, the teammate index (``-2`` for the shot)."""
+    """The receiver's candidate options by the generator rules of PRD §6.2: a pass at each teammate (``T``), ahead of
+    each running teammate along his run (``ahead:T``), into the open box (``space:box``) from the attacking third,
+    and SHOOT within 35 m of goal. Every candidate is kept: the 4-8 cut shapes prompts, not what a receiver can do.
+    Returns the options and, per option, the teammate index (``SHOT`` for the shot, ``SPACE`` for open space)."""
     att = scene.attackers
     origin = scene.ball
     options, who = [], []
     for j in range(len(att)):
         if j == scene.passer:
             continue
-        dist = float(np.hypot(*(att.pos[j] - origin)))
-        aim = att.pos[j] + att.vel[j] * (0.1 + dist / LEAD_SPEED)
-        aim = np.clip(aim, (0.5, 0.5), (PITCH_X - 0.5, PITCH_Y - 0.5))
-        kind = "ground" if dist <= GROUND_MAX else "driven" if dist <= DRIVEN_MAX else "lofted:long"
-        options.append(Option(kind, (float(aim[0]), float(aim[1]))))
+        options.append(_pass_option(origin, att.pos[j]))
         who.append(j)
+        if float(np.hypot(*att.vel[j])) >= AHEAD_MIN_SPEED:
+            dist = float(np.hypot(*(att.pos[j] - origin)))
+            options.append(_pass_option(origin, att.pos[j] + att.vel[j] * (0.1 + dist / LEAD_SPEED)))
+            who.append(j)
+    if origin[0] >= BOX_SPACE_FROM_X and float(np.hypot(*(BOX_SPACE - origin))) >= BOX_SPACE_MIN_DIST:
+        options.append(_pass_option(origin, BOX_SPACE))
+        who.append(SPACE)
     if np.hypot(PITCH_X - origin[0], GOAL_Y - origin[1]) <= SHOT_RANGE:
         options.append(Option("shot:placed"))
-        who.append(-2)
+        who.append(SHOT)
     return options, who
+
+
+def real_choice(choice: int, scene_index: int | None, who: list[int], feasible: list[int]) -> tuple[str, list[int]]:
+    """The receiver's real action against his feasible options: ``("hold", [])`` when he kept or lost the ball,
+    ``("option", idx)`` with every feasible option that names his target (indices into ``feasible``), and
+    ``("unavailable", [])`` when he shot or passed to a target no feasible option offers. Unavailable actions stay
+    out of the policy fit; they are never holds."""
+    if choice == -1:
+        return "hold", []
+    target = SHOT if choice == -2 else scene_index
+    hits = [k for k, opt in enumerate(feasible) if target is not None and who[opt] == target]
+    return ("option", hits) if hits else ("unavailable", [])
 
 
 def receiver_scene(future, t_arr: float, receiver: int, consts: EngineConstants) -> Scene:
@@ -130,7 +169,7 @@ def _engine(consts: EngineConstants, source: str) -> tuple[Engine, ValueModel]:
 
 def receiver_row(job) -> dict | None:
     """For one completed real pass: ``V(a)`` at ``Ŝ(t_arr)``, the receiver's labelled options at
-    ``Ŝ(t_arr + τ_touch)`` (``P V`` each), and the option he really chose (``-1`` hold)."""
+    ``Ŝ(t_arr + τ_touch)`` (``P V`` each), and what he really did (``real_choice``)."""
     ev, consts, kin, source = job
     engine, model = _engine(consts, source)
     consts = engine.consts
@@ -145,36 +184,33 @@ def receiver_row(job) -> dict | None:
     labels = engine.label(scene, options)
     sm = td.scene_at(td.skillcorner_tracking(ev.match_id), ev.frame, ev.passer, ev.sign, consts, kin)
     feasible = [k for k, lab in enumerate(labels) if lab.feasible]
-    choice = -1
-    if ev.choice == -2 and -2 in who:
-        choice = who.index(-2)
-    elif ev.choice >= 0:
-        hit = np.flatnonzero(sm.att_cols == ev.choice)
-        if len(hit) and int(hit[0]) in who:
-            choice = who.index(int(hit[0]))
-    choice = feasible.index(choice) if choice in feasible else -1
+    hit = np.flatnonzero(sm.att_cols == ev.choice) if ev.choice >= 0 else []
+    kind, picks = real_choice(ev.choice, int(hit[0]) if len(hit) else None, who, feasible)
     return {
         "v": v,
         "pv": [labels[k].p * labels[k].v for k in feasible],
-        "choice": choice,
+        "choice": kind,
+        "choice_options": picks,
         "y_for": ev.shot_for,
         "match": ev.match_id,
     }
 
 
 def fit_policy(rows: list[dict]) -> tuple[LookaheadPolicy, float]:
-    """Grid search of the temperature and hold logit by the log-likelihood of the real choices."""
+    """Grid search of the temperature and hold logit by the log-likelihood of the real choices; a choice that names
+    a target with several options counts their summed weight. Unavailable actions are left out."""
+    fit = [r for r in rows if r["choice"] != "unavailable"]
     best = None
     for t in TEMPERATURES:
         for h in HOLD_LOGITS:
             pol = LookaheadPolicy(t, float(h))
             ll = 0.0
-            for r in rows:
+            for r in fit:
                 pi = pol.weights(np.array(r["pv"]), r["v"])
-                ll += np.log(max(pi[r["choice"]] if r["choice"] >= 0 else pi[-1], 1e-12))
+                ll += np.log(max(pi[-1] if r["choice"] == "hold" else pi[r["choice_options"]].sum(), 1e-12))
             if best is None or ll > best[1]:
                 best = (pol, ll)
-    return best[0], best[1] / len(rows)
+    return best[0], best[1] / len(fit)
 
 
 def _rows(matches, consts, kin, source: str, workers: int) -> list[dict]:
@@ -182,6 +218,16 @@ def _rows(matches, consts, kin, source: str, workers: int) -> list[dict]:
     with ProcessPoolExecutor(workers) as ex:
         jobs = [(e, consts, kin, source) for e in events]
         return [r for r in ex.map(receiver_row, jobs, chunksize=16) if r is not None]
+
+
+def development_rows(v, v_look, own_shot, groups) -> dict:
+    """The per-pass rows of the report, in the format Gate 1a check 9 reads."""
+    return {
+        "v": np.asarray(v, float).tolist(),
+        "v_look": np.asarray(v_look, float).tolist(),
+        "own_shot_10s": np.asarray(own_shot, bool).tolist(),
+        "groups": np.asarray(groups).tolist(),
+    }
 
 
 def _pv_labels(pv: list[float]) -> list[OptionLabel]:
@@ -197,8 +243,8 @@ def main() -> None:
     consts, kin = engine_constants()
     cal = _rows(td.SC_CALIBRATION, consts, kin, args.source, args.workers)
     policy, ll = fit_policy(cal)
-    chosen = np.array([r["choice"] for r in cal])
-    _say(f"calibration receivers {len(cal)}, hold share {np.mean(chosen < 0):.3f}, policy {policy}, ll {ll:.4f}")
+    kinds = {k: sum(r["choice"] == k for r in cal) for k in ("hold", "option", "unavailable")}
+    _say(f"calibration receivers {len(cal)}, choices {kinds}, policy {policy}, ll {ll:.4f}")
     dev = _rows(td.SC_DEVELOPMENT, consts, kin, args.source, args.workers)
     v = np.array([r["v"] for r in dev])
     v_look = np.array([look_value(_pv_labels(r["pv"]), r["v"], policy) for r in dev])
@@ -219,6 +265,7 @@ def main() -> None:
         "temperature": policy.temperature,
         "hold_logit": policy.hold_logit,
         "calibration_receivers": len(cal),
+        "calibration_choices": kinds,
         "calibration_mean_log_likelihood": ll,
         "development_passes": len(dev),
         "development_own_shots_10s": int(y.sum()),
@@ -229,12 +276,10 @@ def main() -> None:
         "ci": "match-cluster bootstrap",
         "by_match": by_match,
         "go": gain.above_zero,
-        "note": "receiver options are a stand-in for the generator's option rules (PRD §6.2)",
+        "development": development_rows(v, v_look, y, groups),
     }
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n")
-    rows = {"v": v.tolist(), "v_look": v_look.tolist(), "own_shot_10s": y.tolist(), "groups": groups.tolist()}
-    Path(args.out).with_name(f"{Path(args.out).stem}_rows.json").write_text(json.dumps(rows) + "\n")
-    _say(json.dumps(report))
+    _say(json.dumps({k: x for k, x in report.items() if k != "development"}))
 
 
 if __name__ == "__main__":

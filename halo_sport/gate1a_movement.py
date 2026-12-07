@@ -529,7 +529,7 @@ def run_lookahead(path: Path) -> CheckResult:
         return CheckResult(
             9, "lookahead go/no-go", "waits", bar, log=[f"waits for {path.name} (V_look is unassigned)"]
         )
-    d = json.loads(path.read_text())
+    d = json.loads(path.read_text())["development"]
     state, numbers, lines = decide_lookahead(d["v"], d["v_look"], d["own_shot_10s"], d["groups"])
     return CheckResult(9, "lookahead go/no-go", state, bar, numbers, lines)
 
@@ -1472,7 +1472,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif c == "8":
         result = run_crn(events(td.SC_CALIBRATION), args.label, args.workers)
     elif c == "9":
-        result = run_lookahead(args.out / "lookahead_rows.json")
+        result = run_lookahead(args.out / "lookahead.json")
     elif c == "10":
         result = run_speed(events(td.SC_DEVELOPMENT), args.label)
     elif c == "realism-features":

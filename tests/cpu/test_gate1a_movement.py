@@ -220,12 +220,12 @@ def test_check_files_from_other_sessions_are_read(tmp_path):
     (tmp_path / "value_gain.json").write_text(json.dumps(gain))
     assert g.run_value_gain(tmp_path / "value_gain.json").state == "pass"
     assert g.run_value_gain(tmp_path / "missing.json").state == "waits"
-    assert g.run_lookahead(tmp_path / "lookahead_rows.json").state == "waits"
+    assert g.run_lookahead(tmp_path / "lookahead.json").state == "waits"
     v = rng.random(len(y))
     rows = {"v": v.tolist(), "v_look": (v + y * 0.5).tolist(), "own_shot_10s": y.tolist(),
             "groups": [f"m{i % 3}" for i in range(len(y))]}  # fmt: skip
-    (tmp_path / "lookahead_rows.json").write_text(json.dumps(rows))
-    assert g.run_lookahead(tmp_path / "lookahead_rows.json").state == "pass"
+    (tmp_path / "lookahead.json").write_text(json.dumps({"temperature": 1.0, "development": rows}))
+    assert g.run_lookahead(tmp_path / "lookahead.json").state == "pass"
 
 
 # --------------------------------------------------------------------------------------------------------------------
