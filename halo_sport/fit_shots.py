@@ -328,10 +328,11 @@ def _angle(scene: Scene) -> float:
     return float(abs(math.atan2(dy[1], dx) - math.atan2(dy[0], dx)))
 
 
-def logistic_xg(scenes: list[Scene], y: np.ndarray) -> np.ndarray:
-    """Out-of-fold ``P`` of a two-fold logistic on distance and goal-mouth angle: a reference for the engine."""
+def logistic_xg(scenes: list[Scene], y: np.ndarray, groups: np.ndarray) -> np.ndarray:
+    """Out-of-fold ``P`` of a two-fold (by match) logistic on distance and goal-mouth angle: a reference for the
+    engine."""
     x = np.array([[shot_distance(s), _angle(s)] for s in scenes])
-    return two_fold(fit_logistic, lambda xt, fit: fit.predict(xt), x, y)
+    return two_fold(fit_logistic, lambda xt, fit: fit.predict(xt), x, y, groups)
 
 
 def sanity_curve(consts: EngineConstants) -> list[dict]:
@@ -390,13 +391,13 @@ def passes_sanity(consts: EngineConstants) -> bool:
     return True
 
 
-def calibrate(raw: np.ndarray, y: np.ndarray, consts: EngineConstants) -> dict:
+def calibrate(raw: np.ndarray, y: np.ndarray, consts: EngineConstants, groups: np.ndarray) -> dict:
     """The calibration map on shot ``P``: of the ``MAP_FAMILIES`` fits that are monotone (both beta slopes positive)
     and keep the sanity bounds, the one with the lowest two-fold out-of-fold log loss. Raises when none does."""
     families = {}
     for name, fit in MAP_FAMILIES.items():
         mapping = fit(raw, y)
-        oof = two_fold(fit, apply_beta_map, raw, y)
+        oof = two_fold(fit, apply_beta_map, raw, y, groups)
         monotone = mapping[0] > 0 and mapping[1] > 0
         families[name] = {
             "map": list(mapping),
@@ -444,7 +445,7 @@ def references(data: ShotSet) -> dict:
     groups = np.array([s.match_id for s in data.shots])
     dist = np.array([shot_distance(s) for s in data.scenes])
     scenes = [s for s, f in zip(data.scenes, foot, strict=True) if f]
-    out = {"logistic_xg_foot": check(logistic_xg(scenes, y[foot]), y[foot], dist[foot], groups[foot])}
+    out = {"logistic_xg_foot": check(logistic_xg(scenes, y[foot], groups[foot]), y[foot], dist[foot], groups[foot])}
     xg = np.array([s.provider_xg for s in data.shots])
     m = foot & np.isfinite(xg)
     out["provider_xg_idsse_foot"] = check(xg[m], y[m], dist[m], groups[m])
@@ -493,7 +494,8 @@ def main(argv=None) -> None:
             raw = outcome_probs(fitted, data.scenes, pool)[:, 0]
             y = np.array([s.goal for s in data.shots], float)
             foot = np.array([not s.header for s in data.shots])
-            cal = calibrate(raw[foot], y[foot], fitted)
+            groups = np.array([s.match_id for s in data.shots])
+            cal = calibrate(raw[foot], y[foot], fitted, groups[foot])
             result["map"] = {
                 "pick": cal["pick"],
                 "families": {n: {k: v for k, v in f.items() if k != "oof"} for n, f in cal["families"].items()},

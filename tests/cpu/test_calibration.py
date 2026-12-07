@@ -65,8 +65,24 @@ def test_beta_map_fixes_a_biased_probability_and_keeps_the_order():
     for p in (0.0, 0.3, 0.9, 1.0):
         assert calibrated_p(p, mapping) == pytest.approx(float(apply_beta_map(np.array([p]), mapping)[0]))
     assert calibrated_p(0.37, (1.0, 1.0, 0.0)) == 0.37
-    out = two_fold(fit_beta_map, apply_beta_map, biased, y)
+    out = two_fold(fit_beta_map, apply_beta_map, biased, y, np.arange(20000) % 4)
     assert brier(out, y) < brier(biased, y)
+
+
+def test_two_fold_keeps_each_match_in_one_fold():
+    seen = []
+
+    def fit(x, y):
+        seen.append(set(x[:, 0].tolist()))
+        return None
+
+    groups = np.repeat(["m1", "m2", "m3", "m4"], 5)
+    x = np.column_stack([np.repeat([1.0, 2.0, 3.0, 4.0], 5)])
+    two_fold(fit, lambda x, m: np.zeros(len(x)), x, np.zeros(20), groups)
+    assert seen[0].isdisjoint(seen[1])
+    assert seen[0] | seen[1] == {1.0, 2.0, 3.0, 4.0}
+    with pytest.raises(ValueError):
+        two_fold(fit, lambda x, m: np.zeros(len(x)), x, np.zeros(20), np.repeat("m1", 20))
 
 
 def test_reliability_bins_count_every_prediction():

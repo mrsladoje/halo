@@ -3,9 +3,10 @@
     python -m halo_sport.gate1a [--workers 12] [--out DIR]
 
 Steps, all fitted on the calibration passes only: player kinematics on IDSSE; logistic ``xPass``; reaction delay and
-timing scale by grid search on the two-fold log loss of the engine's ``P`` after a beta calibration map, then the map
-itself. Last, the engine and ``xPass`` on every development pass. Writes ``gate1a.json`` and ``reliability.svg`` to ``--out`` and the fitted constants to
-``halo_sport/fitted/constants.json``.
+timing scale by grid search on the two-fold (whole matches) log loss of the engine's ``P`` after a beta calibration
+map, then the map itself. Last, the engine and ``xPass`` on every development pass. ``--aim release`` gives the
+engine the release-time lead aim that ``xPass`` uses. Writes ``gate1a.json`` and ``reliability.svg`` to ``--out``
+and the fitted constants to ``--constants`` (``halo_sport/fitted/constants.json``).
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import json
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -63,6 +64,12 @@ def load_passes(matches) -> list[td.RealPass]:
         tr = _track(m)
         out += [p for p in td.skillcorner_passes(m, tr) if usable(tr, p)]
     return out
+
+
+def release_only(passes: list[td.RealPass]) -> list[td.RealPass]:
+    """The passes with ``played_aim`` set to the release-time lead aim, so the engine scores the option a passer
+    could name at the release, as ``xPass`` does with ``lead_aim``."""
+    return [replace(p, played_aim=p.aim) for p in passes]
 
 
 def group_kinematics() -> tuple[dict[str, tuple[float, float, float]], dict]:
@@ -139,6 +146,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--out", type=Path, default=td.CACHE / "gate1a")
+    ap.add_argument(
+        "--aim",
+        choices=("played", "release"),
+        default="played",
+        help="the engine's option: played (direction of the first 0.3 s of flight) or release (the lead aim, as xPass)",
+    )
+    ap.add_argument("--constants", type=Path, default=FITTED, help="where the fitted engine constants are written")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     start = time.time()
@@ -148,8 +162,11 @@ def main() -> None:
 
     calib = load_passes(td.SC_CALIBRATION)
     dev = load_passes(td.SC_DEVELOPMENT)
+    if args.aim == "release":
+        calib, dev = release_only(calib), release_only(dev)
     y_cal = np.array([p.completed for p in calib], float)
     y_dev = np.array([p.completed for p in dev], float)
+    m_cal = np.array([p.match_id for p in calib])
     _say(f"passes: calibration {len(calib)} ({y_cal.mean():.3f} completed), development {len(dev)}")
 
     # xPass: fitted on the calibration passes with the aim that serves it better (two-fold Brier).
@@ -162,7 +179,7 @@ def main() -> None:
                 np.array(list(ex.map(fn, calib, chunksize=64))),
                 np.array(list(ex.map(fn, dev, chunksize=64))),
             )
-            oof = two_fold(fit_logistic, lambda x, m: m.predict(x), feats[played][0], y_cal)
+            oof = two_fold(fit_logistic, lambda x, m: m.predict(x), feats[played][0], y_cal, m_cal)
             xpass_cv["played_aim" if played else "lead_aim"] = {"brier": brier(oof, y_cal), "auc": auc(oof, y_cal)}
     xpass_played = xpass_cv["played_aim"]["brier"] < xpass_cv["lead_aim"]["brier"]
     x_cal, x_dev = feats[xpass_played]
@@ -176,7 +193,7 @@ def main() -> None:
     for reaction in REACTIONS:
         for scale in TIMING_SCALES:
             p = engine_ps(calib, EngineConstants(reaction=reaction, timing_scale=scale), kin, args.workers)
-            oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal)
+            oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal, m_cal)
             grid.append(
                 {
                     "reaction": reaction,
@@ -196,7 +213,7 @@ def main() -> None:
             reaction=best["reaction"], timing_scale=best["timing_scale"], offside_tolerance=tolerance
         )
         p = engine_ps(calib, consts, kin, args.workers)
-        oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal)
+        oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal, m_cal)
         grid.append(
             {
                 **best,
@@ -232,6 +249,8 @@ def main() -> None:
             "two_fold": xpass_cv,
             "coef": xpass.coef.tolist(),
         },
+        "engine_aim": args.aim,
+        "folds": "two folds of whole calibration matches",
         "kinematics": kin_report,
         "seconds": round(time.time() - start),
     }
@@ -240,8 +259,8 @@ def main() -> None:
         svg_reliability(report["engine_reliability"], report["xpass_reliability"])
     )
     np.savez(args.out / "development.npz", engine=p_dev, xpass=xp_dev, completed=y_dev)
-    FITTED.parent.mkdir(exist_ok=True)
-    FITTED.write_text(
+    args.constants.parent.mkdir(parents=True, exist_ok=True)
+    args.constants.write_text(
         json.dumps(
             {
                 "reaction": best["reaction"],
