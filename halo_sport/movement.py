@@ -459,23 +459,26 @@ class Network:
         self.goal_scale = float(config["goal_scale"])
         self.history = bool(config.get("history", 0))
 
-    def encode(self, scene: Scene, context: SceneContext) -> Encoded:
+    def encode(self, scenes: list[Scene], contexts: list[SceneContext]) -> list[Encoded]:
+        """The encoder over scenes with the same number of players, in one batch."""
         w = self.w
-        feats = player_features(scene, context)
-        if self.history:
-            feats = np.hstack([feats, history_features(scene, context)])
-        players = feats.astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
-        ball = ball_features(scene, context).astype(np.float32) @ w["embed.ball.w"] + w["embed.ball.b"]
-        x = np.concatenate([players, ball[None]])
+        feats = []
+        for scene, context in zip(scenes, contexts, strict=True):
+            f = player_features(scene, context)
+            feats.append(np.hstack([f, history_features(scene, context)]) if self.history else f)
+        players = np.stack(feats).astype(np.float32) @ w["embed.player.w"] + w["embed.player.b"]
+        balls = np.stack([ball_features(s, c) for s, c in zip(scenes, contexts, strict=True)]).astype(np.float32)
+        ball = balls @ w["embed.ball.w"] + w["embed.ball.b"]
+        x = np.concatenate([players, ball[:, None]], axis=1)
         for i in range(self.enc_layers):
             h = _layer_norm(x, w[f"enc.{i}.ln1.w"], w[f"enc.{i}.ln1.b"])
             x = x + _attention(h, h, w, f"enc.{i}.attn", self.heads)
             x = x + _feed_forward(_layer_norm(x, w[f"enc.{i}.ln2.w"], w[f"enc.{i}.ln2.b"]), w, f"enc.{i}.ff")
         x = _layer_norm(x, w["enc.ln.w"], w["enc.ln.b"])
-        logits = (x.mean(axis=0) @ w["mode.w"] + w["mode.b"]).astype(float)
-        logits = logits - logits.max()
-        prob = np.exp(logits) / np.exp(logits).sum()
-        return Encoded(x[:-1], prob, scene)
+        logits = (x.mean(axis=1) @ w["mode.w"] + w["mode.b"]).astype(float)
+        logits = logits - logits.max(axis=1, keepdims=True)
+        prob = np.exp(logits) / np.exp(logits).sum(axis=1, keepdims=True)
+        return [Encoded(x[j, :-1], prob[j], scene) for j, scene in enumerate(scenes)]
 
     def decode(self, encs: list[Encoded], paths: list[BallPath]) -> list[Intents]:
         """Intents for each ball path ``paths[j]`` of scene ``encs[j]`` (all with the same players), in one batch.
@@ -689,12 +692,15 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     free = np.stack([r[0] for r in raw]).reshape(-1, 2)
     t_of = np.repeat([t for _, t in rows], n)
     who = np.tile(np.arange(n), len(rows))
-    pos = _checked(team, who, free, t_of, consts.reaction)
     vel = np.stack([r[1] for r in raw]).reshape(-1, 2)
     t_prev = np.maximum(t_of - DT, 0.0)
     prev_free = np.concatenate([f.raw(max(t - DT, 0.0))[0] for f, t in rows])
     prev_free = np.where((t_prev > 0.0)[:, None], prev_free, team.pos[who])
-    prev = _checked(team, who, prev_free, t_prev, consts.reaction)
+    both = _checked(
+        team, np.concatenate([who, who]), np.concatenate([free, prev_free]), np.concatenate([t_of, t_prev]),
+        consts.reaction,
+    )  # fmt: skip
+    pos, prev = both[: len(free)], both[len(free) :]
     moved = np.flatnonzero((pos != free).any(axis=1) | (prev != prev_free).any(axis=1))
     vel[moved] = (pos[moved] - prev[moved]) / (t_of[moved] - t_prev[moved])[:, None]
     pos = pos.reshape(len(rows), n, 2)
@@ -789,7 +795,8 @@ class MovementModel:
 
     def encode(self, scene: Scene, context: SceneContext | None = None) -> tuple[Encoded, Encoded]:
         context = context or SceneContext.from_scene(scene)
-        return self.network.encode(scene, context), self.network.encode(mirror_scene(scene), context.mirrored())
+        own, mirrored = self.network.encode([scene, mirror_scene(scene)], [context, context.mirrored()])
+        return own, mirrored
 
     def intents(self, encoded: tuple[Encoded, Encoded], paths: list[BallPath]) -> list[Intents]:
         """Mirror-averaged intents for each ball path of one scene."""
