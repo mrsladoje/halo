@@ -71,6 +71,24 @@ PATH_MIRROR = (1, 4)
 # --------------------------------------------------------------------------------------------------------------------
 
 
+def past_interp(times: np.ndarray, t_src: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Rows of ``x`` (sampled at increasing ``t_src``) at ``times``, from samples at or before each time only: the
+    latest such sample, moved on with the slope from the one before it. Exact on the sample times."""
+    times = np.asarray(times, float)
+    j = np.clip(np.searchsorted(t_src, times + 1e-9, side="right") - 1, 0, len(t_src) - 1)
+    i = np.maximum(j - 1, 0)
+    span = np.where(j > i, t_src[j] - t_src[i], 1.0)
+    slope = np.where((j > i)[:, None], (x[j] - x[i]) / span[:, None], 0.0)
+    return x[j] + slope * (times - t_src[j])[:, None]
+
+
+def backward_velocity(pos: np.ndarray, dt: float) -> np.ndarray:
+    """Per row, ``(pos[k] - pos[k - 1]) / dt``; zero at the first row, which has no past."""
+    vel = np.zeros_like(pos)
+    vel[1:] = np.diff(pos, axis=0) / dt
+    return vel
+
+
 @dataclass(frozen=True)
 class BallPath:
     """Ball tokens from the kick: ``times`` ``(T,)``, ``xyz`` ``(T, 3)``, ``vel`` ``(T, 3)``, ``possession`` ``(T,)``
@@ -92,15 +110,14 @@ class BallPath:
             raise ValueError("a ball path sample is NaN or infinite: fill tracking gaps before building the path")
         t_src = np.arange(len(xyz)) * sample_dt
         times = np.arange(N_PATH) * PATH_DT
-        pos = np.stack([np.interp(times, t_src, xyz[:, j]) for j in range(3)], axis=1)
+        pos = past_interp(times, t_src, xyz)
         possession = np.full(N_PATH, POSSESSION_LOOSE, np.int64)
         if control_time is not None:
             held = times >= control_time - 1e-9
             k = int(np.argmax(held)) if held.any() else N_PATH
-            pos[k:] = np.array([np.interp(control_time, t_src, xyz[:, j]) for j in range(3)])
+            pos[k:] = past_interp(np.array([control_time]), t_src, xyz)[0]
             possession[held] = owner
-        vel = np.gradient(pos, PATH_DT, axis=0)
-        return cls(times, pos, vel, possession)
+        return cls(times, pos, backward_velocity(pos, PATH_DT), possession)
 
     def mirrored(self) -> BallPath:
         return BallPath(self.times, _flip_xyz(self.xyz, PITCH_Y), _flip_xyz(self.vel, 0.0), self.possession)
@@ -817,9 +834,11 @@ class CalibratedPhysics:
     def centroid_shift(self, path: BallPath, side: int, t_target: float, t_seen: float) -> np.ndarray:
         """The centroid's displacement at ``t_target`` from the ball seen up to ``t_seen``."""
         out = np.zeros(2)
+        seen = path.times <= max(t_seen, 0.0) + 1e-9
         for j in range(2):
             t_ball = float(np.clip(min(t_target - self.delay[side, j], t_seen), 0.0, path.times[-1]))
-            out[j] = self.gain[side, j] * (np.interp(t_ball, path.times, path.xyz[:, j]) - path.xyz[0, j])
+            ball = np.interp(t_ball, path.times[seen], path.xyz[seen, j])
+            out[j] = self.gain[side, j] * (ball - path.xyz[0, j])
         return out
 
     def futures(

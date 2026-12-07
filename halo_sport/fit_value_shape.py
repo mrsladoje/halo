@@ -48,6 +48,7 @@ from halo_sport.movement import (
     Contest,
     MovementModel,
     SceneContext,
+    past_interp,
 )
 from halo_sport.movement_data import HZ, VEL_FRAMES, idsse_roster, last_owner, load_match, slot_offsets
 from halo_sport.oracle import fit_beta
@@ -271,14 +272,17 @@ def real_future(source: str, rs: RealScene, consts: EngineConstants):
 
 
 def resolve_query_ball(query, grid: np.ndarray) -> np.ndarray:
-    """The query's ball on ``grid``, interpolated over the detected samples only (held flat past them); with no
-    detected sample, the ball stays at the scene's ball."""
+    """The query's ball on ``grid`` from the detected samples at or before each grid time only (``past_interp``);
+    before the first detected sample, and with none, the ball is at the scene's ball."""
     times = np.asarray(query.ball_times, float)
     xyz = np.asarray(query.ball_xyz, float)
     seen = np.isfinite(xyz).all(axis=1)
+    start = np.append(query.scene.ball, 0.0)
     if not seen.any():
-        return np.tile(np.append(query.scene.ball, 0.0), (len(grid), 1))
-    return np.column_stack([np.interp(grid, times[seen], xyz[seen, k]) for k in range(3)])
+        return np.tile(start, (len(grid), 1))
+    out = past_interp(grid, times[seen], xyz[seen])
+    out[grid < times[seen][0] - 1e-9] = start
+    return out
 
 
 class QueryFuture:
