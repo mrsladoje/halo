@@ -11,6 +11,7 @@ from halo_sport.calibration import (
     brier,
     fit_beta_map,
     fit_logistic,
+    match_folds,
     reliability,
     two_fold,
 )
@@ -65,8 +66,23 @@ def test_beta_map_fixes_a_biased_probability_and_keeps_the_order():
     for p in (0.0, 0.3, 0.9, 1.0):
         assert calibrated_p(p, mapping) == pytest.approx(float(apply_beta_map(np.array([p]), mapping)[0]))
     assert calibrated_p(0.37, (1.0, 1.0, 0.0)) == 0.37
-    out = two_fold(fit_beta_map, apply_beta_map, biased, y)
+    out = two_fold(fit_beta_map, apply_beta_map, biased, y, np.arange(len(y)) % 7)
     assert brier(out, y) < brier(biased, y)
+
+
+def test_two_fold_never_puts_a_match_on_both_sides():
+    groups = np.array(["b", "a", "c", "a", "b", "d", "c"])
+    fold = match_folds(groups)
+    for g in np.unique(groups):
+        assert len(set(fold[groups == g])) == 1
+    assert set(fold) == {0, 1}
+    # Each fold is predicted only from the other fold's matches: the fit sees the training fold's mean.
+    y = np.array([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+    out = two_fold(lambda x, yt: yt.mean(), lambda x, m: np.full(len(x), m), np.zeros(7), y, groups)
+    for k in (0, 1):
+        assert np.all(out[fold == k] == y[fold != k].mean())
+    with pytest.raises(ValueError, match="two matches"):
+        match_folds(["a", "a"])
 
 
 def test_reliability_bins_count_every_prediction():
