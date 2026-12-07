@@ -316,6 +316,17 @@ def test_cell_normalizer_makes_each_cell_mean_one():
             assert term[cell].mean() == pytest.approx(1.0, abs=1e-6)
 
 
+def test_backspin_lifts_a_chip_and_side_spin_curls_it():
+    consts = EngineConstants()
+    chip = BALL_TYPES["lofted:chip"]
+    plain = integrate_flight([14.0], [50.0], np.zeros((1, 3)), chip, consts)
+    back = integrate_flight([14.0], [50.0], _spin_vectors("back", chip.spin_rps, 1), chip, consts)
+    assert back.pos[0, :, 2].max() > plain.pos[0, :, 2].max() + 0.1
+    assert back.landing[0] > plain.landing[0]
+    left = integrate_flight([20.0], [10.0], _spin_vectors("side_left", 5.0, 1), chip, consts)
+    assert left.pos[0, -1, 1] > 0.5
+
+
 def test_spin_never_exceeds_the_cap():
     cap = 2 * math.pi * SPIN_CAP_RPS
     for ball in BALL_TYPES.values():

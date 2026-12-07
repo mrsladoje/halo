@@ -589,7 +589,7 @@ def _spin_vectors(kind: str, rps: float, n: int) -> np.ndarray:
     omega = 2 * math.pi * min(rps, SPIN_CAP_RPS)
     vec = np.zeros((n, 3))
     if kind == "back":
-        vec[:, 1] = omega  # about +y: with velocity +x, omega x v points +z (lift)
+        vec[:, 1] = -omega  # about -y: with velocity +x, omega x v points +z (lift)
     elif kind == "side_left":
         vec[:, 2] = omega  # about +z: omega x v points +y (curls left)
     elif kind == "side_right":
