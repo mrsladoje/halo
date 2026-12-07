@@ -788,6 +788,18 @@ def fit_clearance(passes: list[tuple[dict, dict]]) -> tuple[tuple[float, float, 
     return tuple(float(v) for v in raw), report
 
 
+def share_line(name: str, share: dict) -> str:
+    """One share of ``_share`` for the log; a share with no real event in its branch is unavailable."""
+    if not share["measured_n"]:
+        return f"  {name}: unavailable (no real event in its branch)"
+    lo, hi = share["ci"]
+    state = "inside" if share["inside"] else "OUTSIDE"
+    return (
+        f"  {name}: simulated {share['simulated']:.3f}, measured {share['measured_k']}/{share['measured_n']} "
+        f"CI [{lo:.3f}, {hi:.3f}] {state}"
+    )
+
+
 def _say(text: str) -> None:
     sys.stderr.write(f"{text}\n")
     sys.stderr.flush()
@@ -850,12 +862,7 @@ def main(argv=None) -> None:
     )
     _say(f"wrote {path} ({len(passes)} passes, {len(shots)} shots, {time.time() - start:.0f}s)")
     for name, s in shares.items():
-        lo, hi = s["ci"]
-        state = "inside" if s["inside"] else "OUTSIDE"
-        _say(
-            f"  {name}: simulated {s['simulated']:.3f}, measured {s['measured_k']}/{s['measured_n']} "
-            f"CI [{lo:.3f}, {hi:.3f}] {state}"
-        )
+        _say(share_line(name, s))
     for name, s in nearness.items():
         _say(
             f"  {name} (nearness on failed passes): measured {s['measured_k']}/{s['measured_n']}, simulated {s['simulated']}"

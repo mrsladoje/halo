@@ -107,6 +107,15 @@ def test_shot_aim_reads_the_launch_before_a_block():
     assert speed == pytest.approx(np.hypot(20.0, 2.0), rel=0.05)
 
 
+def test_a_share_with_no_real_event_is_reported_unavailable():
+    """A branch no real event takes (no rebound goal among the recoveries, say) has no simulated mean or interval;
+    the log says so instead of failing."""
+    empty = es._share([])
+    assert "unavailable" in es.share_line("rebound_goal", empty)
+    full = es._share([(True, 0.4, "m1"), (False, 0.4, "m1"), (False, 0.4, "m2")])
+    assert "simulated 0.400, measured 1/3" in es.share_line("corner_after_shot", full)
+
+
 def test_a_ball_above_the_playable_height_is_not_reached_except_by_the_keeper_in_his_box():
     """The engine's height rule on the measured side: at 2.4 m only the defending keeper inside his own box reaches
     the ball; the same ball outside the box, or at an outfield player, passes over."""
