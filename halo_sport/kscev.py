@@ -1011,7 +1011,8 @@ class ShotOutcome:
 
 
 def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, keeper_delay=0.0) -> ShotOutcome:
-    """Per path ``(n, S, 3)``: on target, not blocked, not saved; also the chance of each failure mode.
+    """Per path ``(n, S, 3)``: on target, not blocked, not saved; also the chance of each failure mode. A path off
+    target is blocked and reached by the keeper by the same tests; only what nobody touches stays off target.
 
     ``keeper_delay`` (scalar or per path) is added to the goalkeeper's need time: a keeper still on the ground.
     """
@@ -1065,10 +1066,9 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
             reaches & (z_c <= consts.keeper_reach_height), _logistic(t_c - need, consts.keeper_timing_scale), 0.0
         )
         save_k = np.where(reaches, g, -1)
+    # A shot going wide meets the same blockers and the same keeper: a touch deflects it, on target or not.
     p = on_target * (1 - block) * (1 - save)
-    return ShotOutcome(
-        p, ~on_target * 1.0, on_target * block, on_target * (1 - block) * save, blocker, block_k, save_k
-    )
+    return ShotOutcome(p, ~on_target * (1 - block) * (1 - save), block, (1 - block) * save, blocker, block_k, save_k)
 
 
 def on_target_share(aim: tuple[float, float], sigma: float) -> float:
@@ -1078,6 +1078,21 @@ def on_target_share(aim: tuple[float, float], sigma: float) -> float:
         (GOAL_Y - GOAL_INNER_HALF_WIDTH - aim[0]) / sigma
     )
     return float(lateral * normal_cdf((CROSSBAR - aim[1]) / sigma))
+
+
+def off_target_nodes(aim: tuple[float, float], sigma: float) -> list[tuple[tuple[float, float], float]]:
+    """The off-target share of a normal spread ``sigma`` around ``aim`` ``(y, z)`` on nodes ``((y, z), mass)``:
+    three lateral nodes in each tail beside the posts (at the aim's height) and three under the posts above the bar
+    (at the median height of that part). The masses sum to ``1 - on_target_share``."""
+    lo, hi = GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH
+    out = []
+    for a, b in ((-math.inf, lo), (hi, math.inf)):
+        ys, mass = truncated_nodes(aim[0], sigma, a, b)
+        out += [((float(y), aim[1]), float(w * mass)) for y, w in zip(ys, GH_WEIGHTS, strict=True)]
+    ys, inside = truncated_nodes(aim[0], sigma, lo, hi)
+    zs, over = truncated_nodes(aim[1], sigma, CROSSBAR, math.inf)
+    out += [((float(y), float(zs[1])), float(w * inside * over)) for y, w in zip(ys, GH_WEIGHTS, strict=True)]
+    return out
 
 
 def default_shot_aims() -> list[tuple[float, float]]:
@@ -1548,13 +1563,18 @@ class Engine:
         pick = int(np.argmax(nominal.p * np.array(share)))
         aim, launch, sigma, on_target = aim_of[pick], grid[int(rows[pick])], spread[pick], share[pick]
 
-        # The spread over the goal mouth: the share off target in closed form, the rest on nodes inside the goal.
+        # The spread over the goal plane: nodes inside the goal mouth, and nodes on the share off target.
         ys, _ = truncated_nodes(aim[0], sigma, GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH)
         zs, _ = truncated_nodes(aim[1], sigma, -math.inf, CROSSBAR)
+        # The off-target share on its own nodes, so blockers and the keeper can touch a shot going wide.
+        nodes = [
+            ((float(ys[i]), float(zs[j])), w) for (i, j), w in zip(QUAD_INDEX, QUAD_WEIGHTS * on_target, strict=True)
+        ]
+        nodes += off_target_nodes(aim, sigma)
         weights, q_paths = [], []
-        missed = 1.0 - on_target
-        for (i, j), w in zip(QUAD_INDEX, QUAD_WEIGHTS * on_target, strict=True):
-            idx, paths = self._shot_paths(ball, origin, (float(ys[i]), max(0.05, float(zs[j]))))
+        missed = 0.0
+        for (y, z), w in nodes:
+            idx, paths = self._shot_paths(ball, origin, (y, max(0.05, z)))
             if len(idx) == 0:
                 missed += w
                 continue

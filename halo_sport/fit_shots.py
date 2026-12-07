@@ -254,7 +254,8 @@ def fit_constants(
     base: EngineConstants, data: ShotSet, pool: ProcessPoolExecutor | None, sweeps: int
 ) -> tuple[EngineConstants, list]:
     """Coordinate search over ``FIT_GRID`` on the foot shots, ``sweeps`` sweeps, among constants that keep
-    ``has_sanity_shape``; returns the best constants and the trace ``(name, value, nll)`` of every point tried."""
+    ``has_sanity_shape`` and for which some map keeps every sanity bound (``has_sanity_map``); returns the best
+    constants and the trace ``(name, value, nll)`` of every point tried."""
     foot = [i for i, s in enumerate(data.shots) if not s.header]
     scenes = [data.scenes[i] for i in foot]
     shots = [data.shots[i] for i in foot]
@@ -269,7 +270,9 @@ def fit_constants(
             return math.inf
         key = tuple(getattr(consts, k) for k in FIT_GRID)
         if key not in seen:
-            seen[key] = shot_nll(outcome_probs(consts, scenes, pool), shots)
+            probs = outcome_probs(consts, scenes, pool)
+            ok = has_sanity_map(consts, probs[:, 0], np.array([s.goal for s in shots], float))
+            seen[key] = shot_nll(probs, shots) if ok else math.inf
         return seen[key]
 
     best = base
@@ -407,6 +410,15 @@ def passes_sanity(consts: EngineConstants) -> bool:
         if not (p[0] > SANITY_CLOSE_P and p[-1] < SANITY_FAR_P):
             return False
     return True
+
+
+def has_sanity_map(consts: EngineConstants, raw: np.ndarray, y: np.ndarray) -> bool:
+    """Whether a ``MAP_FAMILIES`` map fitted on ``raw`` is monotone and keeps every sanity bound with ``consts``."""
+    for fit in MAP_FAMILIES.values():
+        mapping = fit(raw, y)
+        if mapping[0] > 0 and mapping[1] > 0 and passes_sanity(replace(consts, shot_p_map=tuple(mapping))):
+            return True
+    return False
 
 
 def calibrate(raw: np.ndarray, y: np.ndarray, groups: np.ndarray, consts: EngineConstants) -> dict:

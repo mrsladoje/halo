@@ -9,7 +9,10 @@ import pytest
 
 from halo_sport.kscev import (
     BALL_TYPES,
+    CROSSBAR,
+    GOAL_HALF_WIDTH,
     GOAL_Y,
+    N_SAMPLES,
     PITCH_X,
     SAMPLE_TIMES,
     SPIN_CAP_RPS,
@@ -28,6 +31,7 @@ from halo_sport.kscev import (
     launch_table,
     load_fitted_constants,
     normal_quantile,
+    off_target_nodes,
     on_target_share,
     pass_failure_cost,
     pass_value,
@@ -211,6 +215,29 @@ def test_on_target_share_falls_smoothly_with_the_spread():
     aim = (GOAL_Y + 3.0, 0.4)
     shares = [on_target_share(aim, s) for s in np.linspace(0.2, 3.0, 30)]
     assert np.all(np.diff(shares) < 0) and 0.0 < shares[-1] < shares[0] < 1.0
+
+
+def test_off_target_nodes_carry_the_mass_beside_and_over_the_goal():
+    aim, sigma = (GOAL_Y + 3.0, 2.0), 1.2
+    nodes = off_target_nodes(aim, sigma)
+    assert sum(w for _, w in nodes) == pytest.approx(1.0 - on_target_share(aim, sigma))
+    inner = GOAL_HALF_WIDTH - 0.11
+    beside = [(y, z) for (y, z), _ in nodes if abs(y - GOAL_Y) > inner]
+    over = [(y, z) for (y, z), _ in nodes if abs(y - GOAL_Y) <= inner]
+    assert len(beside) == 6 and all(z == aim[1] for _, z in beside)
+    assert len(over) == 3 and all(z > CROSSBAR for _, z in over)
+
+
+def test_a_blocker_on_the_line_touches_a_shot_going_wide(engine):
+    """A shot aimed beside the post through a defender is blocked, though it would miss the goal."""
+    scene = _keeper_scene((PITCH_X - 16.0, GOAL_Y))
+    wide = np.array([[PITCH_X - 16.0, GOAL_Y], [PITCH_X, GOAL_Y + 6.0]])
+    t = np.linspace(0.0, 1.0, N_SAMPLES)[:, None]
+    path = np.concatenate([wide[0] + t * (wide[1] - wide[0]) * 1.5, np.full((N_SAMPLES, 1), 0.3)], axis=1)[None]
+    blocker = Team.build([(PITCH_X - 8.0, GOAL_Y + 3.0), (PITCH_X - 0.5, GOAL_Y)], gk=1)
+    out = evaluate_shots(Scene(scene.attackers, blocker, scene.passer), path, engine.consts)
+    assert out.p[0] == 0.0 and out.blocked[0] > 0.5
+    assert out.off_target[0] + out.blocked[0] + out.saved[0] == pytest.approx(1.0)
 
 
 def test_shot_probability_bounds(engine):
