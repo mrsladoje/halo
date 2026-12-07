@@ -1533,9 +1533,20 @@ def decide_crn(se_crn, se_ind, flips=None) -> tuple[str, dict, list[str]]:
     return _state(cut >= bars.CRN_MIN_CUT), numbers, lines
 
 
-def _crn_job(args) -> tuple[float, float, bool] | None:
-    """Standard errors with and without common random numbers, and whether the best option of two independent
-    labels differs; ``None`` for a decision with fewer than 2 options."""
+LABEL_INPUTS = ("constants.json", "value_shape.json", "xt_grid.json")  # fitted files the frame label engine reads
+
+
+def label_input_hashes(label_spec: str | None = None) -> dict[str, str]:
+    """SHA-256 of every fitted file the label engine reads (the learned labeller also reads the movement weights)."""
+    names = LABEL_INPUTS + (() if label_spec is None else ("movement_weights.npz", "movement_spread.json"))
+    fitted = Path(__file__).parent / "fitted"
+    return {n: file_hash(fitted / n) for n in names if (fitted / n).exists()}
+
+
+def _crn_job(args) -> tuple[float, float, bool, dict] | None:
+    """Standard errors with and without common random numbers, whether the best option of two independent labels
+    differs, and the decision's record (match, frame, seed, options); ``None`` for a decision with fewer than 2
+    options."""
     event, seed, label_spec = args
     q = build_query(event)
     engine = label_engine()
@@ -1549,7 +1560,13 @@ def _crn_job(args) -> tuple[float, float, bool] | None:
     independent = ev_samples(engine, perception, options, label, seed + 2, consts)
     select = ev_samples(engine, perception, options, label, seed + 3, consts)
     flip = bool(np.argmax(shared.mean(axis=0)) != np.argmax(independent.mean(axis=0)))
-    return (*crn_standard_errors(shared, independent, select), flip)
+    record = {
+        "match": event.match_id,
+        "frame": int(event.rp.frame),
+        "seed": int(seed),
+        "options": [[o.ball_type, None if o.aim is None else [float(o.aim[0]), float(o.aim[1])]] for o in options],
+    }
+    return (*crn_standard_errors(shared, independent, select), flip, record)
 
 
 def run_crn(events, label_spec: str | None, workers: int, seed: int = 0) -> CheckResult:
@@ -1570,7 +1587,18 @@ def run_crn(events, label_spec: str | None, workers: int, seed: int = 0) -> Chec
         raise ValueError(f"only {len(got)} decisions with 2+ options; check 8 needs {bars.CRN_DECISIONS}")
     state, numbers, lines = decide_crn([g[0] for g in got], [g[1] for g in got], [g[2] for g in got])
     numbers["skipped_fewer_than_two_options"] = skipped
-    numbers["label"] = label_spec or "engine (frame scene)"
+    numbers["label"] = label_spec or "label_engine"
+    numbers["decisions_detail"] = [{**g[3], "se_crn": g[0], "se_independent": g[1], "flip": g[2]} for g in got]
+    identities = json.dumps([[g[3]["match"], g[3]["frame"], g[3]["options"]] for g in got]).encode()
+    provenance = {
+        "model": label_spec or "label_engine",
+        "scene_source": "perceived scene (options), hidden-state samples of the perception (labels)",
+        "value_shape_source": LABEL_SCENE_SOURCE
+        if label_spec is None
+        else f"{LABEL_SCENE_SOURCE} engine with {label_spec}",
+        "inputs": {**label_input_hashes(label_spec), "decisions_and_options": hashlib.sha256(identities).hexdigest()},
+        "seed": seed,
+    }
     return CheckResult(
         8,
         "label noise (common random numbers)",
@@ -1578,6 +1606,7 @@ def run_crn(events, label_spec: str | None, workers: int, seed: int = 0) -> Chec
         "CRN cut the MC standard error of EV_best - EV_second by >= 30% on 1,000 decisions",
         numbers,
         lines,
+        provenance=provenance,
     )
 
 

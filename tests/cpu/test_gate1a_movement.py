@@ -744,6 +744,39 @@ def test_check_8_options_come_from_the_perception_only(monkeypatch, event):
         g.sampled_decision_options(event, q.scene)
 
 
+class _InlinePool:
+    """A process pool that runs every job in this process."""
+
+    def __init__(self, *a):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def map(self, fn, jobs, chunksize=1):
+        return map(fn, jobs)
+
+
+def test_check_8_records_revision_scene_source_input_hashes_and_options(monkeypatch, event, tmp_path):
+    monkeypatch.setattr(bars, "CRN_DECISIONS", 2)
+    monkeypatch.setattr(g, "ProcessPoolExecutor", _InlinePool)
+    monkeypatch.setattr(g, "ev_samples", lambda e, p, options, l, seed, c: np.random.default_rng(seed).normal(
+        size=(6, len(options))))  # fmt: skip
+    result = g.run_crn([event, event], None, 1)
+    record = json.loads(result.write(tmp_path).read_text())
+    prov = record["provenance"]
+    assert prov["revision"] and prov["model"] == "label_engine" and prov["value_shape_source"] == "frame"
+    assert "perceived scene" in prov["scene_source"]
+    fitted = g.Path(g.__file__).parent / "fitted"
+    assert prov["inputs"]["value_shape.json"] == g.file_hash(fitted / "value_shape.json")
+    assert set(prov["inputs"]) >= {"constants.json", "xt_grid.json", "decisions_and_options"}
+    detail = record["numbers"]["decisions_detail"]
+    assert len(detail) == 2 and all(d["match"] == "synthetic" and len(d["options"]) >= 2 for d in detail)
+
+
 def test_decision_frame_remembers_off_cone_keeper_and_defenders(monkeypatch):
     """A passer running away from the defending keeper (>100 deg) still remembers the keeper and defenders behind
     him from 1.5 s earlier instead of dropping them into an empty-net scene; players untracked 1.5 s ago are skipped."""
