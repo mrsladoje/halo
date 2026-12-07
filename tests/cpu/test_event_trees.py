@@ -366,6 +366,34 @@ def test_the_woodwork_takes_only_the_mass_nobody_touched():
     assert woodwork(blocked) < 1.1 * woodwork(free) * (1 - share(blocked, "blocked"))
 
 
+def test_a_path_carries_no_more_to_the_woodwork_than_its_own_surviving_mass():
+    """A shot at the post keeps one light off-target path by the woodwork (the others taken out as missed nodes):
+    every woodwork cell it is nearest to draws on that one path, so together they take at most its mass."""
+    option = Option("shot:placed", (GOAL_Y + 3.6, 0.5))
+    trees = event_trees.EventTrees(TreeConstants())
+    seen = []
+    original = trees.shot_tree
+
+    def record(engine, sc, future, shot):
+        seen.append((engine, sc, future, shot))
+        return original(engine, sc, future, shot)
+
+    trees.shot_tree = record
+    Engine(EngineConstants(), ValueModel(), trees).label_option(_keeper_scene((PITCH_X - 16.0, GOAL_Y)), option)
+    engine, sc, future, shot = seen[0]
+    out = shot.outcome
+    _, source = event_trees._surviving_share(shot, *woodwork_bands(shot.aim, shot.sigma)[:2])
+    fed = np.unique(source[source >= 0])
+    light = int(fed[np.argmin(shot.weights[fed])])
+    keep = (out.off_target < 0.5) | (np.arange(len(shot.weights)) == light)
+    rows = {f: getattr(out, f)[keep] for f in out.__dataclass_fields__}
+    probe = replace(shot, paths=shot.paths[keep], weights=shot.weights[keep], outcome=replace(out, **rows),
+                    missed=shot.missed + float(shot.weights[~keep].sum()))  # fmt: skip
+    tree = original(engine, sc, future, probe)
+    wood = sum(m for name, *_, m in tree.loose if name == "woodwork")
+    assert 0 < wood <= shot.weights[light] * out.off_target[light] + 1e-12
+
+
 def test_the_woodwork_takes_no_mass_that_no_path_carries_to_it():
     """A shot at the post with every off-target path taken out (their weight left as missed nodes): wide mass stays,
     but no surviving path crosses by the woodwork, so the woodwork gets none of it."""

@@ -959,6 +959,12 @@ class EventTrees:
         wood_y, wood_z, wood_m = woodwork_bands(shot.aim, shot.sigma)
         share, source = _surviving_share(shot, wood_y, wood_z)
         wood_m = wood_m * share
+        # A path carries to the woodwork at most its own surviving off-target mass, over all the cells it feeds.
+        fed = source >= 0
+        carried = np.bincount(source[fed], weights=wood_m[fed], minlength=len(w))
+        cap = w * out.off_target
+        scale = np.where(carried > cap, cap / np.maximum(carried, 1e-300), 1.0)
+        wood_m = np.where(fed, wood_m * scale[np.maximum(source, 0)], wood_m)
         wood = min(float(wood_m.sum()), off)
         if wood > 1e-6:
             pick = stratified_rows(wood_m, n)
