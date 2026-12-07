@@ -3,15 +3,20 @@
 import numpy as np
 import pytest
 
-from halo_sport.kscev import PITCH_X, EngineConstants, Scene, Team
-from halo_sport.scene_value import (
-    GOAL,
+from halo_sport.kscev import (
+    GOAL_CENTRE,
+    PITCH_X,
+    PITCH_Y,
+    EngineConstants,
+    Scene,
+    Team,
     cone_points,
-    held_out_scores,
+    handed_over,
     point_features,
     scene_features,
     space_ahead,
 )
+from halo_sport.scene_value import held_out_scores
 
 CONSTS = EngineConstants()
 
@@ -27,7 +32,7 @@ def test_cone_points_lie_toward_goal_within_the_radius():
     pts = cone_points(point, 10.0)
     dist = np.hypot(*(pts - point).T)
     assert dist.max() <= 10.0 + 1e-9
-    to_goal = (GOAL - point) / np.hypot(*(GOAL - point))
+    to_goal = (GOAL_CENTRE - point) / np.hypot(*(GOAL_CENTRE - point))
     cos = ((pts - point) @ to_goal) / dist
     assert cos.min() >= np.cos(np.radians(30.0)) - 1e-9
 
@@ -77,6 +82,31 @@ def test_held_out_ridge_scores_a_match_without_its_own_target():
     clean = held_out_scores(x, np.zeros(n), y, groups, "ridge")
     poisoned = held_out_scores(x, np.zeros(n), y_poisoned, groups, "ridge")
     np.testing.assert_allclose(clean[groups == "0"], poisoned[groups == "0"])
+
+
+def test_held_out_scores_read_each_folds_own_offset():
+    rng = np.random.default_rng(2)
+    n, groups = 1000, np.repeat(np.arange(5), 200).astype(str)
+    x = rng.normal(size=(n, 1))
+    y = 2.0 * x[:, 0] + rng.normal(0, 0.1, n)
+    flat = np.zeros(n)
+    folds = dict.fromkeys(np.unique(groups), flat)
+    np.testing.assert_allclose(
+        held_out_scores(x, folds, y, groups, "ridge"), held_out_scores(x, flat, y, groups, "ridge")
+    )
+    shifted = dict(folds, **{"0": rng.normal(0, 1.0, n)})
+    got = held_out_scores(x, shifted, y, groups, "ridge")
+    base = held_out_scores(x, flat, y, groups, "ridge")
+    np.testing.assert_allclose(got[groups != "0"], base[groups != "0"])
+    assert not np.allclose(got[groups == "0"], base[groups == "0"])
+
+
+def test_handed_over_swaps_teams_and_turns_the_pitch():
+    scene = _scene(defender_x=78.0)
+    turned = handed_over(scene, 0)
+    np.testing.assert_allclose(turned.attackers.pos, np.array([PITCH_X, PITCH_Y]) - scene.defenders.pos)
+    np.testing.assert_allclose(turned.defenders.vel, -scene.attackers.vel)
+    assert turned.passer == 0 and turned.attackers.is_gk[1]
 
 
 if __name__ == "__main__":
