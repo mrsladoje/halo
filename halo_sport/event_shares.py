@@ -38,7 +38,7 @@ from halo_sport.event_trees import (
     TreeConstants,
     clearance_features,
 )
-from halo_sport.fit_event_trees import first_touch, idsse_shots, kick_row, touch_threshold
+from halo_sport.fit_event_trees import first_touch, idsse_shots, is_kept, kick_row, touch_threshold
 from halo_sport.kscev import (
     GOAL_Y,
     PITCH_X,
@@ -51,8 +51,6 @@ from halo_sport.kscev import (
 from halo_sport.scene_future import FrameFuture, SceneFuture
 from halo_sport.validation_stats import paired_bootstrap, wilson
 
-# A team that keeps the ball this long after its first contact controlled it.
-KEPT_S = 1.0
 # The next possession must start this soon after the kick, in the same period.
 NEXT_WITHIN_S = 5.0
 # A keeper possession that starts this soon after his save held the ball.
@@ -127,7 +125,7 @@ def possessions(match_id: str, track: td.Tracking) -> list[Possession]:
 @dataclass(frozen=True)
 class FailedPass:
     """A real unsuccessful pass and what followed it. ``intercepted``: a defender reached the playable ball first and
-    it stayed in play; ``clean``: his team then kept it ``KEPT_S``. ``loose``: the ball stayed in play and nobody
+    it stayed in play; ``clean``: his team then kept it (``is_kept``). ``loose``: the ball stayed in play and nobody
     controlled it at once; ``recovered_own``: our team had the next possession. ``cleared``: after a defender's first
     reach, whether the ball went out of play; ``contact``: the clearance features of that reach
     (``clearance_features``). ``None`` where the event does not take that branch."""
@@ -177,23 +175,12 @@ def measured_contact(track: td.Tracking, f: int, team: int, sign: int) -> tuple[
     return tuple(float(v) for v in row)
 
 
-def kept_from(poss: list[Possession], k: int, team: int) -> int:
-    """The last frame of the run of possessions from index ``k`` that ``team`` holds."""
-    last = poss[k].frame_start
-    for p in poss[k:]:
-        if p.team != team:
-            break
-        last = p.frame_end
-    return last
-
-
 def failed_passes(match_id: str, track: td.Tracking, touch_threshold: float | None) -> list[FailedPass]:
     """The real passes that take the engine's failure tree, and what followed each.
 
     With ``touch_threshold`` (the check): a contact is a defender's verified touch (``fit_event_trees.first_touch``),
-    the event the engine's interception models, and the passes are every unsuccessful pass and every completed pass a
-    defender touched first. Without it (the earlier rule, reported for reference): a contact is a defender within
-    reach (``first_reach``), on unsuccessful passes only. A pass whose possession ends in a restart went out of play;
+    the event the engine's interception models. Without it (the earlier rule, reported for reference): a contact is a
+    defender within reach (``first_reach``). Only unsuccessful passes take the failure tree, so only they count. A pass whose possession ends in a restart went out of play;
     the others count only when the next possession starts within ``NEXT_WITHIN_S`` in the same period."""
     consts = load_fitted_constants()
     poss = possessions(match_id, track)
@@ -204,10 +191,9 @@ def failed_passes(match_id: str, track: td.Tracking, touch_threshold: float | No
             return first_reach(track, start, end, them, p.attack_sign, consts)
         return first_touch(track, start, end, them, p.attack_sign, consts, touch_threshold)
 
-    outcomes = ("successful", "unsuccessful") if touch_threshold is not None else ("unsuccessful",)
     out = []
     for i, p in enumerate(poss):
-        if p.end_type != "pass" or p.pass_outcome not in outcomes or i + 1 >= len(poss):
+        if p.end_type != "pass" or p.pass_outcome != "unsuccessful" or i + 1 >= len(poss):
             continue
         nxt = poss[i + 1]
         them = 1 - p.team
@@ -222,12 +208,10 @@ def failed_passes(match_id: str, track: td.Tracking, touch_threshold: float | No
         if track.period[nxt.frame_start] != track.period[p.frame_end]:
             continue
         contact = contact_in(p, p.frame_end + 1, nxt.frame_start)
-        if p.pass_outcome == "successful" and contact is None:
-            continue
         clean = None
         if contact is not None:
-            kept = kept_from(poss, i + 1, them) if nxt.team == them else contact
-            clean = (kept - contact) / track.fps >= KEPT_S
+            spans = [(q.frame_start, q.frame_end, q.team) for q in poss[i + 1 : i + 6]]
+            clean = is_kept(spans, contact, them, track.fps)
         loose = not clean
         out.append(
             FailedPass(

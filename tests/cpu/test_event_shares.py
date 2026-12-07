@@ -254,3 +254,30 @@ def test_a_shot_simulation_never_reads_its_recorded_outcome(monkeypatch):
     assert blocked is not None
     assert shares("missed") == blocked
     assert shares("saved") == blocked
+
+
+def test_the_failed_pass_check_counts_only_unsuccessful_passes(monkeypatch):
+    """A completed pass a defender touched on its way does not take the failure tree, so the check skips it."""
+    n = 60
+    ball = np.zeros((n, 3))
+    ball[:, 0] = np.linspace(40.0, 60.0, n)
+    ball[:, 1] = GOAL_Y
+    pos = np.zeros((n, 3, 2))
+    pos[:, 0] = (40.0, GOAL_Y)
+    pos[:, 1] = (50.0, GOAL_Y + 1.0)
+    pos[:, 2] = (60.0, GOAL_Y)
+    track = _track(ball, pos, team=(0, 1, 0))
+
+    def poss(outcome):
+        return [
+            es.Possession(0, 10, 0, 0, "pass", outcome, "", 1),
+            es.Possession(20, 40, 1 if outcome == "unsuccessful" else 2, 1 if outcome == "unsuccessful" else 0,
+                          "pass", "successful", "", 1),
+            es.Possession(41, 50, 2, 0, "pass", "successful", "", 1),
+        ]  # fmt: skip
+
+    monkeypatch.setattr(es, "first_touch", lambda *a, **k: 15)
+    monkeypatch.setattr(es, "possessions", lambda m, t: poss("successful"))
+    assert es.failed_passes("synthetic", track, 4.0) == []
+    monkeypatch.setattr(es, "possessions", lambda m, t: poss("unsuccessful"))
+    assert len(es.failed_passes("synthetic", track, 4.0)) == 1

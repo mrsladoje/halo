@@ -66,3 +66,13 @@ def test_free_flight_reads_only_frames_with_nobody_near():
     tr.pos[:, 1] = (90.0, 60.0)
     dv = fet.free_flight_change(tr)
     assert len(dv) > 0 and np.allclose(dv, 0.0, atol=1e-3)
+
+
+def test_kept_needs_continuous_possession_from_the_touch():
+    """At 10 fps, a touch at frame 100: the defenders (team 1) must hold the ball from within 0.5 s of it to 1 s."""
+    assert fet.is_kept([(100, 112, 1)], 100, 1, FPS)
+    assert fet.is_kept([(103, 106, 1), (109, 115, 1)], 100, 1, FPS)  # a pass between two defenders
+    assert not fet.is_kept([(115, 140, 1)], 100, 1, FPS)  # their possession starts 1.5 s after the touch
+    assert not fet.is_kept([(100, 104, 1), (112, 130, 1)], 100, 1, FPS)  # a 0.8 s gap: not continuous
+    assert not fet.is_kept([(100, 105, 1), (106, 130, 0)], 100, 1, FPS)  # the passer's team wins it back
+    assert not fet.is_kept([(100, 105, 1)], 100, 1, FPS)  # held only 0.5 s
