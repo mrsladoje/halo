@@ -244,8 +244,6 @@ def test_contest_set_holds_the_receiver_and_the_defender_in_the_lane():
     assert SAMPLE_TIMES[out.arrival[0]] > 0
 
 
-
-
 @pytest.mark.parametrize("model", MODELS)
 def test_mode_probabilities_replay_bit_for_bit_however_the_scenes_are_encoded(model):
     """A draw picks its mode against the cumulative probabilities: they must not move by a rounding difference."""
@@ -254,6 +252,7 @@ def test_mode_probabilities_replay_bit_for_bit_however_the_scenes_are_encoded(mo
     own, mirrored = model.encode(scene, context)
     np.testing.assert_array_equal(own.prob, model.network.encode(scene, context).prob)
     np.testing.assert_array_equal(mirrored.prob, model.network.encode(mirror_scene(scene), context.mirrored()).prob)
+
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
@@ -312,7 +311,8 @@ def test_covariance_is_a_valid_covariance_that_covers_the_mode_spread(model):
         cov = future.covariance(t)
         assert cov.shape == (22, 2, 2)
         np.testing.assert_allclose(cov, cov.transpose(0, 2, 1), atol=1e-12)
-        assert np.linalg.eigvalsh(cov).min() >= OBS_NOISE**2 - 1e-9  # the tracking noise is the floor
+        floor = OBS_NOISE**2 * (model.covariance_scale.at(t) if model.covariance_scale else 1.0)
+        assert np.linalg.eigvalsh(cov).min() >= floor - 1e-9  # the (scaled) tracking noise is the floor
     with pytest.raises(ValueError):
         model.future(scene, path).covariance(1.0)
 

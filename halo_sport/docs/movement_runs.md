@@ -65,6 +65,15 @@ mixture covariance (nominal 0.865) at 1 / 2 / 3 / 4 s:
 
 The ellipses are too wide up to 2 s and too narrow at 4 s, so one scale factor cannot correct them.
 
+### Per-horizon covariance scale
+
+`python -m halo_sport.fit_movement_spread` fits one covariance factor per 0.1 s step on the same inner anchors
+(`fitted/movement_spread.json`, tied to the weights by SHA-256): the factor that puts 0.865 of the detected players
+inside the 2-sigma ellipse around `at(t)`. It is linear between the steps; the mean predictions do not change. The
+factor runs from 0.02 at 0.1 s through 0.70-0.85 at 1-2 s to 1.40 at 4 s. Fitted on one inner match and read on the
+other, the coverage at 1-4 s stays between 0.840 and 0.880; below 1 s the two providers differ (0.78 against 0.93 at
+0.3 s).
+
 ## Development check 2 (run 2)
 
 Session D's check-2 player errors on the 3 development matches (2,043 events, 19,781 detected-player positions at

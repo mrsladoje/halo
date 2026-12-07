@@ -7,6 +7,7 @@ trains the weights and holds the PyTorch twin of ``rollout``.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 from dataclasses import dataclass, field, replace
@@ -35,6 +36,7 @@ from halo_sport.scene_future import PITCH_MARGIN
 FITTED = Path(__file__).parent / "fitted"
 WEIGHTS = FITTED / "movement_weights.npz"
 PHYSICS = FITTED / "movement_physics.json"
+SPREAD = FITTED / "movement_spread.json"
 
 # Knot start times (s); the last knot runs to HORIZON_END (DEFAULT).
 KNOTS = (0.0, 0.3, 0.6, 1.0, 1.5, 2.5)
@@ -565,6 +567,35 @@ class Draw:
 
 
 @dataclass(frozen=True)
+class CovarianceScale:
+    """A factor on the predictive covariance per horizon: linear between the knot ``times`` (s), constant outside
+    them. Fitted on the inner-validation matches for the weights whose SHA-256 is ``weights_sha256``."""
+
+    times: np.ndarray
+    scale: np.ndarray
+    weights_sha256: str = ""
+
+    def at(self, t: float) -> float:
+        return float(np.interp(t, self.times, self.scale))
+
+    @classmethod
+    def load(cls, path: Path, weights: Path) -> CovarianceScale:
+        """Raises when ``path`` was fitted for other weights than ``weights``."""
+        d = json.loads(path.read_text())
+        digest = file_sha256(weights)
+        if d["weights_sha256"] != digest:
+            raise ValueError(
+                f"{path.name} was fitted for weights {d['weights_sha256'][:12]}, not {weights.name} ({digest[:12]}): "
+                "refit it with `python -m halo_sport.fit_movement_spread`, or load the model with spread=None"
+            )
+        return cls(np.array(d["times"], float), np.array(d["scale"], float), digest)
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@dataclass(frozen=True)
 class Contest:
     """A contest player: ``side`` 0 attackers, 1 defenders; he chases ``point`` at full effort."""
 
@@ -588,6 +619,7 @@ class PlannedFuture:
         self.track_vel = vel
         self.plan = plan  # (goal (K, n, 2), effort (K, n), chase (n,)): rolls the tracks on past their end
         self.mixture: tuple | None = None  # (mode tracks (M, P, S + 1, n, 2) at the sigma points, prob (M,))
+        self.covariance_scale: CovarianceScale | None = None
         self._cache: dict[float, Scene] = {}
 
     def at(self, t: float) -> Scene:
@@ -612,7 +644,8 @@ class PlannedFuture:
         """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``: per
         scene mode, the intent noise carried through the kinematics (rollouts at ``SIGMA_POINTS``, after the contest
         overrides, held by the same pitch and reach checks as ``at``) plus ``OBS_NOISE``, and the spread of the mode
-        positions, weighted by the mode probabilities. Only for futures built with ``covariance=True``."""
+        positions, weighted by the mode probabilities, times ``covariance_scale`` at ``t`` when it is set. Only for
+        futures built with ``covariance=True``."""
         if self.mixture is None:
             raise ValueError("build the future with MovementModel.futures(..., covariance=True)")
         tracks, prob = self.mixture
@@ -629,6 +662,8 @@ class PlannedFuture:
         cov += np.einsum("m,mni,mnj->nij", prob, dx, dx) + np.einsum("m,mni,mnj->nij", prob, dy, dy)
         cov[:, 0, 0] += OBS_NOISE**2
         cov[:, 1, 1] += OBS_NOISE**2
+        if self.covariance_scale is not None:
+            cov *= self.covariance_scale.at(t)
         return cov
 
     def raw(self, t: float) -> tuple[np.ndarray, np.ndarray]:
@@ -793,16 +828,26 @@ class MovementModel:
     """The learned movement model with mirror averaging. One encoder pass per scene; one decoder batch and one
     rollout batch for all options of a decision."""
 
-    def __init__(self, network: Network, consts: EngineConstants | None = None):
+    def __init__(
+        self,
+        network: Network,
+        consts: EngineConstants | None = None,
+        covariance_scale: CovarianceScale | None = None,
+    ):
         self.network = network
         self.consts = consts or EngineConstants()
+        self.covariance_scale = covariance_scale
 
     @classmethod
-    def load(cls, path: Path = WEIGHTS, consts: EngineConstants | None = None) -> MovementModel:
+    def load(
+        cls, path: Path = WEIGHTS, consts: EngineConstants | None = None, spread: Path | None = SPREAD
+    ) -> MovementModel:
+        """``spread`` is the fitted ``CovarianceScale`` of these weights; ``None`` reports the unscaled covariance."""
         with np.load(path, allow_pickle=False) as z:
             config = json.loads(str(z["config"]))
             weights = {k: z[k] for k in z.files if k != "config"}
-        return cls(Network(weights, config), consts)
+        scale = CovarianceScale.load(spread, path) if spread is not None else None
+        return cls(Network(weights, config), consts, scale)
 
     def encode(self, scene: Scene, context: SceneContext | None = None) -> tuple[Encoded, Encoded]:
         context = context or SceneContext.from_scene(scene)
@@ -850,6 +895,7 @@ class MovementModel:
                 )
                 tracks = np.stack([r.track_pos for r in rolled])
                 f.mixture = (tracks.reshape(N_MODES, len(SIGMA_POINTS), *tracks.shape[1:]), it.prob)
+                f.covariance_scale = self.covariance_scale
         return futures
 
     def sampled_futures(

@@ -1,11 +1,15 @@
 """The movement model's training loss and its covariance: an empty horizon and an undetected velocity end add
 nothing, event windows and involved players weigh more, and the predicted covariance is the intent noise carried
-through the kinematics (after the chase overrides at inference), not the intent spread itself."""
+through the kinematics (after the chase overrides at inference), not the intent spread itself, times the fitted
+per-horizon scale."""
+
+import json
 
 import numpy as np
 import pytest
 import torch
 
+from halo_sport.fit_movement_spread import fit_scale
 from halo_sport.kscev import EngineConstants, Scene, Team
 from halo_sport.movement import (
     DEFAULT_CONFIG,
@@ -16,8 +20,10 @@ from halo_sport.movement import (
     PLAYER_FEATURES,
     BallPath,
     Contest,
+    CovarianceScale,
     MovementModel,
     Network,
+    file_sha256,
     knot_visibility,
     random_weights,
 )
@@ -190,3 +196,39 @@ def test_two_sigma_coverage_of_gaussian_samples_is_nominal():
     mean, sim = simulated_covariance(draws)
     np.testing.assert_allclose(sim, np.broadcast_to(cov + OBS_NOISE**2 * np.eye(2), sim.shape), atol=0.15)
     np.testing.assert_allclose(mean, 0.0, atol=0.1)
+
+
+def test_the_covariance_scale_multiplies_the_covariance_and_leaves_the_positions():
+    net = Network(random_weights(DEFAULT_CONFIG, seed=3), DEFAULT_CONFIG)
+    scale = CovarianceScale(np.array([1.0, 3.0]), np.array([0.5, 2.0]))
+    scene = _scene(9)
+    plain = MovementModel(net, CONSTS).futures(scene, [_path(scene)], covariance=True)[0]
+    scaled = MovementModel(net, CONSTS, scale).futures(scene, [_path(scene)], covariance=True)[0]
+    for t, factor in ((0.5, 0.5), (2.0, 1.25), (4.0, 2.0)):  # constant outside the knots, linear between them
+        np.testing.assert_allclose(scaled.covariance(t), factor * plain.covariance(t), rtol=1e-12)
+        np.testing.assert_array_equal(scaled.at(t).attackers.pos, plain.at(t).attackers.pos)
+        np.testing.assert_array_equal(scaled.at(t).defenders.pos, plain.at(t).defenders.pos)
+
+
+def test_a_spread_fitted_for_other_weights_is_refused(tmp_path):
+    weights = tmp_path / "w.npz"
+    np.savez(weights, config=json.dumps(DEFAULT_CONFIG), **random_weights(DEFAULT_CONFIG, seed=3))
+    spread = tmp_path / "spread.json"
+    spread.write_text(json.dumps({"weights_sha256": file_sha256(weights), "times": [1.0, 2.0], "scale": [0.8, 1.1]}))
+    model = MovementModel.load(weights, CONSTS, spread)
+    assert model.covariance_scale.at(1.5) == pytest.approx(0.95)
+    assert MovementModel.load(weights, CONSTS, None).covariance_scale is None
+    spread.write_text(json.dumps({"weights_sha256": "0" * 64, "times": [1.0], "scale": [1.0]}))
+    with pytest.raises(ValueError, match="fitted for weights"):
+        MovementModel.load(weights, CONSTS, spread)
+
+
+def test_the_fitted_scale_puts_the_nominal_share_inside_two_sigma():
+    rng = np.random.default_rng(0)
+    a = np.array([[2.0, 0.0], [1.0, 0.5]])
+    cov = a @ a.T
+    real = rng.normal(size=(40000, 2)) @ a.T * np.sqrt(3.0)  # the real spread is 3 times the reported covariance
+    m2 = np.einsum("ni,ij,nj->n", real, np.linalg.inv(cov), real)
+    c = fit_scale(m2)
+    assert c == pytest.approx(3.0, rel=0.03)
+    assert np.mean(m2 / c <= 4.0) == pytest.approx(COVERAGE_NOMINAL, abs=1e-3)
