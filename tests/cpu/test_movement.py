@@ -232,7 +232,7 @@ def test_contest_set_holds_the_receiver_and_the_defender_in_the_lane():
     placed = place_paths(ball.name, np.array([4]), scene.ball, np.array([55.0, 34.0]), CONSTS)
     out = evaluate_passes(scene, placed, np.array([ball.control]), CONSTS)
     contest = contest_players(
-        scene, placed.pos[0], out.samples, out.fail_weights[0], int(out.receiver[0]), int(out.arrival[0]), CONSTS
+        scene, placed.pos[0], out.samples, out.intercept[0], int(out.receiver[0]), int(out.arrival[0]), CONSTS
     )
     sides = {(c.side, c.index) for c in contest}
     assert (0, 1) in sides
