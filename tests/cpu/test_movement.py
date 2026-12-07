@@ -426,7 +426,7 @@ def test_pytorch_twin_matches_the_numpy_network(history):
         )
     )  # fmt: skip
     with torch.no_grad():
-        logp, *_ = tm.predict(net_t, w, torch.as_tensor(vis), 1, 0.0)
+        logp, *_ = tm.predict(net_t, w, torch.as_tensor(vis), torch.ones(1, dtype=torch.long), 0.0)
         feats_t = torch.cat([w.feats, w.hist], -1) if history else w.feats
         _, out = net_t(feats_t, w.mask, w.ball, w.path, torch.as_tensor(vis))
     scale = config["goal_scale"]

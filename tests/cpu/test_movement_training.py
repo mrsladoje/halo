@@ -28,7 +28,15 @@ from halo_sport.movement import (
     random_weights,
 )
 from halo_sport.movement_data import N_FUTURE, N_TOKENS
-from halo_sport.train_movement import EVENT_WEIGHT, TorchNet, Windows, horizon_loss, rollout_gaussian
+from halo_sport.train_movement import (
+    EVENT_WEIGHT,
+    TorchNet,
+    Windows,
+    horizon_loss,
+    rollout_gaussian,
+    torch_rollout,
+    torch_rollout_at,
+)
 from halo_sport.validate_movement import COVERAGE_NOMINAL, inside_two_sigma, simulated_covariance
 
 CONSTS = EngineConstants(reaction=0.0)
@@ -74,6 +82,33 @@ def _loss(net, w, vis, h: int, wta: bool = True, vel: float = 0.1, **kw) -> floa
     with torch.no_grad():
         total, *_ = horizon_loss(net, w, torch.full((len(w),), h), vis, 0.0, wta, vel, **kw)
     return float(total)
+
+
+@pytest.mark.parametrize(("run_through", "reaction", "shapes"), [(False, 0.0, 0), (True, 0.0, 0), (True, 0.3, 3)])
+def test_the_rollout_read_at_each_window_step_is_the_full_rollout_there(run_through, reaction, shapes):
+    """Each window's positions, velocities and gradients equal the full rollout's at that window's own step, in any
+    batch order, also with the row count rounded to a few sizes."""
+    g = torch.Generator().manual_seed(3)
+    b, n_knots = 7, 6
+    steps = torch.tensor([5, 0, 80, 23, 5, 61, 1])
+    pos = torch.rand(b, 3, 4, 2, generator=g, dtype=torch.float64) * 50
+    vel = torch.randn(b, 3, 4, 2, generator=g, dtype=torch.float64) * 3
+    goals = (pos + torch.randn(n_knots, b, 3, 4, 2, generator=g, dtype=torch.float64) * 8).requires_grad_()
+    effort = (0.3 + 0.7 * torch.rand(n_knots, b, 3, 4, generator=g, dtype=torch.float64)).requires_grad_()
+    kin = 3.0 + 5.0 * torch.rand(b, 1, 4, 3, generator=g, dtype=torch.float64)
+    chase = torch.rand(b, 3, 4, generator=g) < 0.2
+    args = (pos, vel, goals, effort, kin[..., 0], kin[..., 1], kin[..., 2], chase)
+    ps, vs = torch_rollout(*args, 80, reaction, run_through)
+    rows = torch.arange(b)
+    want_p, want_v = ps[steps, rows], vs[steps, rows]
+    got_p, got_v = torch_rollout_at(*args, steps, reaction, run_through, shapes=shapes)
+    torch.testing.assert_close(got_p, want_p, rtol=0, atol=0)
+    torch.testing.assert_close(got_v, want_v, rtol=0, atol=0)
+    weights = torch.randn(want_p.shape, generator=g, dtype=torch.float64)
+    want = torch.autograd.grad((want_p * weights).sum() + want_v.sum(), (goals, effort))
+    got = torch.autograd.grad((got_p * weights).sum() + got_v.sum(), (goals, effort))
+    for a, c in zip(got, want, strict=True):
+        torch.testing.assert_close(a, c, rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("wta", [True, False])
