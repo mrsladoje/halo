@@ -96,14 +96,17 @@ class TreeConstants:
     deflection_samples: int = 4
     interception_quantiles: int = 2
     contacts: ContactConstants = field(default_factory=ContactConstants)
+    # The clearance logit over ``clearance_features`` (intercept first); ``None``: no clearance branch.
+    clearance: tuple[float, float, float, float] | None = None
 
     @classmethod
     def fitted(cls, path: Path = FITTED) -> TreeConstants:
         """The fitted values under ``event_trees`` in ``constants.json``; the start values where none is fitted."""
         data = json.loads(path.read_text()).get("event_trees", {}) if path.exists() else {}
         contacts = ContactConstants(**data.pop("contacts", {}))
-        if "held" in data:
-            data["held"] = tuple(data["held"])
+        for key in ("held", "clearance"):
+            if key in data:
+                data[key] = tuple(data[key])
         return cls(contacts=contacts, **data)
 
 
@@ -111,6 +114,27 @@ def q_ctrl(speed, height, bouncing, tc: TreeConstants, consts: EngineConstants) 
     """The chance a defender who reaches the ball controls it, by ball speed and height (PRD §6.1)."""
     shape = replace(consts, control_speed_loss=tc.q_ctrl_speed_loss, control_floor=0.0)
     return control_chance(tc.q_ctrl_base, speed, height, bouncing, 0.0, shape)
+
+
+# A clearance reads the nearest attacker up to this distance; farther away he exerts no more pressure.
+CLEARANCE_PRESSURE_CAP = 10.0
+
+
+def clearance_features(x, y, height, nearest_attacker) -> np.ndarray:
+    """``(n, 3)``: per defender's reach at ``(x, y)`` (scene frame, he defends ``x = PITCH_X``), the distance to his
+    own goal, the ball height, and the distance of the nearest attacker capped at ``CLEARANCE_PRESSURE_CAP``."""
+    goal = np.hypot(PITCH_X - np.asarray(x, float), np.asarray(y, float) - GOAL_Y)
+    pressure = np.minimum(np.asarray(nearest_attacker, float), CLEARANCE_PRESSURE_CAP)
+    return np.stack([goal, np.asarray(height, float), pressure], -1)
+
+
+def clearance_chance(features: np.ndarray, tc: TreeConstants) -> np.ndarray:
+    """The chance a defender who reaches the ball first clears it out of play: ``sigmoid(b0 + b . features)``; 0
+    without a fitted clearance."""
+    if tc.clearance is None:
+        return np.zeros(len(features))
+    b = np.asarray(tc.clearance, float)
+    return 1.0 / (1.0 + np.exp(-(b[0] + features @ b[1:])))
 
 
 def held_share(speed, height, tc: TreeConstants) -> np.ndarray:
@@ -575,19 +599,29 @@ def _nearest(team: Team, points: np.ndarray) -> np.ndarray:
     return team.pos[np.argmin(d, axis=1)]
 
 
+def _nearest_distance(team: Team, point: np.ndarray) -> float:
+    """The distance from ``point`` to the nearest player of ``team`` (infinite without players)."""
+    return float(np.linalg.norm(team.pos - point, axis=1).min()) if len(team.pos) else math.inf
+
+
 @dataclass(frozen=True)
 class PassTrees:
     """The failure branches of the options of one ``pass_costs`` call.
 
-    Clean interceptions: equal-mass points with their times, masses and option (``clean_owner``). Per option, the
-    loose-ball masses (touched, miscontrolled, unclaimed) and its paths ``spans[j]`` in the shared ``race``: the
-    first ``deflection_samples`` paths are touched balls, the next as many heavy touches, the last the unclaimed ball.
+    Clean interceptions: equal-mass points with their times, masses and option (``clean_owner``); clearances out of
+    play: every interception sample with its mass and option (``clear_owner``). Per option, the loose-ball masses
+    (touched, miscontrolled, unclaimed) and its paths ``spans[j]`` in the shared ``race``: the first
+    ``deflection_samples`` paths are touched balls, the next as many heavy touches, the last the unclaimed ball.
     """
 
     clean_points: np.ndarray
     clean_times: np.ndarray
     clean_mass: np.ndarray
     clean_owner: np.ndarray
+    clear_points: np.ndarray
+    clear_times: np.ndarray
+    clear_mass: np.ndarray
+    clear_owner: np.ndarray
     loose_mass: list[tuple[float, float, float]]
     spans: list[tuple[int, int]]
     race: LooseBallRace
@@ -626,6 +660,12 @@ class EventTrees:
             mine = trees.clean_owner == j
             total = trees.clean_mass[mine].sum()
             cost = float(trees.clean_mass[mine] @ cost_clean[mine])
+            cleared = trees.clear_owner == j
+            for point, t, m in zip(
+                trees.clear_points[cleared], trees.clear_times[cleared], trees.clear_mass[cleared], strict=True
+            ):
+                cost += m * branch_costs.clearance_cost(future, point, float(t), consts, model)
+                total += m
             # The three loose-ball branches race in one: each path carries its branch's mass.
             loose = sum(trees.loose_mass[j])
             if loose > 1e-9:
@@ -644,6 +684,7 @@ class EventTrees:
         nodes = normal_nodes(n_def)
         samples = outcome.samples
         clean_pts, clean_t, clean_m, clean_owner = [], [], [], []
+        clear_pts, clear_t, clear_m, clear_owner = [np.zeros((0, 2))], [np.zeros(0)], [np.zeros(0)], [np.zeros(0, int)]
         balls, spans, branch_mass = [], [], []
         start_row = 0
         for j, row in enumerate(rows):
@@ -653,8 +694,25 @@ class EventTrees:
             speed = placed.speed[row, k_full]
             height = path[k_full, 2]
             q = q_ctrl(speed, height, placed.bouncing[row, k_full], tc, consts)
-            clean = w * q
-            touched = w * (1 - q)
+            # A defender who reaches the ball first clears it out of play, or else plays it as before.
+            hit = np.flatnonzero(w > 1e-9) if tc.clearance is not None else np.zeros(0, int)
+            c = np.zeros_like(w)
+            if len(hit):
+                t_hit = SAMPLE_TIMES[k_full[hit]]
+                nearest = np.array(
+                    [
+                        _nearest_distance(future.at(float(t)).attackers, path[k, :2])
+                        for t, k in zip(t_hit, k_full[hit], strict=True)
+                    ]
+                )
+                feats = clearance_features(path[k_full[hit], 0], path[k_full[hit], 1], height[hit], nearest)
+                c[hit] = clearance_chance(feats, tc)
+                clear_pts.append(path[k_full[hit], :2])
+                clear_t.append(t_hit)
+                clear_m.append(w[hit] * c[hit])
+                clear_owner.append(np.full(len(hit), j))
+            clean = w * (1 - c) * q
+            touched = w * (1 - c) * (1 - q)
             idx, m = quantile_points(clean, tc.interception_quantiles)
             clean_pts.append(path[k_full[idx], :2])
             clean_t.append(SAMPLE_TIMES[k_full[idx]])
@@ -711,6 +769,10 @@ class EventTrees:
             np.concatenate(clean_t),
             np.concatenate(clean_m),
             np.concatenate(clean_owner),
+            np.concatenate(clear_pts),
+            np.concatenate(clear_t),
+            np.concatenate(clear_m),
+            np.concatenate(clear_owner),
             branch_mass,
             spans,
             loose_ball_race(future, LooseBalls.concat(balls), consts),

@@ -29,11 +29,20 @@ from halo_sport import gate1a_movement as gm
 from halo_sport import tracking_data as td
 from halo_sport.ball_events import column_of, idsse_clock, idsse_events
 from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES, usable
-from halo_sport.event_trees import FITTED, EventTrees, LooseBallRace, PassTrees, ShotTree, TreeConstants
+from halo_sport.event_trees import (
+    FITTED,
+    EventTrees,
+    LooseBallRace,
+    PassTrees,
+    ShotTree,
+    TreeConstants,
+    clearance_features,
+)
 from halo_sport.fit_event_trees import idsse_shots, kick_row
 from halo_sport.kscev import (
     GOAL_Y,
     PITCH_X,
+    PITCH_Y,
     Engine,
     EngineConstants,
     Option,
@@ -122,9 +131,11 @@ def possessions(match_id: str, track: td.Tracking) -> list[Possession]:
 
 @dataclass(frozen=True)
 class FailedPass:
-    """A real unsuccessful pass and what followed it. ``intercepted``: a defender reached the playable ball first,
-    ``clean``: his team then kept it ``KEPT_S``. ``loose``: the ball stayed in play and nobody controlled it at once;
-    ``recovered_own``: our team had the next possession. ``None`` where the event does not take that branch."""
+    """A real unsuccessful pass and what followed it. ``intercepted``: a defender reached the playable ball first and
+    it stayed in play; ``clean``: his team then kept it ``KEPT_S``. ``loose``: the ball stayed in play and nobody
+    controlled it at once; ``recovered_own``: our team had the next possession. ``cleared``: after a defender's first
+    reach, whether the ball went out of play; ``contact``: the clearance features of that reach
+    (``clearance_features``). ``None`` where the event does not take that branch."""
 
     match_id: str
     frame: int
@@ -134,6 +145,8 @@ class FailedPass:
     clean: bool | None
     loose: bool
     recovered_own: bool | None
+    cleared: bool | None = None
+    contact: tuple[float, float, float] | None = None
 
 
 def _turned(xy: np.ndarray, sign: int) -> np.ndarray:
@@ -164,6 +177,25 @@ def first_reach(track: td.Tracking, start: int, end: int, team: int, sign: int, 
     return None
 
 
+def _on_pitch_until(track: td.Tracking, start: int, end: int) -> int:
+    """The last frame in ``start..end`` before the ball first leaves the pitch (``end`` when it stays on)."""
+    for f in range(start, min(end, len(track.ball) - 1) + 1):
+        x, y = track.ball[f, :2]
+        if x < 0 or x > PITCH_X or y < 0 or y > PITCH_Y:
+            return f - 1
+    return end
+
+
+def measured_contact(track: td.Tracking, f: int, team: int, sign: int) -> tuple[float, float, float]:
+    """``clearance_features`` of a reach by ``team`` at frame ``f``, its opponents attacking with ``sign``."""
+    ball = track.ball[f]
+    x, y = _turned(ball[:2], sign)
+    them = (track.team != team) & np.isfinite(track.pos[f, :, 0])
+    nearest = float(np.linalg.norm(track.pos[f, them] - ball[:2], axis=1).min()) if them.any() else np.inf
+    row = clearance_features(np.array([x]), np.array([y]), np.array([ball[2]]), np.array([nearest]))[0]
+    return tuple(float(v) for v in row)
+
+
 def kept_from(poss: list[Possession], k: int, team: int) -> int:
     """The last frame of the run of possessions from index ``k`` that ``team`` holds."""
     last = poss[k].frame_start
@@ -184,14 +216,30 @@ def failed_passes(match_id: str, track: td.Tracking) -> list[FailedPass]:
         if p.end_type != "pass" or p.pass_outcome != "unsuccessful" or i + 1 >= len(poss):
             continue
         nxt = poss[i + 1]
+        them = 1 - p.team
         if p.interruption_after in OUT_OF_PLAY:
-            out.append(FailedPass(match_id, p.frame_end, p.player, True, False, None, False, None))
+            last = _on_pitch_until(track, p.frame_end + 1, nxt.frame_start)
+            contact = first_reach(track, p.frame_end + 1, last, them, p.attack_sign, consts)
+            features = measured_contact(track, contact, them, p.attack_sign) if contact is not None else None
+            out.append(
+                FailedPass(
+                    match_id,
+                    p.frame_end,
+                    p.player,
+                    True,
+                    False,
+                    None,
+                    False,
+                    None,
+                    True if contact is not None else None,
+                    features,
+                )
+            )
             continue
         if p.interruption_after or (nxt.frame_start - p.frame_end) / track.fps > NEXT_WITHIN_S:
             continue
         if track.period[nxt.frame_start] != track.period[p.frame_end]:
             continue
-        them = 1 - p.team
         contact = first_reach(track, p.frame_end + 1, nxt.frame_start, them, p.attack_sign, consts)
         clean = None
         if contact is not None:
@@ -208,6 +256,8 @@ def failed_passes(match_id: str, track: td.Tracking) -> list[FailedPass]:
                 clean,
                 loose,
                 (nxt.team == p.team) if loose else None,
+                False if contact is not None else None,
+                measured_contact(track, contact, them, p.attack_sign) if contact is not None else None,
             )
         )
     return out
@@ -396,17 +446,23 @@ def _race_split(race: LooseBallRace) -> tuple[float, float, float, float]:
 
 def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
     """Option ``j``'s simulated shares: clean among interceptions, our recovery among loose balls in play, and out of
-    play among all failures."""
+    play (clearances included) among all failures. ``touched_exit`` is the chance a defender's reach ends out of play
+    through a touched ball, not a clearance (the clearance fit reads it)."""
     mine = trees.clean_owner == j
     clean = float(trees.clean_mass[mine].sum())
+    cleared = float(trees.clear_mass[trees.clear_owner == j].sum())
     touched, *_ = trees.loose_mass[j]
     loose = sum(trees.loose_mass[j])
-    us, them, _, out = _race_split(trees.race.rows(*trees.spans[j]))
-    total = clean + loose
+    lo, hi = trees.spans[j]
+    us, them, _, out = _race_split(trees.race.rows(lo, hi))
+    *_, touched_out = _race_split(trees.race.rows(lo, lo + (hi - lo - 1) // 2))
+    total = clean + cleared + loose
+    reached = clean + cleared + touched
     return {
         "clean_interception": clean / (clean + touched) if clean + touched > MIN_BRANCH else None,
         "loose_recovery_own": us / (us + them) if us + them > MIN_BRANCH else None,
-        "out_of_play_pass": out / total if total > MIN_BRANCH else None,
+        "out_of_play_pass": (out + cleared) / total if total > MIN_BRANCH else None,
+        "touched_exit": touched_out / reached if reached > MIN_BRANCH else None,
     }
 
 
@@ -634,6 +690,94 @@ def refit(pass_spec: str | None, shot_spec: str | None, workers: int) -> tuple[d
     return fitted, report
 
 
+# Nested feature sets of the clearance logit, by column of ``clearance_features``: the two-fold log loss picks one.
+CLEARANCE_MODELS = {
+    "constant": (),
+    "goal": (0,),
+    "goal+height": (0, 1),
+    "goal+height+pressure": (0, 1, 2),
+}
+
+
+def _clearance_nll(beta: np.ndarray, x: np.ndarray, y: np.ndarray, u: np.ndarray) -> float:
+    c = 1.0 / (1.0 + np.exp(-(x @ beta)))
+    p = np.clip(c + (1.0 - c) * u, 1e-9, 1 - 1e-9)
+    return float(-np.mean(y * np.log(p) + (1 - y) * np.log1p(-p)))
+
+
+def _fit_clearance_logit(x: np.ndarray, y: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """The maximum-likelihood logit of ``P(out) = c + (1 - c) u`` on standardized columns ``x`` (first column 1),
+    by damped Newton steps on a finite-difference Hessian."""
+    beta = np.zeros(x.shape[1])
+    beta[0] = np.log(max(y.mean(), 1e-3) / max(1 - y.mean(), 1e-3))
+
+    def grad(b: np.ndarray) -> np.ndarray:
+        c = 1.0 / (1.0 + np.exp(-(x @ b)))
+        p = np.clip(c + (1.0 - c) * u, 1e-9, 1 - 1e-9)
+        return -((y / p - (1 - y) / (1 - p)) * (1 - u) * c * (1 - c)) @ x / len(y)
+
+    for _ in range(100):
+        g = grad(beta)
+        h = np.stack([(grad(beta + 1e-5 * e) - g) / 1e-5 for e in np.eye(len(beta))])
+        step = np.linalg.solve(0.5 * (h + h.T) + 1e-6 * np.eye(len(beta)), g)
+        now = _clearance_nll(beta, x, y, u)
+        for scale in (1.0, 0.5, 0.25, 0.1, 0.01):
+            if _clearance_nll(beta - scale * step, x, y, u) <= now:
+                beta = beta - scale * step
+                break
+        if np.abs(step).max() < 1e-6:
+            break
+    return beta
+
+
+def fit_clearance(passes: list[tuple[dict, dict]]) -> tuple[tuple[float, float, float, float], dict]:
+    """The clearance logit of ``TreeConstants.clearance`` on the calibration contacts: every real failed pass a
+    defender reached first, out of play or not. The tree's own way out after a reach, a touched ball that leaves the
+    pitch (``touched_exit``, from trees without a clearance), stays in the likelihood, so the clearance takes only
+    the outs it misses. The feature set with the lowest two-fold log loss (folds by match) is refitted on all
+    contacts. Returns the logit over raw ``clearance_features`` and the report."""
+    rows = [(r, s) for r, s in passes if r["cleared"] is not None and s["touched_exit"] is not None]
+    feats = np.array([r["contact"] for r, _ in rows], float)
+    y = np.array([r["cleared"] for r, _ in rows], float)
+    u = np.array([s["touched_exit"] for _, s in rows], float)
+    matches = sorted({r["match_id"] for r, _ in rows})
+    fold = np.array([matches.index(r["match_id"]) % 2 for r, _ in rows])
+    mean, std = feats.mean(axis=0), feats.std(axis=0)
+
+    def design(cols: tuple[int, ...], idx: np.ndarray) -> np.ndarray:
+        return np.column_stack([np.ones(idx.sum()), ((feats[idx] - mean) / std)[:, list(cols)]])
+
+    scores = {}
+    for name, cols in CLEARANCE_MODELS.items():
+        loss = 0.0
+        for k in (0, 1):
+            train, test = fold != k, fold == k
+            beta = _fit_clearance_logit(design(cols, train), y[train], u[train])
+            loss += _clearance_nll(beta, design(cols, test), y[test], u[test]) * test.sum()
+        scores[name] = loss / len(y)
+    best = min(scores, key=scores.get)
+    cols = CLEARANCE_MODELS[best]
+    every = np.ones(len(y), bool)
+    beta = _fit_clearance_logit(design(cols, every), y, u)
+    raw = np.zeros(4)
+    raw[[1 + c for c in cols]] = beta[1:] / std[list(cols)]
+    raw[0] = beta[0] - float(raw[1:] @ mean)
+    c = 1.0 / (1.0 + np.exp(-(raw[0] + feats @ raw[1:])))
+    report = {
+        "contacts": len(y),
+        "cleared": int(y.sum()),
+        "matches": len(matches),
+        "two_fold_log_loss": scores,
+        "model": best,
+        "logit": raw.tolist(),
+        "mean_clearance": float(c.mean()),
+        "mean_touched_exit": float(u.mean()),
+        "fitted_out_share": float((c + (1 - c) * u).mean()),
+        "measured_out_share": float(y.mean()),
+    }
+    return tuple(float(v) for v in raw), report
+
+
 def _say(text: str) -> None:
     sys.stderr.write(f"{text}\n")
     sys.stderr.flush()
@@ -644,6 +788,9 @@ def main(argv=None) -> None:
     ap.add_argument("--future", help="future of the passes (learned, physics, constant_velocity, module:callable)")
     ap.add_argument("--shot-future", help="future of the IDSSE shots (constant_velocity, module:callable)")
     ap.add_argument("--refit", action="store_true", help="refit the contact constants on the shares first")
+    ap.add_argument(
+        "--fit-clearance", action="store_true", help="fit the clearance branch on the calibration contacts first"
+    )
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", type=Path, default=gm.OUT)
     args = ap.parse_args(argv)
@@ -656,6 +803,17 @@ def main(argv=None) -> None:
         data["event_trees"]["contacts"] = data["event_trees"].get("contacts", {}) | fitted
         FITTED.write_text(json.dumps(data, indent=1) + "\n")
         _say(f"refit contacts: {fitted} ({time.time() - start:.0f}s)")
+    if args.fit_clearance:
+        bare = replace(TreeConstants.fitted(), clearance=None)
+        with ProcessPoolExecutor(args.workers) as ex:
+            jobs = [(m, [bare], args.future) for m in td.SC_CALIBRATION]
+            contacts = [(r, s[0]) for rows in ex.map(_pass_job, jobs) for r, s in rows]
+        logit, report = fit_clearance(contacts)
+        (args.out / "clearance_fit.json").write_text(json.dumps(report, indent=1))
+        data = json.loads(FITTED.read_text())
+        data["event_trees"]["clearance"] = list(logit)
+        FITTED.write_text(json.dumps(data, indent=1) + "\n")
+        _say(f"clearance fit: {json.dumps(report)} ({time.time() - start:.0f}s)")
     tc = TreeConstants.fitted()
     passes, shots = simulate([tc], [tc], args.future, args.shot_future, args.workers)
     passes, shots = [(r, s[0]) for r, s in passes], [(r, s[0]) for r, s in shots]

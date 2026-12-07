@@ -76,6 +76,16 @@ def throw_in_cost(
     return float(cost_opp(future, r[None], np.array([time]), consts, model)[0])
 
 
+def clearance_cost(future: SceneFuture, point, time: float, consts: EngineConstants, model: ValueModel) -> float:
+    """A defender's clearance out of play from ``point``: the ball leaves over the nearest line he can reach, his own
+    goal line (our corner) or a side line (our throw-in level with the point)."""
+    x, y = np.asarray(point, float)
+    side_y = 0.0 if y < GOAL_Y else PITCH_Y
+    if PITCH_X - x < abs(side_y - y):
+        return corner_cost(consts)
+    return throw_in_cost(future, (x, side_y), time, True, consts, model)
+
+
 @dataclass(frozen=True)
 class RaceExit:
     """The share of a race where the ball leaves the pitch first.

@@ -6,7 +6,15 @@ import pytest
 
 from halo_sport import event_shares as es
 from halo_sport import tracking_data as td
-from halo_sport.event_trees import EventTrees, LooseBalls, ShotTree, TreeConstants, loose_ball_race
+from halo_sport.event_trees import (
+    EventTrees,
+    LooseBalls,
+    ShotTree,
+    TreeConstants,
+    clearance_chance,
+    clearance_features,
+    loose_ball_race,
+)
 from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, EngineConstants, Option, Scene, Team
 from halo_sport.scene_future import FrameFuture
 from halo_sport.validation_stats import wilson
@@ -146,6 +154,51 @@ def test_pass_shares_split_the_tree_masses():
     us, them = tree.race.p_us.sum(), tree.race.p_them.sum()
     assert got["loose_recovery_own"] == pytest.approx(us / (us + them))
     assert 0.0 <= got["out_of_play_pass"] <= 1.0
+
+
+def test_a_clearance_takes_its_share_of_the_reach_and_counts_as_out_of_play():
+    """The clearance takes ``c`` of each interception sample; the clean and touched parts keep their ratio, so the
+    clean share is unchanged, and the cleared mass is out of play."""
+    scene = Scene(
+        Team.build([(50.0, 34.0), (70.0, 34.0)]), Team.build([(60.0, 35.0), (100.0, 60.0), (104.0, GOAL_Y)], gk=2), 0
+    )
+    trees = es.RecordedTrees(TreeConstants())
+    Engine(EngineConstants(), trees=trees).label_option(scene, Option("ground", (70.0, 34.0)))
+    bare = EventTrees(TreeConstants()).pass_trees(*trees.pass_inputs[0])
+    clearing = TreeConstants(clearance=(-1.0, 0.0, 0.0, 0.0))
+    tree = EventTrees(clearing).pass_trees(*trees.pass_inputs[0])
+    c = 1.0 / (1.0 + np.exp(1.0))
+    w = bare.clean_mass.sum() + bare.loose_mass[0][0]
+    assert tree.clear_mass.sum() == pytest.approx(c * w)
+    assert tree.clean_mass.sum() == pytest.approx((1 - c) * bare.clean_mass.sum())
+    assert tree.loose_mass[0][0] == pytest.approx((1 - c) * bare.loose_mass[0][0])
+    got, before = es.pass_shares(tree), es.pass_shares(bare)
+    assert got["clean_interception"] == pytest.approx(before["clean_interception"])
+    assert got["out_of_play_pass"] > before["out_of_play_pass"]
+
+
+def test_the_clearance_fit_recovers_a_known_logit_and_keeps_the_touched_exits():
+    rng = np.random.default_rng(0)
+    n = 4000
+    goal = rng.uniform(5.0, 60.0, n)
+    feats = np.stack([goal, rng.uniform(0.0, 2.0, n), rng.uniform(0.5, 10.0, n)], -1)
+    truth = (1.0, -0.08, 0.0, 0.0)
+    c = clearance_chance(feats, TreeConstants(clearance=truth))
+    u = np.full(n, 0.1)
+    out = rng.random(n) < c + (1 - c) * u
+    passes = [
+        ({"cleared": bool(o), "contact": tuple(f), "match_id": f"m{i % 6}"}, {"touched_exit": 0.1})
+        for i, (o, f) in enumerate(zip(out, feats, strict=True))
+    ]
+    logit, report = es.fit_clearance(passes)
+    assert report["model"] in ("goal", "goal+height", "goal+height+pressure")
+    assert logit[0] == pytest.approx(1.0, abs=0.3) and logit[1] == pytest.approx(-0.08, abs=0.015)
+    assert report["fitted_out_share"] == pytest.approx(out.mean(), abs=0.01)
+
+
+def test_clearance_features_measure_from_the_defenders_own_goal():
+    f = clearance_features(np.array([PITCH_X - 3.0]), np.array([GOAL_Y + 4.0]), np.array([0.5]), np.array([30.0]))
+    np.testing.assert_allclose(f, [[5.0, 0.5, 10.0]])
 
 
 def test_a_block_over_the_goal_line_is_a_corner_share():
