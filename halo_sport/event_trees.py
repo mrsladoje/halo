@@ -53,7 +53,6 @@ from halo_sport.kscev import (
     ValueModel,
     _logistic,
     calibrated_p,
-    control_chance,
     evaluate_shots,
     execution_spread,
     in_own_box,
@@ -83,12 +82,11 @@ _erf = np.vectorize(math.erf)
 
 @dataclass(frozen=True)
 class TreeConstants:
-    """Event-tree constants. ``q_ctrl`` has the shape of the receiver control function with its own base and speed
-    loss; the held share is ``sigmoid(a + b (speed - 20) + c (height - 1))`` (start: 0.45 everywhere). Start values
-    are DEFAULT until ``fit_event_trees`` replaces them."""
+    """Event-tree constants. ``q_ctrl`` is ``sigmoid(a + b (speed - 10) + c (height - 1))`` (start: 0.75 everywhere);
+    the held share is ``sigmoid(a + b (speed - 20) + c (height - 1))`` (start: 0.45 everywhere). Start values are
+    DEFAULT until ``fit_event_trees`` replaces them."""
 
-    q_ctrl_base: float = 0.75
-    q_ctrl_speed_loss: float = 0.04
+    q_ctrl: tuple[float, float, float] = (math.log(0.75 / 0.25), 0.0, 0.0)
     held: tuple[float, float, float] = (math.log(0.45 / 0.55), 0.0, 0.0)
     t_up: float = 0.9
     # PRD DEFAULT is 8 samples and 4 quantiles; one 8-option decision breaks the 20 ms target, so the §6.1 cut order
@@ -104,16 +102,17 @@ class TreeConstants:
         """The fitted values under ``event_trees`` in ``constants.json``; the start values where none is fitted."""
         data = json.loads(path.read_text()).get("event_trees", {}) if path.exists() else {}
         contacts = ContactConstants(**data.pop("contacts", {}))
-        for key in ("held", "clearance"):
+        for key in ("q_ctrl", "held", "clearance"):
             if key in data:
                 data[key] = tuple(data[key])
         return cls(contacts=contacts, **data)
 
 
-def q_ctrl(speed, height, bouncing, tc: TreeConstants, consts: EngineConstants) -> np.ndarray:
-    """The chance a defender who reaches the ball controls it, by ball speed and height (PRD §6.1)."""
-    shape = replace(consts, control_speed_loss=tc.q_ctrl_speed_loss, control_floor=0.0)
-    return control_chance(tc.q_ctrl_base, speed, height, bouncing, 0.0, shape)
+def q_ctrl(speed, height, tc: TreeConstants) -> np.ndarray:
+    """The chance a defender who touches the ball first controls it: his team keeps it ``KEPT_S`` (PRD §6.1)."""
+    a, b, c = tc.q_ctrl
+    z = a + b * (np.asarray(speed, float) - 10.0) + c * (np.asarray(height, float) - 1.0)
+    return 1.0 / (1.0 + np.exp(-z))
 
 
 # A clearance reads the nearest attacker up to this distance; farther away he exerts no more pressure.
@@ -693,7 +692,7 @@ class EventTrees:
             k_full = samples
             speed = placed.speed[row, k_full]
             height = path[k_full, 2]
-            q = q_ctrl(speed, height, placed.bouncing[row, k_full], tc, consts)
+            q = q_ctrl(speed, height, tc)
             # A defender who reaches the ball first clears it out of play, or else plays it as before.
             hit = np.flatnonzero(w > 1e-9) if tc.clearance is not None else np.zeros(0, int)
             c = np.zeros_like(w)

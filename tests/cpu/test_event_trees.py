@@ -104,8 +104,8 @@ def test_touched_pass_recovered_by_us_costs_less_than_a_clean_interception():
         def_gk=2,
     )
     option = Option("ground", (45.0, 34.0))
-    clean = tree_engine(tc=TreeConstants(q_ctrl_base=1.0)).label_option(scene, option)
-    touched = tree_engine(tc=TreeConstants(q_ctrl_base=0.0)).label_option(scene, option)
+    clean = tree_engine(tc=TreeConstants(q_ctrl=(50.0, 0.0, 0.0))).label_option(scene, option)
+    touched = tree_engine(tc=TreeConstants(q_ctrl=(-50.0, 0.0, 0.0))).label_option(scene, option)
     assert clean.p == pytest.approx(touched.p)
     assert clean.c > 0.3
     assert touched.c < clean.c
@@ -254,11 +254,11 @@ def test_deflection_table_matches_direct_integration():
 def test_fitted_tree_constants_load_from_the_constants_file(tmp_path):
     path = tmp_path / "constants.json"
     path.write_text(
-        '{"reaction": 0.0, "event_trees": {"q_ctrl_base": 0.8, "held": [-0.5, -0.1, -0.4], '
+        '{"reaction": 0.0, "event_trees": {"q_ctrl": [1.4, 0.0, 0.0], "held": [-0.5, -0.1, -0.4], '
         '"contacts": {"parry_lambda": 0.2}}}'
     )
     tc = TreeConstants.fitted(path)
-    assert tc.q_ctrl_base == 0.8 and tc.held == (-0.5, -0.1, -0.4)
+    assert tc.q_ctrl == (1.4, 0.0, 0.0) and tc.held == (-0.5, -0.1, -0.4)
     assert tc.contacts.parry_lambda == 0.2
     assert tc.contacts.block_restitution == ContactConstants().block_restitution
     assert tc.t_up == TreeConstants().t_up
