@@ -19,16 +19,54 @@ from halo_sport.kscev import (
     EngineConstants,
     Scene,
     ValueModel,
+    attackers_out_of_position_scenes,
     turnover_costs,
     xt_at,
+    xt_cell,
     xt_opp_at,
 )
-from halo_sport.scene_future import SceneFuture, prefetch_times
+from halo_sport.scene_future import SceneFuture, prefetch_each, prefetch_times
 
 # A goal kick is taken from the goal area; 5.5 m is its depth.
 GOAL_AREA_DEPTH = 5.5
 RACE_KINDS = ("pass", "shot")
 EXIT_LINES = ("goal", "own_goal", "side")
+
+
+def cost_opp_multi(
+    futures: list[SceneFuture], points: np.ndarray, times: np.ndarray, consts: EngineConstants, model: ValueModel
+) -> np.ndarray:
+    """Batched ``cost_opp`` across ``m`` points, each with its own ``futures[j]`` and ``times[j]``, in ONE
+    ``reach_time_pairs`` call across all unique resolved scenes."""
+    pts = np.asarray(points, float).reshape(-1, 2)
+    m = len(pts)
+    if m == 0:
+        return np.zeros(0, float)
+    ts = np.asarray(times, float)
+    # Deduplicate (future, t) -> resolved Scene object (and further deduplicate identical Scene objects by id)
+    ft_to_scene: dict[tuple[int, float], Scene] = {}
+    scene_map: dict[int, int] = {}
+    scenes: list[Scene] = []
+    scene_idx = np.empty(m, int)
+    for j in range(m):
+        f = futures[j]
+        t = float(ts[j])
+        ft_key = (id(f), t)
+        sc = ft_to_scene.get(ft_key)
+        if sc is None:
+            sc = f.at(t)
+            ft_to_scene[ft_key] = sc
+        sid = id(sc)
+        idx = scene_map.get(sid)
+        if idx is None:
+            idx = len(scenes)
+            scene_map[sid] = idx
+            scenes.append(sc)
+        scene_idx[j] = idx
+    out = attackers_out_of_position_scenes(scenes, scene_idx, pts, consts)
+    ix, iy = xt_cell(PITCH_X - pts[:, 0], PITCH_Y - pts[:, 1])
+    c = 100.0 * model.xt[ix, iy] * np.exp(consts.beta_c * out) / model.z_c[ix, iy]
+    return np.minimum(consts.value_cap, c)
 
 
 def cost_opp(
@@ -38,17 +76,12 @@ def cost_opp(
     its own time ``(m,)``, with the players of ``future.at(t)``. Points whose times give the same scene object are
     costed in one batch (each point's cost depends on its own point and scene only)."""
     pts = np.asarray(points, float).reshape(-1, 2)
-    ts = np.broadcast_to(np.asarray(times, float), (len(pts),))
-    out = np.zeros(len(pts))
-    by_scene: dict[int, tuple[Scene, list[float]]] = {}
+    m = len(pts)
+    if m == 0:
+        return np.zeros(0, float)
+    ts = np.broadcast_to(np.asarray(times, float), (m,))
     prefetch_times(future, np.unique(ts))
-    for t in np.unique(ts):
-        scene = future.at(float(t))
-        by_scene.setdefault(id(scene), (scene, []))[1].append(float(t))
-    for scene, group in by_scene.values():
-        rows = np.isin(ts, group)
-        out[rows] = turnover_costs(scene, pts[rows], consts, model)
-    return out
+    return cost_opp_multi([future] * m, pts, ts, consts, model)
 
 
 def goal_kick_cost(model: ValueModel, spot: tuple[float, float] | None = None) -> float:

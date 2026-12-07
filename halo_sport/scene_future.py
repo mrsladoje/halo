@@ -10,6 +10,7 @@ implements ``SceneFuture``; the two simple futures here are the fallbacks and ba
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Protocol, runtime_checkable
 
@@ -47,12 +48,16 @@ def prefetch_each(futures, times) -> None:
     pairs: dict[int, tuple[BatchedFuture, list[np.ndarray]]] = {}
     for f, ts in zip(futures, times, strict=True):
         if isinstance(f, BatchedFuture):
-            pairs.setdefault(id(f), (f, []))[1].append(np.ravel(np.asarray(ts, float)))
+            arr = np.ravel(np.asarray(ts, float))
+            if len(arr):
+                pairs.setdefault(id(f), (f, []))[1].append(arr)
+    if not pairs:
+        return
     by_class: dict[type, tuple[list, list]] = {}
     for f, ts in pairs.values():
         fs, tss = by_class.setdefault(type(f), ([], []))
         fs.append(f)
-        tss.append(np.unique(np.concatenate(ts)))
+        tss.append(ts[0] if len(ts) == 1 else np.concatenate(ts))
     for cls, (fs, tss) in by_class.items():
         cls.prefetch_batch(fs, tss)
 
@@ -85,15 +90,20 @@ class GridFuture:
     blends: dict[tuple[float, float], Scene] = field(default_factory=dict, repr=False)
 
     def at(self, t: float) -> Scene:
-        lo, hi, w = (float(v) for v in tree_grid_bracket(t))
+        x = round((t if t > 0.0 else 0.0) * TREE_TIMES_PER_S, 6)
+        k = math.floor(x)
+        w = x - k
+        lo = k / TREE_TIMES_PER_S
         if w == 0.0:
             return self.future.at(lo)
-        if (lo, w) not in self.blends:
-            a, b = self.future.at(lo), self.future.at(hi)
-            self.blends[lo, w] = replace(
-                a, attackers=_blend(a.attackers, b.attackers, w), defenders=_blend(a.defenders, b.defenders, w)
-            )
-        return self.blends[lo, w]
+        key = (lo, w)
+        hit = self.blends.get(key)
+        if hit is None:
+            a = self.future.at(lo)
+            b = self.future.at((k + 1) / TREE_TIMES_PER_S)
+            hit = replace(a, attackers=_blend(a.attackers, b.attackers, w), defenders=_blend(a.defenders, b.defenders, w))
+            self.blends[key] = hit
+        return hit
 
     @classmethod
     def prefetch_batch(cls, futures: list[GridFuture], times: list[np.ndarray]) -> None:
