@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -294,12 +295,17 @@ def kinematic_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT):
     return p_new, v_new
 
 
-def rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0, start: int = 0):
+def rollout(
+    pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0, start: int = 0,
+    chase_goal=None, chase_until=None,
+):  # fmt: skip
     """Positions and velocities ``(n_steps + 1, *pos.shape)`` every ``DT`` from the state ``pos``, ``vel`` at step
     ``start`` (0: the frame), so a rollout extends from its last state.
 
     ``goals`` ``(n_knots, ..., 2)`` and ``effort`` ``(n_knots, ...)`` per knot. For ``reaction`` seconds every player
-    drifts with his frame velocity.
+    drifts with his frame velocity. Without ``chase_until`` a ``chase`` player runs through ``goals`` for the whole
+    rollout; with it he runs at full effort to ``chase_goal`` while the time is below his ``chase_until`` and follows
+    ``goals`` and ``effort`` from then on.
     """
     p = np.array(pos, float)
     v = np.array(vel, float)
@@ -310,7 +316,12 @@ def rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reacti
             p = p + v * DT
         else:
             k = knot[s]
-            p, v = kinematic_step(p, v, goals[k], effort[k], vmax, acc, dec, chase)
+            goal, eff, chasing = goals[k], effort[k], chase
+            if chase_until is not None:
+                chasing = chase & (s * DT < chase_until)
+                goal = np.where(chasing[..., None], chase_goal, goal)
+                eff = np.where(chasing, 1.0, eff)
+            p, v = kinematic_step(p, v, goal, eff, vmax, acc, dec, chasing)
         ps.append(p)
         vs.append(v)
     return np.stack(ps), np.stack(vs)
@@ -597,11 +608,13 @@ def file_sha256(path: Path) -> str:
 
 @dataclass(frozen=True)
 class Contest:
-    """A contest player: ``side`` 0 attackers, 1 defenders; he chases ``point`` at full effort."""
+    """A contest player: ``side`` 0 attackers, 1 defenders; he chases ``point`` at full effort until ``until`` s (the
+    ball's time there), then follows his own intents."""
 
     side: int
     index: int
     point: tuple[float, float]
+    until: float = math.inf
 
 
 class PlannedFuture:
@@ -617,7 +630,7 @@ class PlannedFuture:
         self.consts = consts
         self.track_pos = pos
         self.track_vel = vel
-        self.plan = plan  # (goal (K, n, 2), effort (K, n), chase (n,)): rolls the tracks on past their end
+        self.plan = plan  # (goal, effort, chase, chase_goal, chase_until) of one future: rolls the tracks on
         self.mixture: tuple | None = None  # (mode tracks (M, P, S + 1, n, 2) at the sigma points, prob (M,))
         self.covariance_scale: CovarianceScale | None = None
         self._cache: dict[float, Scene] = {}
@@ -671,10 +684,11 @@ class PlannedFuture:
         have = len(self.track_pos) - 1
         if t > have * DT + 1e-9:
             team = _joint_team(self.scene)
-            goal, effort, chase = self.plan
+            goal, effort, chase, chase_goal, chase_until = self.plan
             p, v = rollout(
                 self.track_pos[-1], self.track_vel[-1], goal, effort, team.top_speed, team.max_acc, team.max_dec,
                 chase, int(np.ceil(t / DT - 1e-9)) + 1 - have, self.consts.reaction, start=have,
+                chase_goal=chase_goal, chase_until=chase_until,
             )  # fmt: skip
             self.track_pos = np.concatenate([self.track_pos, p[1:]])
             self.track_vel = np.concatenate([self.track_vel, v[1:]])
@@ -695,9 +709,11 @@ def plan_futures(
     chase: np.ndarray,
     consts: EngineConstants,
     t_max: float = HORIZON_END,
+    chase_goal: np.ndarray | None = None,
+    chase_until: np.ndarray | None = None,
 ) -> list[PlannedFuture]:
     """Roll out ``B`` futures of one scene in one batch: ``goal (B, K, n, 2)``, ``effort (B, K, n)``, ``chase
-    (B, n)``."""
+    (B, n)``, and optionally ``chase_goal (B, n, 2)`` and ``chase_until (B, n)`` (``rollout``)."""
     team = _joint_team(scene)
     n_steps = max(int(np.ceil(t_max / DT - 1e-9)), 1) + 1
     p, v = rollout(
@@ -711,8 +727,16 @@ def plan_futures(
         chase,
         n_steps,
         consts.reaction,
+        chase_goal=chase_goal,
+        chase_until=chase_until,
     )
-    return [PlannedFuture(scene, p[:, b], v[:, b], (goal[b], effort[b], chase[b]), consts) for b in range(len(goal))]
+    return [
+        PlannedFuture(
+            scene, p[:, b], v[:, b],
+            (goal[b], effort[b], chase[b], *(None if x is None else x[b] for x in (chase_goal, chase_until))), consts,
+        )
+        for b in range(len(goal))
+    ]  # fmt: skip
 
 
 def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
@@ -812,16 +836,23 @@ def _drift_point(team: Team, who: np.ndarray, t: np.ndarray, reaction: float) ->
 
 
 def _contest_arrays(scene: Scene, goal, effort, contest: list[Contest] | None):
-    """Override the intents of the contest players with their chase points at full effort."""
-    goal = np.array(goal, float)
-    effort = np.array(effort, float)
-    chase = np.zeros(goal.shape[1], bool)
+    """The plan of one future: the intents, and each contest player's chase point and end time."""
+    n = np.shape(goal)[1]
+    chase = np.zeros(n, bool)
+    chase_goal = np.zeros((n, 2))
+    chase_until = np.zeros(n)
     for c in contest or []:
         i = c.index + (len(scene.attackers) if c.side == 1 else 0)
-        goal[:, i] = c.point
-        effort[:, i] = 1.0
         chase[i] = True
-    return goal, effort, chase
+        chase_goal[i] = c.point
+        chase_until[i] = c.until
+    return np.asarray(goal, float), np.asarray(effort, float), chase, chase_goal, chase_until
+
+
+def _plan_batch(scene: Scene, plans: list[tuple], consts: EngineConstants, t_max: float) -> list[PlannedFuture]:
+    """``plan_futures`` of the ``_contest_arrays`` plans of one scene."""
+    goal, effort, chase, chase_goal, chase_until = (np.stack([x[j] for x in plans]) for j in range(5))
+    return plan_futures(scene, goal, effort, chase, consts, t_max, chase_goal, chase_until)
 
 
 class MovementModel:
@@ -876,13 +907,8 @@ class MovementModel:
         encoded = encoded or self.encode(scene, context)
         contests = contests or [None] * len(paths)
         intents = self.intents(encoded, paths)
-        goals, efforts, chases = [], [], []
-        for it, contest in zip(intents, contests, strict=True):
-            g, e, c = _contest_arrays(scene, *_pick(it, draw), contest)
-            goals.append(g)
-            efforts.append(e)
-            chases.append(c)
-        futures = plan_futures(scene, np.stack(goals), np.stack(efforts), np.stack(chases), self.consts, t_max)
+        plans = [_contest_arrays(scene, *_pick(it, draw), c) for it, c in zip(intents, contests, strict=True)]
+        futures = _plan_batch(scene, plans, self.consts, t_max)
         if covariance:
             for f, it, contest in zip(futures, intents, contests, strict=True):
                 runs = [
@@ -890,9 +916,7 @@ class MovementModel:
                     for m in range(N_MODES)
                     for z in SIGMA_POINTS
                 ]
-                rolled = plan_futures(
-                    scene, *(np.stack([x[j] for x in runs]) for j in range(3)), self.consts, max(t_max, HORIZON_END)
-                )
+                rolled = _plan_batch(scene, runs, self.consts, max(t_max, HORIZON_END))
                 tracks = np.stack([r.track_pos for r in rolled])
                 f.mixture = (tracks.reshape(N_MODES, len(SIGMA_POINTS), *tracks.shape[1:]), it.prob)
                 f.covariance_scale = self.covariance_scale
@@ -911,7 +935,7 @@ class MovementModel:
         draw."""
         it = self.intents(self.encode(scene, context), [path])[0]
         runs = [_contest_arrays(scene, *_pick(it, d), contest) for d in draws]
-        return plan_futures(scene, *(np.stack([x[j] for x in runs]) for j in range(3)), self.consts, t_max)
+        return _plan_batch(scene, runs, self.consts, t_max)
 
     def future(self, scene: Scene, path: BallPath, **kwargs) -> PlannedFuture:
         contest = kwargs.pop("contest", None)
@@ -986,7 +1010,7 @@ class CalibratedPhysics:
             for t, slot in ((scene.attackers, context.att_slot), (scene.defenders, context.def_slot))
         ])  # fmt: skip
         n_att = len(scene.attackers)
-        goals, efforts, chases = [], [], []
+        plans = []
         for path, contest in zip(paths, contests, strict=True):
             per_knot, effort = [], []
             for t_k, t_end in zip(KNOTS, ends, strict=True):
@@ -998,12 +1022,8 @@ class CalibratedPhysics:
                 per_knot.append(g)
                 need = np.linalg.norm(g - team.pos, axis=1) / (t_end * team.top_speed)
                 effort.append(np.clip(need, 0.05, 1.0))
-            g, e, c = _contest_arrays(scene, np.stack(per_knot), np.stack(effort), contest)
-            goals.append(g)
-            efforts.append(e)
-            chases.append(c)
-        return plan_futures(scene, np.stack(goals), np.stack(efforts), np.stack(chases), consts or EngineConstants(),
-                            t_max)  # fmt: skip
+            plans.append(_contest_arrays(scene, np.stack(per_knot), np.stack(effort), contest))
+        return _plan_batch(scene, plans, consts or EngineConstants(), t_max)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1022,8 +1042,10 @@ def contest_players(
     share: float = CONTEST_SHARE,
 ) -> list[Contest]:
     """The receiver plus every defender with at least ``share`` of the interception mass or of the "arrives first"
-    contest at the arrival point, each with the point he chases (the receiver: the arrival point; a defender: the
-    path point that carries most of his interception mass, or the arrival point when his contest there is larger).
+    contest at the arrival point, each with the point he chases and the ball's time there, after which he follows his
+    own intents (the receiver: the arrival point; a defender: of the path points up to the arrival he reaches before
+    the ball, the arrival point when his contest there is larger, else the one that carries most of his interception
+    mass). A defender who reaches no path point before the ball does not chase.
 
     ``path`` ``(N_SAMPLES, 3)`` and ``samples`` are the ones ``evaluate_passes`` used, and ``intercept`` its chance
     that a defender is first to the ball at each sample (``PassOutcome.intercept``): a defender's interception share is
@@ -1049,10 +1071,15 @@ def contest_players(
     inter_share = owned.sum(axis=1) / total_int if total_int > 1e-12 else np.zeros(len(dfn))
     t_rec = float(reach_time(_single(scene.attackers, receiver), arr_xy[None], consts.reaction)[0, 0])
     first_share = (1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)) * playable[:, k_arr]
-    out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])))]
-    for d in np.flatnonzero((inter_share >= share) | (first_share >= share)):
-        point = arr_xy if first_share[d] >= inter_share[d] else xy[int(np.argmax(owned[d]))]
-        out.append(Contest(1, int(d), (float(point[0]), float(point[1]))))
+    ahead = playable & (t_def <= t_ball[None])
+    ahead[:, k_arr + 1 :] = False
+    out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])), float(t_ball[k_arr]))]
+    for d in np.flatnonzero(((inter_share >= share) | (first_share >= share)) & ahead.any(axis=1)):
+        if first_share[d] >= inter_share[d] and ahead[d, k_arr]:
+            k = k_arr
+        else:
+            k = int(np.argmax(np.where(ahead[d], owned[d] + 1e-12 * chance[d], -1.0)))
+        out.append(Contest(1, int(d), (float(xy[k, 0]), float(xy[k, 1])), float(t_ball[k])))
     return out
 
 

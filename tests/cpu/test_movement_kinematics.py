@@ -8,12 +8,14 @@ from halo_sport import movement as mv
 from halo_sport.kscev import (
     BALL_TYPES,
     PITCH_X,
+    SAMPLE_TIMES,
     EngineConstants,
     Scene,
     Team,
     evaluate_passes,
     in_own_box,
     place_paths,
+    reach_time,
 )
 from halo_sport.movement import (
     DT,
@@ -111,17 +113,62 @@ def _contest(defenders, ball_name: str, weights: str = "intercept"):
 
 def test_contest_players_split_the_interception_mass_not_the_loose_ball_mass():
     """A defender in the lane takes the interceptions; one 8 m behind the receiver only collects the loose-ball and
-    miscontrol mass at the arrival, which the normalized failure weights would hand him."""
-    lane_and_far = [(43.0, 42.0), (63.0, 36.0), (100.0, 34.0)]
+    miscontrol mass at the arrival, which the normalized failure weights would hand him. He reaches no path point
+    before the ball, so he does not chase under either weights."""
+    lane_and_far = [(43.0, 38.0), (63.0, 36.0), (100.0, 34.0)]
     found, _ = _contest(lane_and_far, "driven")
     assert (1, 0) in found and (1, 1) not in found
-    assert (1, 1) in _contest(lane_and_far, "driven", "fail_weights")[0]
+    assert (1, 1) not in _contest(lane_and_far, "driven", "fail_weights")[0]
 
 
-def test_a_lone_interceptor_is_chased_however_small_the_interception_chance():
+def test_a_lone_late_defender_does_not_chase():
+    """A lone defender holds the whole (small) interception share but reaches no path point before the ball."""
     found, out = _contest([(66.0, 36.0), (100.0, 34.0)], "ground")
     assert out.intercept[0].sum() < 0.1
-    assert (1, 0) in found
+    assert (1, 0) not in found
+
+
+def test_no_defender_targets_a_point_the_ball_has_passed():
+    """Every chasing defender reaches his point before the ball does, and stops chasing when the ball gets there."""
+    rng = np.random.default_rng(4)
+    consts = EngineConstants(reaction=0.0)
+    chased = 0
+    for _ in range(40):
+        att = Team.build(rng.uniform((20, 10), (85, 58), (4, 2)), rng.normal(0, 2, (4, 2)), consts=consts)
+        dfn = Team.build(rng.uniform((20, 10), (85, 58), (5, 2)), rng.normal(0, 2, (5, 2)), consts=consts)
+        scene = Scene(att, dfn, 0)
+        ball = BALL_TYPES[("ground", "driven", "lofted:chip", "lofted:long")[int(rng.integers(4))]]
+        aim = att.pos[1 + int(rng.integers(3))]
+        placed = place_paths(ball.name, np.array([4]), scene.ball, aim, consts)
+        out = evaluate_passes(scene, placed, np.array([ball.control]), consts)
+        if out.receiver[0] < 0:
+            continue
+        contest = contest_players(
+            scene, placed.pos[0], out.samples, out.intercept[0], int(out.receiver[0]), int(out.arrival[0]), consts
+        )
+        t_arrival = float(SAMPLE_TIMES[out.arrival[0]])
+        for c in contest:
+            assert c.until <= t_arrival + 1e-9
+            if c.side == 1:
+                chased += 1
+                t_reach = reach_time(dfn, np.array([c.point]), consts.reaction)[c.index, 0]
+                assert t_reach <= c.until + 1e-9
+    assert chased >= 5
+
+
+def test_a_chaser_follows_his_own_intent_once_the_ball_has_passed_his_point():
+    consts = EngineConstants(reaction=0.0)
+    scene = Scene(_team([[40.0, 34.0]], [[0.0, 0.0]]), _team([[50.0, 40.0]], [[0.0, 0.0]]), 0)
+    goal = np.zeros((1, len(KNOTS), 2, 2))
+    goal[..., 0, :] = (40.0, 34.0)
+    goal[..., 1, :] = (50.0, 60.0)  # his own intent: 20 m away from the chase point's side
+    args = (scene, goal, np.ones((1, len(KNOTS), 2)), np.array([[False, True]]), consts, 4.0)
+    point = np.array([[[0.0, 0.0], [50.0, 36.0]]])
+    stays = plan_futures(*args, point, np.array([[0.0, np.inf]]))[0]
+    leaves = plan_futures(*args, point, np.array([[0.0, 1.0]]))[0]
+    np.testing.assert_allclose(stays.raw(3.0)[0][1], (50.0, 36.0), atol=1e-6)  # without an end he parks on it
+    np.testing.assert_allclose(leaves.raw(0.9)[0][1], stays.raw(0.9)[0][1])  # the same chase up to the end
+    assert leaves.raw(3.0)[0][1, 1] > 40.0  # then he heads for his own goal
 
 
 def test_a_player_leaving_a_reach_correction_moves_at_the_velocity_of_his_checked_positions():
