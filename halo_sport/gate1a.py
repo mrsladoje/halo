@@ -65,11 +65,12 @@ def load_passes(matches) -> list[td.RealPass]:
     return out
 
 
-def group_kinematics() -> tuple[dict[str, tuple[float, float, float]], dict]:
-    """Position-group means of the per-player IDSSE kinematics (and the overall mean under ``""``)."""
+def group_kinematics(matches=td.IDSSE_MATCHES) -> tuple[dict[str, tuple[float, float, float]], dict]:
+    """Position-group means of the per-player kinematics of the IDSSE ``matches`` (and the overall mean under
+    ``""``)."""
     per_group: dict[str, list[tuple[float, float, float]]] = {}
     players = 0
-    for m in td.IDSSE_MATCHES:
+    for m in matches:
         tr = td.idsse_tracking(m)
         group = dict(zip(tr.player_ids.tolist(), tr.group.tolist(), strict=True))
         for pid, k in td.player_kinematics(tr).items():

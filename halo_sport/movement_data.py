@@ -18,6 +18,7 @@ from functools import partial
 
 import numpy as np
 
+from halo_sport import gate1a
 from halo_sport import tracking_data as td
 from halo_sport.kscev import PITCH_X, PITCH_Y, EngineConstants, Scene, Team
 from halo_sport.movement import (
@@ -55,6 +56,7 @@ SC2019_GROUP = {
     "LM": "wide", "RM": "wide", "LW": "wide", "RW": "wide", "CF": "forward", "LF": "forward", "RF": "forward",
 }  # fmt: skip
 VAL_MATCHES = [IDSSE_VAL, SC_VAL]
+KINEMATICS = FITTED / "movement_kinematics.json"
 
 HZ = 10.0
 ANCHOR_STEP = 2  # frames at 10 Hz: an anchor every 0.2 s
@@ -359,9 +361,32 @@ def slot_offsets(m: Match10, lpt: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return out, used
 
 
+def check_match_lists(train, val) -> None:
+    """Raise when a training and a validation list share a match, or when either holds a development or held-out
+    match: the movement model never fits or selects on those."""
+    shared = set(train) & set(val)
+    if shared:
+        raise ValueError(f"matches {sorted(shared)} are in both the training and the validation lists")
+    banned = (set(train) | set(val)) & (set(td.SC_DEVELOPMENT) | set(td.SC_HELD_OUT))
+    if banned:
+        raise ValueError(f"matches {sorted(banned)} are development or held-out matches; use calibration matches")
+
+
+def fit_kinematics() -> dict:
+    """Position-group kinematic priors from the IDSSE training matches only (no validation match), written to
+    ``KINEMATICS``."""
+    matches = [m for m in td.IDSSE_MATCHES if m in TRAIN_MATCHES]
+    means, report = gate1a.group_kinematics(matches)
+    fit = {"matches": matches, "group_kinematics": {g: list(v) for g, v in means.items()}, "groups": report}
+    KINEMATICS.write_text(json.dumps(fit, indent=1) + "\n")
+    return fit
+
+
 def group_kinematics() -> dict[str, tuple[float, float, float]]:
-    with (FITTED / "constants.json").open() as f:
-        return {k: tuple(v) for k, v in json.load(f)["group_kinematics"].items()}
+    """The movement model's kinematic priors (``fit_kinematics``); refuses a file fitted on a validation match."""
+    fit = json.loads(KINEMATICS.read_text())
+    check_match_lists(fit["matches"], VAL_MATCHES)
+    return {k: tuple(v) for k, v in fit["group_kinematics"].items()}
 
 
 def _team(xy: np.ndarray, vel: np.ndarray, kin: np.ndarray, is_gk: np.ndarray) -> Team:
