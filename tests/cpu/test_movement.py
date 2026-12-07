@@ -204,6 +204,19 @@ def test_pytorch_twin_matches_the_numpy_kinematics(run_through):
     assert np.abs(v_t.numpy() - v_np).max() <= 1e-4
 
 
+def test_a_run_through_player_never_overshoots_an_early_knot_goal():
+    """Goals he could reach early: a run-through player paces to reach each one at its knot's end and never passes
+    it (an overshoot turns him back, and the turn's 1/distance term blew the training gradients up to inf)."""
+    pos = np.array([[30.0, 34.0]])
+    goals = np.array([[[30.0 + 3.0 * end, 34.0]] for end in KNOT_ENDS])  # 3 m/s of progress, cap 0.8 * 8 m/s
+    args = (pos, np.zeros((1, 2)), goals, np.full((len(KNOTS), 1), 0.8), 8.0, 5.0, 6.0, np.zeros(1, bool), 80)
+    x = rollout(*args, run_through=True)[0][:, 0, 0]
+    for k in range(len(KNOTS) - 1):
+        inside = slice(int(round(KNOTS[k] / DT)) + 1, int(round(KNOT_ENDS[k] / DT)) + 1)
+        assert x[inside].max() <= goals[k, 0, 0] + 1e-9
+    assert x[int(round(KNOT_ENDS[3] / DT))] > goals[3, 0, 0] - 1.0  # he keeps up with them
+
+
 def test_a_run_through_player_keeps_his_pace_through_an_early_knot_goal():
     """With ``run_through`` a player brakes only for the last knot's goal: at an earlier knot's end he is still at
     his wanted speed, where the stopping kinematics have slowed him towards that goal."""
