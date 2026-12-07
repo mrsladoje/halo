@@ -526,7 +526,7 @@ def reach_time_pairs(team: Team, who: np.ndarray, targets: np.ndarray, reaction:
     vmax, acc, dec = team.top_speed[who], team.max_acc[who], team.max_dec[who]
     speed = _norm(v)
     near = speed * speed / (2 * dec) + speed * _SIM_HORIZON >= _norm(goal - here)
-    out = np.full(len(goal), reaction)
+    out = np.full(len(goal), reaction, dtype=float)
     stepped, h, vel, left_at = simulate_steps(
         here[near], v[near], goal[near], vmax[near], acc[near], dec[near], _SIM_DT, _SIM_RADIUS, _SIM_T_MAX,
         _SIM_HORIZON,

@@ -608,3 +608,9 @@ def test_pass_value_reads_pitch_control_over_the_5_m_disc():
     beaten = defenders_beaten(scene, point, 1.0, consts)
     want = min(consts.value_cap, 100 * model.xt[ix, iy] * disc * math.exp(consts.beta_v * beaten) / model.z_v[ix, iy])
     assert pass_value(scene, point, 1.0, consts, model) == pytest.approx(want)
+
+
+def test_an_integer_reaction_gives_the_same_reach_times():
+    team = Team.build([(0.0, 0.0), (10.0, 5.0)], [(4.0, 0.0), (0.0, 0.0)])
+    points = np.array([(3.0, 0.5), (20.0, 0.0)])
+    assert np.allclose(reach_time(team, points, 0), reach_time(team, points, 0.0))
