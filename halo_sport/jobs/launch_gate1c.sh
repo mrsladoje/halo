@@ -50,9 +50,10 @@ OUT=/outputs/gate1c/$CAND
 # Qwen3.6's gated delta rule: the image's Triton (< 3.7.1) gives wrong chunk_bwd gradients on Hopper, and fla refuses
 # to run; tilelang is the kernel backend fla names as the fix.
 PREP=true
-# Pin the image's torch and NVIDIA wheels: an unpinned tilelang install pulled NCCL 2.28.9 over the
-# image's 2.31.2, and the vLLM weight-sync group then never formed (bootstrap message-size mismatch).
-[ "$CAND" = qwen36 ] && PREP="pip list --format=freeze | grep -E '^(torch|triton|nvidia-)' > /tmp/pin.txt && pip install -q -c /tmp/pin.txt tilelang && python -c 'import torch; print(\"NCCL\", torch.cuda.nccl.version())'"
+# tilelang's install re-resolves torch's declared deps and replaces the image's NCCL 2.31.2 with 2.28.9;
+# the vLLM weight-sync group then never forms (bootstrap message-size mismatch). Restore the image's
+# exact torch/triton/NVIDIA wheels after the install, without deps, and print the NCCL in use.
+[ "$CAND" = qwen36 ] && PREP="pip list --format=freeze | grep -E '^(torch|triton|nvidia-)' > /tmp/pin.txt && pip install -q tilelang && pip install -q --no-deps -r /tmp/pin.txt && python -c 'import torch; print(\"NCCL\", torch.cuda.nccl.version())'"
 COMMON=(--secrets HF_TOKEN -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf)
 
 case "$STAGE" in
