@@ -19,6 +19,7 @@ import numpy as np
 from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
+    REACH_BOUND_MARGIN,
     SAMPLE_TIMES,
     Engine,
     EngineConstants,
@@ -26,7 +27,6 @@ from halo_sport.kscev import (
     PassPlan,
     Scene,
     Team,
-    _SIM_RADIUS,
     _logistic,
     _reach_one_capped,
     defender_can_play,
@@ -2179,8 +2179,8 @@ def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, react
     if not pos_t.any():
         return pos
     t_lim = t + _REACH_SLACK
-    # Exact sufficient upper bound on reach_time_pairs (verified <= 0 violations over 400k cases):
-    # certifies ~48% of points as strictly reachable without calling reach_time_pairs!
+    # The continuous stop-and-run time is an estimate of reach_time_pairs, not a bound for its discrete controller;
+    # it certifies a point only with REACH_BOUND_MARGIN to spare. The rest go to reach_time_pairs.
     p_vel = team.vel
     p_here = team.pos if reaction == 0.0 else team.pos + p_vel * reaction
     p_sp2 = p_vel[:, 0] * p_vel[:, 0] + p_vel[:, 1] * p_vel[:, 1]
@@ -2200,9 +2200,7 @@ def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, react
     d_acc_w = p_dacc[who]
     t_run = np.where(d_ub <= d_acc_w, np.sqrt(2.0 * d_ub / p_acc[who]), p_tacc[who] + (d_ub - d_acc_w) / p_vmax[who])
     ub = reaction + p_turn_ub[who] + t_run
-    # Verified globally strict upper bound on BOTH near (simulate_steps) and far (_closed_form_reach),
-    # plus instant reach whenever already within _SIM_RADIUS after reaction!
-    certified = (ub <= t_lim) | ((dist <= _SIM_RADIUS) & (reaction <= t_lim))
+    certified = ub + REACH_BOUND_MARGIN <= t_lim
     need_check = pos_t & ~certified
     if not need_check.any():
         return pos

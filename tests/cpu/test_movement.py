@@ -534,3 +534,24 @@ def test_a_ball_path_rejects_nonfinite_or_unordered_tokens_and_cannot_be_changed
         BallPath(*(getattr(path, k)[order] for k in ("times", "xyz", "vel", "possession")))
     with pytest.raises(ValueError):
         path.xyz[-1, 2] = np.nan
+
+
+def test_a_checked_position_is_reachable_by_the_reference_reach_time():
+    from halo_sport.kscev import reach_time_pairs as reference_reach
+    from halo_sport.movement import _REACH_SLACK, _checked
+
+    # A standing player and a point 4 mm away at 0.01 s: the reference needs 0.04 s, so the point is moved back.
+    team = Team.build([(50.0, 30.0)])
+    pos = _checked(team, np.array([0]), np.array([[50.004, 30.0]]), np.array([0.01]), 0.0)
+    assert reference_reach(team, np.array([0]), pos, 0.0)[0] <= 0.01 + _REACH_SLACK
+    # Random players and free positions near the continuous estimate's edge.
+    rng = np.random.default_rng(11)
+    n = 2000
+    team = Team.build(rng.uniform((20, 10), (80, 58), (n, 2)), rng.normal(0, 3, (n, 2)))
+    who = np.arange(n)
+    t = rng.uniform(0.02, 0.6, n)
+    free = team.pos + team.vel * t[:, None] + rng.normal(0, 1, (n, 2)) * t[:, None] * 3
+    for reaction in (0.0, 0.25):
+        tt = t + reaction
+        pos = _checked(team, who, free, tt, reaction)
+        assert (reference_reach(team, who, pos, reaction) <= tt + _REACH_SLACK + 1e-9).all()

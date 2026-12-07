@@ -55,6 +55,9 @@ _SIM_T_MAX = 60.0
 # A player within his stopping distance plus this many seconds at his speed of the target can run through it, where
 # the turning slices of the closed form err: he is stepped instead.
 _SIM_HORIZON = 0.5
+# Spare time on the continuous stop-and-run reach estimate before it may stand in for the reference controller: two
+# controller steps. Over 1.2 million random player-target pairs the reference ran at most 0.045 s past the estimate.
+REACH_BOUND_MARGIN = 2 * _SIM_DT
 _NEVER = 1e6
 # Prune a player where his lower-bound reach time is this many timing scales after the ball (chance < 1e-4).
 _PRUNE_MARGIN = 5.5
@@ -900,18 +903,18 @@ def _reach_one_capped(
     dy = gy - hy
     dist2 = dx * dx + dy * dy
     r2 = _SIM_RADIUS * _SIM_RADIUS
-    if dist2 <= r2:
-        return True
     sp2 = vx * vx + vy * vy
     sp = sqrt(sp2)
     dist = sqrt(dist2)
     fastest = vm if vm > sp else sp
     if dist - _SIM_RADIUS > fastest * lim:
         return False
+    # The continuous stop-and-run time is no bound for the discrete controller by itself (it ran up to 0.045 s
+    # short); accept on it only with REACH_BOUND_MARGIN to spare, and run the reference steps otherwise.
     d_ub = dist + sp2 / d
     d_acc_0 = vm * vm / (2.0 * a)
     t_run = sqrt(2.0 * d_ub / a) if d_ub <= d_acc_0 else vm / a + (d_ub - d_acc_0) / vm
-    if 2.0 * sp / d + t_run <= lim:
+    if 2.0 * sp / d + t_run + REACH_BOUND_MARGIN <= lim:
         return True
     thr = sp2 / (2.0 * d) + sp * _SIM_HORIZON
     el = reaction

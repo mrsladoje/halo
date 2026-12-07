@@ -910,3 +910,51 @@ def test_the_offside_tolerance_does_not_move_the_halfway_line():
     # The no-offside switch still clears every position.
     scene.offside_line = math.inf
     assert not offside_mask(scene, 3.0).any()
+
+
+def test_the_capped_reach_predicate_agrees_with_the_reference_reach_time():
+    from halo_sport.kscev import _reach_one_capped
+
+    # Two shortcuts accepted these: a calibration defender (reference 0.10169 s, limit 0.100001 s) and a standing
+    # player 4 mm from the point (reference 0.04 s, limit 0.01 s).
+    cases = [
+        (
+            (14.699996948242188, 31.099998474121094, 0.0666554793715477, 0.0999959334731102),
+            (5.68, 5.517, 6.484),
+            (14.694326520531732, 31.095287190030177),
+            0.100001,
+        ),
+        ((50.0, 30.0, 0.0, 0.0), (8.0, 5.0, 7.0), (50.004, 30.0), 0.01),
+    ]
+    for (hx, hy, vx, vy), (vm, a, d), goal, limit in cases:
+        team = Team(
+            np.array([[hx, hy]]), np.array([[vx, vy]]), np.array([vm]), np.array([a]), np.array([d]), np.array([False])
+        )
+        ref = float(reach_time_pairs(team, np.array([0]), np.array([goal]), 0.0)[0])
+        assert ref > limit
+        assert not _reach_one_capped(hx, hy, vx, vy, vm, a, d, *goal, 0.0, limit)
+    # Random pairs: the predicate is the reference comparison.
+    rng = np.random.default_rng(3)
+    n = 3000
+    vel = rng.normal(0, 3, (n, 2)) * (rng.random((n, 1)) < 0.8)
+    team = Team(
+        np.zeros((n, 2)), vel, rng.uniform(4, 9.5, n), rng.uniform(3, 8, n), rng.uniform(4, 9, n), np.zeros(n, bool)
+    )
+    goal = rng.normal(0, 1.5, (n, 2)) * rng.choice([0.01, 1.0], (n, 1))
+    for reaction in (0.0, 0.25):
+        ref = reach_time_pairs(team, np.arange(n), goal, reaction)
+        limit = ref + rng.choice([-1, 1], n) * rng.uniform(1e-4, 0.03, n)
+        got = [
+            _reach_one_capped(
+                *(vel[i] * reaction),  # the player's position after the reaction drift
+                *vel[i],
+                team.top_speed[i],
+                team.max_acc[i],
+                team.max_dec[i],
+                *goal[i],
+                reaction,
+                limit[i],
+            )
+            for i in range(n)
+        ]
+        np.testing.assert_array_equal(got, ref <= limit)
