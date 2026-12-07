@@ -98,8 +98,11 @@ class Tracking:
     group: np.ndarray
 
     def save(self, path: Path) -> None:
+        """Write through a private temporary file and a rename, so a concurrent reader never opens half a file."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(path, **{k: np.asarray(v) for k, v in self.__dict__.items()})
+        tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.npz")
+        np.savez_compressed(tmp, **{k: np.asarray(v) for k, v in self.__dict__.items()})
+        os.replace(tmp, path)
 
     @classmethod
     def load(cls, path: Path) -> Tracking:
