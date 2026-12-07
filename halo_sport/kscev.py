@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -1733,7 +1734,13 @@ class FailureTrees(Protocol):
     """The event trees that give ``C`` (PRD §6.1); ``halo_sport.event_trees.EventTrees`` implements them."""
 
     def pass_costs(
-        self, engine: Engine, scene: Scene, future: SceneFuture | None, placed: PlacedPaths, outcome: PassOutcome, rows
+        self,
+        engine: Engine,
+        scene: Scene,
+        futures: Sequence[SceneFuture | None],
+        placed: PlacedPaths,
+        outcome: PassOutcome,
+        rows,
     ) -> np.ndarray: ...
 
     def shot_cost(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> float: ...
@@ -1845,15 +1852,7 @@ class Engine:
                 for r in centre
             ]
             futures = self.futures(scene, plans)
-        tree_c = None
-        if self.trees is not None:
-            if future is None and self.futures is not None:
-                tree_c = np.array([
-                    self.trees.pass_costs(self, scene, f, q_placed, quad, centre[k : k + 1])[0]
-                    for k, f in enumerate(futures)
-                ])  # fmt: skip
-            else:
-                tree_c = self.trees.pass_costs(self, scene, future, q_placed, quad, centre)
+        tree_c = None if self.trees is None else self.trees.pass_costs(self, scene, futures, q_placed, quad, centre)
         for k, ((i, *_), (_, launch), p) in enumerate(zip(live, picks, q_p, strict=True)):
             row = int(centre[k])
             c = None if tree_c is None else float(tree_c[k])

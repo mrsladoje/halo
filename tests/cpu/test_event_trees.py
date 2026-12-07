@@ -45,7 +45,7 @@ from halo_sport.kscev import (
     ValueModel,
     integrate_flight,
 )
-from halo_sport.scene_future import FrameFuture
+from halo_sport.scene_future import FrameFuture, on_tree_grid
 
 FAR_AWAY = (5.0, 5.0)
 
@@ -192,13 +192,17 @@ def _shot_with_futures(monkeypatch, distance):
 def test_each_shot_branch_reads_the_future_of_its_own_execution_path(monkeypatch):
     """With ``Engine.futures``, a shot asks one future per execution path a branch comes off (no receiver: the ball
     stays loose), not one for the nominal path. The branches read several of them; each rebound point is scored once,
-    at its own recovery time and with its own path's keeper."""
+    at its own recovery time (read on the tree grid) and with its own path's keeper."""
     label, plans, reads, calls = _shot_with_futures(monkeypatch, 14.0)
     assert label.fail_modes["saved"] > 0.3
     assert len(plans) > 1 and all(p.receiver == -1 and p.path[p.arrival, 0] >= PITCH_X for p in plans)
     assert len({tuple(p.path[p.arrival, 1:].round(3)) for p in plans}) == len(plans)
     assert len({tag for tag, _ in reads}) > 1
-    assert calls and all(n == (2,) for n, _, _ in calls) and {t for _, t, _ in calls} <= {t for _, t in reads}
+    assert (
+        calls
+        and all(n == (2,) for n, _, _ in calls)
+        and {float(on_tree_grid(t)) for _, t, _ in calls} <= {t for _, t in reads}
+    )
     # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1
@@ -209,7 +213,11 @@ def test_a_close_shot_reads_the_engine_futures_too(monkeypatch):
     own dive."""
     _, plans, reads, calls = _shot_with_futures(monkeypatch, 10.0)
     assert len(plans) > 1 and all(p.receiver == -1 and p.path[p.arrival, 0] >= PITCH_X for p in plans)
-    assert calls and all(n == (2,) for n, _, _ in calls) and {t for _, t, _ in calls} <= {t for _, t in reads}
+    assert (
+        calls
+        and all(n == (2,) for n, _, _ in calls)
+        and {float(on_tree_grid(t)) for _, t, _ in calls} <= {t for _, t in reads}
+    )
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1
 
@@ -245,9 +253,17 @@ class _CountingFuture(FrameFuture):
         object.__setattr__(self, "misses", [])
         object.__setattr__(self, "reads", [])
 
-    def prefetch_times(self, times):
-        self.batches.append(sorted({float(t) for t in np.ravel(times)}))
-        self.ready.update(self.batches[-1])
+    calls: list[int] = []  # per class-level batch with new times, the futures that get new times
+
+    @classmethod
+    def prefetch_batch(cls, futures, times):
+        new = 0
+        for f, ts in zip(futures, times, strict=True):
+            f.batches.append(sorted({float(t) for t in np.ravel(ts)}))
+            new += not f.ready.issuperset(f.batches[-1])
+            f.ready.update(f.batches[-1])
+        if new:
+            cls.calls.append(new)
 
     def at(self, t):
         if t > 0.0:
@@ -271,7 +287,30 @@ def test_the_trees_prefetch_every_time_they_read_from_a_batching_future(monkeypa
                           defenders=[(PITCH_X - 23.0, 27.0), (PITCH_X - 12.0, GOAL_Y + 1.0)])  # fmt: skip
     engine.label(scene, [Option("ground", (PITCH_X - 30.0, 20.0)), Option("shot:placed", (GOAL_Y + 1.6, 0.4))])
     assert len(made) > 2 and sum(len(f.reads) for f in made) > 20
-    assert [f.misses for f in made] == [[] for _ in made]
+    # The trees read and batch on the 0.1 s grid, so branches whose times round alike share a scene; the one read
+    # off it is V's at the pass arrival, outside the trees.
+    on_grid = [[t for t in f.reads if t == round(t * 10) / 10] for f in made]
+    assert [[t for t in g if t not in f.ready] for f, g in zip(made, on_grid, strict=True)] == [[] for _ in made]
+    assert all(t == round(t * 10) / 10 for f in made for b in f.batches for t in b)
+    assert all(len(f.reads) - len(g) <= 1 for f, g in zip(made, on_grid, strict=True))
+    assert sum(map(len, on_grid)) > 20
+
+
+def test_the_pass_trees_of_all_options_share_their_batches(monkeypatch):
+    """The pass trees of every option run in one call: three passes compute their futures' scenes in as many
+    batches as one pass, and the batches hold the futures of all three."""
+    scene = _keeper_scene((60.0, 34.0), attackers=[(75.0, 20.0), (78.0, 48.0), (85.0, 34.0)],
+                          defenders=[(68.0, 27.0), (70.0, 42.0), (80.0, 34.0)])  # fmt: skip
+    options = [Option("ground", (75.0, 20.0)), Option("ground", (78.0, 48.0)), Option("driven", (85.0, 34.0))]
+    runs = []
+    for opts in (options[:1], options):
+        monkeypatch.setattr(_CountingFuture, "calls", [])
+        engine = Engine(EngineConstants(), ValueModel(), event_trees.EventTrees(TreeConstants()),
+                        lambda sc, plans: [_CountingFuture(sc) for _ in plans])  # fmt: skip
+        engine.label(scene, opts)
+        runs.append(_CountingFuture.calls)
+    assert len(runs[0]) >= 3 and len(runs[1]) == len(runs[0])
+    assert max(runs[1]) == 3
 
 
 def test_a_rebound_shot_scores_as_the_engine_scores_a_shot_from_there():
