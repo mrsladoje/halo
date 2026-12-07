@@ -371,6 +371,15 @@ def test_a_longer_chip_is_kicked_harder_not_stretched():
     assert paths.speed[1, 0] == pytest.approx(grid[launch, 0])
 
 
+def test_an_offside_receiver_gets_no_completion_from_any_execution_node(engine):
+    # A driven ball to a receiver 0.9 m offside; an onside teammate 3.7 m short of him took some execution nodes.
+    passer, offside, onside = (52.0, 20.8), (70.4, 40.5), (66.8, 41.4)
+    scene = _scene([passer, offside, onside], [(69.5, 14.6), (69.5, 62.9), (104.0, GOAL_Y)], def_gk=2)
+    label = engine.label_option(scene, Option("driven", offside))
+    assert label.offside and label.receiver == 1
+    assert label.p == 0.0 and label.v == 0.0
+
+
 def test_one_decision_with_eight_options_is_fast(engine):
     rng = np.random.default_rng(5)
     att = [(60, 34), (70, 25), (72, 45), (80, 34), (55, 20), (50, 50), (40, 34), (45, 10), (45, 58), (85, 40), (5, 34)]

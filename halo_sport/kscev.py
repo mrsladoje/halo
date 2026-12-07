@@ -990,13 +990,19 @@ def _reach_where_relevant(team: Team, xy: np.ndarray, needed: np.ndarray, t_ball
 
 
 def evaluate_passes(
-    scene: Scene, placed: PlacedPaths, control_base, consts: EngineConstants, samples: np.ndarray | None = None
+    scene: Scene,
+    placed: PlacedPaths,
+    control_base,
+    consts: EngineConstants,
+    samples: np.ndarray | None = None,
+    receivers: np.ndarray | None = None,
 ) -> PassOutcome:
     """Success chance of each placed ball path: no interception, the receiver arrives first, he controls it.
 
     ``P = P(no interception before the arrival point) x P(receiver first at the arrival point) x P(control)``. The
-    arrival point is the playable point where the product of the first two terms is highest; a receiver in an
-    offside position gives ``P = 0``.
+    receiver and arrival point are the attacker and playable point where the product of the first two terms is
+    highest, or the point for the given ``receivers`` (one per path); a receiver in an offside position gives
+    ``P = 0``.
     """
     samples = np.arange(placed.pos.shape[1]) if samples is None else samples
     placed = PlacedPaths(placed.pos[:, samples], placed.speed[:, samples], placed.bouncing[:, samples])
@@ -1039,12 +1045,15 @@ def evaluate_passes(
         beaten_all[att_in] = np.prod(beat, axis=1)
     first = pi_att * beaten_all
     score = clear_before[None] * first
-    flat = score.transpose(1, 0, 2).reshape(n, -1)
-    best = np.argmax(flat, axis=1)
-    receiver = best // s
-    arrival = best % s
     rows = np.arange(n)
-    reach_p = flat[rows, best]
+    if receivers is None:
+        flat = score.transpose(1, 0, 2).reshape(n, -1)
+        best = np.argmax(flat, axis=1)
+        receiver, arrival = best // s, best % s
+    else:
+        receiver = np.asarray(receivers, int)
+        arrival = np.argmax(score[receiver, rows], axis=1)
+    reach_p = score[receiver, rows, arrival]
 
     arr_speed = placed.speed[rows, arrival]
     arr_height = z[rows, arrival]
@@ -1635,7 +1644,9 @@ class Engine:
             q_bases.append(np.full(len(QUAD_WEIGHTS), ball.control))
             picks.append((pick, launch))
         q_placed = _concat_paths(q_parts)
-        quad = evaluate_passes(scene, q_placed, np.concatenate(q_bases), consts, PASS_SAMPLES)
+        # Every execution node keeps the nominal receiver, so P, V, C and the offside call are about one player.
+        q_receivers = np.repeat([int(nominal.receiver[pick]) for pick, _ in picks], len(QUAD_WEIGHTS))
+        quad = evaluate_passes(scene, q_placed, np.concatenate(q_bases), consts, PASS_SAMPLES, q_receivers)
         q_p = quad.p.reshape(len(live), len(QUAD_WEIGHTS)) @ QUAD_WEIGHTS
 
         # The centre quadrature node is the nominal path: its arrival and loss points give V and C.
