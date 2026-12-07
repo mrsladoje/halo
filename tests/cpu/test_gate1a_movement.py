@@ -12,6 +12,7 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import gate1a_movement as g
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
+from halo_sport.event_trees import TreeConstants
 from halo_sport.kscev import PITCH_X, PITCH_Y, Engine, EngineConstants, Scene, Team, under_pressure, with_constants
 from halo_sport.validation_stats import auc_gain, paired_bootstrap, safe_auc, wilson
 
@@ -523,6 +524,14 @@ def test_throw_in_passes_counts_only_passes_after_a_throw_in(monkeypatch):
     monkeypatch.setattr(td, "skillcorner_possessions", lambda match_id: rows)
     assert g.throw_in_passes(["a", "b"]) == 4
     assert g.throw_in_passes([td.IDSSE_MATCHES[0]]) == 0
+
+
+def test_label_engine_uses_the_fitted_tree_constants(monkeypatch):
+    monkeypatch.setattr(g, "_LABEL_ENGINE", [])
+    tc = g.label_engine().trees.tc
+    assert tc == TreeConstants.fitted()
+    assert tc != TreeConstants()
+    assert tc.clearance is not None
 
 
 def test_inner_matches_are_calibration_matches_and_scopes_never_hold_held_out_ones():

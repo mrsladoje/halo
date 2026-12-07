@@ -43,7 +43,7 @@ from halo_sport.decision import (
     sample_scene,
     with_draw,
 )
-from halo_sport.event_trees import tree_engine
+from halo_sport.event_trees import TreeConstants, tree_engine
 from halo_sport.fit_value_shape import QueryFuture, load_value_shape
 from halo_sport.kscev import (
     GOAL_Y,
@@ -225,10 +225,12 @@ _LABEL_ENGINE: list[Engine] = []
 
 
 def label_engine() -> Engine:
-    """The full label engine: fitted constants, the learned value shape, the event trees."""
+    """The full label engine: fitted constants, the learned value shape, the event trees with their fitted
+    constants."""
     if not _LABEL_ENGINE:
         model, betas = load_value_shape("learned")
-        _LABEL_ENGINE.append(tree_engine(replace(load_fitted_constants(), **betas), model))
+        consts = replace(load_fitted_constants(), **betas)
+        _LABEL_ENGINE.append(tree_engine(consts, model, TreeConstants.fitted()))
     return _LABEL_ENGINE[0]
 
 
