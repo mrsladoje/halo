@@ -78,6 +78,39 @@ def test_an_official_next_to_the_ball_takes_no_kick_or_contact():
     assert detect(track) == [] and detect_contacts(track) == []
 
 
+def test_a_touch_is_kept_when_the_largest_jump_of_its_run_has_no_player_near():
+    # A kick next to player 0, then within the merge time a larger turn of the ball 2.2 m away from him.
+    fps = 25.0
+    ball = _path(fps, [(1.0, (0.0, 0.0)), (0.12, (10.0, 0.0)), (1.0, (0.0, 20.0))])
+    track = _track(ball, _players(len(ball), (29.0, 34.0), (60.0, 10.0)), fps)
+    events = detect(track)
+    assert [e.player for e in events] == [0]
+    assert abs(events[0].frame - round(fps)) <= window_frames(fps)
+
+
+@pytest.mark.parametrize("fps", [25.0, 10.0])
+def test_a_contact_reports_the_row_where_its_ball_and_player_were_read(fps):
+    ball = _path(fps, [(1.0, (10.0, 0.0)), (1.0, (7.0, 7.0))])
+    hit = ball[round(fps)]
+    track = _track(ball, _players(len(ball), (hit[0], hit[1] + 0.8), (60.0, 10.0)), fps)
+    (contact,) = detect_contacts(track)
+    np.testing.assert_allclose(contact.ball[:2], track.ball[contact.frame, :2])
+    assert np.hypot(*(track.pos[contact.frame, 0] - contact.ball[:2])) <= 1.5
+
+
+def test_a_contact_window_across_a_gap_or_a_period_change_is_skipped():
+    fps = 25.0
+    ball = _path(fps, [(1.0, (10.0, 0.0)), (1.0, (7.0, 7.0))])
+    hit = ball[round(fps)]
+    track = _track(ball, _players(len(ball), (hit[0], hit[1] + 0.8), (60.0, 10.0)), fps)
+    assert len(detect_contacts(track)) == 1
+    track.ball[round(fps)] = np.nan
+    assert detect_contacts(track) == []
+    track = _track(ball, _players(len(ball), (hit[0], hit[1] + 0.8), (60.0, 10.0)), fps)
+    track.period[round(fps) :] = 2
+    assert detect_contacts(track) == []
+
+
 def test_no_event_without_a_player_or_a_large_enough_change():
     fps = 25.0
     ball = _path(fps, [(1.0, (10.0, 0.0)), (1.0, (0.0, 10.0))])

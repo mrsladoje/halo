@@ -73,15 +73,20 @@ def detect(track: td.Tracking, alive: np.ndarray | None = None) -> list[BallEven
     v_in, v_out = ball_velocities(track, alive)
     jump = np.linalg.norm(v_out - v_in, axis=1)
     cand = np.flatnonzero(np.nan_to_num(jump, nan=0.0) > CONTACT_JUMP)
+    # Nearness is tested on every candidate before the peak choice, so a run whose largest jump has no player near
+    # still yields its touch.
+    ball = track.ball[cand, :2].astype(float)
+    dist = np.hypot(*(track.pos[cand].astype(float) - ball[:, None]).transpose(2, 0, 1))
+    dist[:, track.team < 0] = np.inf
+    dist = np.nan_to_num(dist, nan=np.inf)
+    keep = dist.min(axis=1, initial=np.inf) <= CONTACT_RADIUS
+    cand, dist = cand[keep], dist[keep]
     if len(cand) == 0:
         return []
     merge = max(1, round(MERGE_S * track.fps))
-    runs = np.split(cand, np.flatnonzero(np.diff(cand) > merge) + 1)
-    peaks = np.array([run[np.argmax(jump[run])] for run in runs])
-    ball = track.ball[peaks, :2].astype(float)
-    dist = np.hypot(*(track.pos[peaks].astype(float) - ball[:, None]).transpose(2, 0, 1))
-    dist[:, track.team < 0] = np.inf
-    dist = np.nan_to_num(dist, nan=np.inf)
+    runs = np.split(np.arange(len(cand)), np.flatnonzero(np.diff(cand) > merge) + 1)
+    rows = np.array([run[np.argmax(jump[cand[run]])] for run in runs])
+    peaks, dist = cand[rows], dist[rows]
     who = np.argmin(dist, axis=1)
     near = dist[np.arange(len(peaks)), who]
     s_in = np.linalg.norm(v_in[peaks], axis=1)
@@ -111,7 +116,9 @@ def detect_contacts(track, frames=None) -> list[BallContact]:
     1.5 m (a deflection can turn the ball without slowing it).
 
     ``frames`` limits the search to those frames. Velocities are mean differences over 0.12 s before the first and
-    after the last frame of the jump, so the jump frames themselves do not blur them.
+    after the last frame of the jump, so the jump frames themselves do not blur them. ``frame`` is the middle row of
+    the jump, where the ball and the nearest player are read; a window across a gap in the ball track or a period
+    change is skipped.
     """
     ball = np.asarray(track.ball, float)
     fps = track.fps
@@ -127,19 +134,18 @@ def detect_contacts(track, frames=None) -> list[BallContact]:
     for f in candidates:
         if f - last < step + span or f < span + 1 or f + step + span >= len(ball):
             continue
-        before = vel[f - span + 1 : f + 1]
-        after = vel[f + step + 1 : f + step + span + 1]
-        if np.isnan(before).any() or np.isnan(after).any():
+        # The whole window, the jump included, lies in one period with the ball tracked on every row.
+        if np.isnan(vel[f - span + 1 : f + step + span + 1]).any():
             continue
-        v_in, v_out = before.mean(axis=0), after.mean(axis=0)
+        v_in, v_out = vel[f - span + 1 : f + 1].mean(axis=0), vel[f + step + 1 : f + step + span + 1].mean(axis=0)
         if np.linalg.norm(v_out - v_in) < CONTACT_JUMP:
             continue
-        here = ball[f + step // 2, :2]
-        d = np.linalg.norm(track.pos[f + step // 2] - here, axis=1)
+        mid = f + step // 2
+        d = np.linalg.norm(track.pos[mid] - ball[mid, :2], axis=1)
         d[track.team < 0] = np.nan
         if not np.isfinite(d).any() or np.nanmin(d) > CONTACT_RADIUS:
             continue
-        out.append(BallContact(int(f), int(np.nanargmin(d)), ball[f + step // 2].copy(), v_in, v_out))
+        out.append(BallContact(int(mid), int(np.nanargmin(d)), ball[mid].copy(), v_in, v_out))
         last = f
     return out
 
