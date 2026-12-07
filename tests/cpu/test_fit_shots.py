@@ -91,3 +91,14 @@ def test_every_fit_starts_from_the_default_constants(monkeypatch, tmp_path):
     assert len(starts) == 2
     for start in starts:
         assert all(getattr(start, k) == getattr(defaults, k) for k in (*fs.FIT_GRID, "shot_p_map"))
+
+
+def test_the_constant_search_refuses_a_curve_the_engine_tests_reject(monkeypatch):
+    """The engine tests need ``P`` above 0.01 from 30 m, so the search refuses constants that fall to 0.005 there,
+    however smoothly ``P`` falls."""
+    falling = np.array([0.4, 0.25, 0.15, 0.08, 0.03, 0.005])
+    curve = [{ball: {"p": float(p)} for ball in fs.SHOT_TYPES} for p in falling]
+    monkeypatch.setattr(fs, "sanity_curve", lambda consts: curve)
+    assert not fs.has_sanity_shape(EngineConstants())
+    curve[-1] = {ball: {"p": 0.012} for ball in fs.SHOT_TYPES}
+    assert fs.has_sanity_shape(EngineConstants())
