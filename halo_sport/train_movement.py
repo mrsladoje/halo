@@ -494,6 +494,10 @@ def train(args) -> None:
         _say(json.dumps(history[-1]))
         if val < best - 1e-4 and epoch >= args.wta_epochs:
             best, best_state, bad_epochs = val, {k: v.detach().clone() for k, v in net.state_dict().items()}, 0
+            ckpt = Path(args.checkpoint)
+            tmp = ckpt.with_suffix(".tmp.npz")
+            np.savez_compressed(tmp, config=json.dumps(config), **net.export())
+            tmp.replace(ckpt)
         elif epoch >= args.wta_epochs:
             bad_epochs += 1
             if bad_epochs >= args.patience:
@@ -584,6 +588,11 @@ def main() -> None:
     t.add_argument("--val", nargs="*")
     t.add_argument("--out", default=str(WEIGHTS))
     t.add_argument("--card", default=str(CARD))
+    t.add_argument(
+        "--checkpoint",
+        default=str(OUT_DIR / "movement_best.npz"),
+        help="the best weights so far, rewritten on each gain",
+    )
     args = ap.parse_args()
     if args.cmd == "build":
         train_m, val_m = args.train or TRAIN_MATCHES, args.val or VAL_MATCHES
