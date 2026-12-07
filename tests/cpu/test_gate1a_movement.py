@@ -370,6 +370,8 @@ def test_check_7_refuses_missing_responses_matches_and_ratings(tmp_path, monkeyp
 
     monkeypatch.setattr(g, "ProcessPoolExecutor", _Pool)
     monkeypatch.setattr(g, "anticipation_rows", lambda ev, spec, ex: (np.zeros(3), np.zeros(3), groups))
+    reacting = (np.array([0.2, 0.3, 0.25]), np.full(3, 0.2), np.full(3, 0.4), groups)
+    monkeypatch.setattr(g, "control_rows", lambda ev, spec, ex: reacting)
     result = g.run_anticipation([], "learned", 1, tmp_path, ["a", "b", "c"])
     assert result.state == "waits" and result.numbers["numerical_state"] == "pass"
     (tmp_path / "plausibility_review_key.json").write_text(json.dumps(key))
@@ -378,6 +380,9 @@ def test_check_7_refuses_missing_responses_matches_and_ratings(tmp_path, monkeyp
     (tmp_path / g.PLAUSIBILITY_SCORES).write_text(json.dumps(full))
     assert g.run_anticipation([], "learned", 1, tmp_path, ["a", "b", "c"]).state == "pass"
     assert g.run_anticipation([], "learned", 1, tmp_path, ["a", "b", "c", "d"]).state == g.INVALID
+    monkeypatch.setattr(g, "control_rows", lambda ev, spec, ex: (np.zeros(3), np.zeros(3), np.full(3, 0.4), groups))
+    inert = g.run_anticipation([], "learned", 1, tmp_path, ["a", "b", "c"])
+    assert inert.state == "fail" and inert.numbers["control_state"] == "fail"  # prefix test alone would pass
 
 
 def test_a_smoke_run_writes_its_own_file_and_records_its_provenance(tmp_path):
@@ -531,6 +536,51 @@ def test_anticipation_passes_only_when_the_upper_end_of_the_ci_is_below_five_cen
     assert g.decide_anticipation(np.full(400, -0.3), groups)[0] == "pass"
     spread = 0.04 + 0.1 * (groups - 1.5)  # mean 0.04, matches far apart: the CI reaches past 0.05
     assert g.decide_anticipation(spread, groups)[0] == "fail"
+
+
+@dataclass(frozen=True)
+class _CausalFuture:
+    """Constant velocity plus a pull toward the ball where its path was ``delay`` seconds ago (from the release
+    ball), growing at 1 m/s: it reads only past ball tokens, so it cannot anticipate."""
+
+    query: g.MovementQuery
+    delay: float = 0.2
+
+    def at(self, t):
+        s = g.ConstantVelocityFuture(self.query.scene).at(t)
+        seen = max(0.0, t - self.delay)
+        ball = g.ball_on_path(self.query, seen)
+        d = s.defenders
+        u = ball - self.query.scene.ball
+        pull = u * seen / max(float(np.linalg.norm(u)), 1e-9)
+        return Scene(s.attackers, replace(d, pos=d.pos + pull), s.passer)
+
+
+def test_check_7_positive_control_after_the_first_informative_token(event):
+    q = g.build_query(event)
+    assert g.first_informative_time(q) == pytest.approx(0.1)  # the paths split at the first token after release
+    cv = g.control_response(event, g.constant_velocity_factory)
+    causal = g.control_response(event, _CausalFuture)
+    assert cv[0] == 0.0 and cv[3] == pytest.approx(0.1 + g.CONTROL_DELAY_S)
+    assert causal[0] > 0.1 and causal[1] > 0.0
+    # The real defenders run at the constant velocity of the synthetic track: no real response beyond it.
+    assert cv[2] == pytest.approx(0.0, abs=1e-4)  # float32 track
+    groups = np.repeat(["a", "b", "c"], 4)
+    assert g.decide_control(np.full(12, cv[0]), groups)[0] == "fail"  # an inert future fails the control
+    assert g.decide_control(np.full(12, causal[0]), groups)[0] == "pass"
+    assert g.decide_control(np.r_[np.full(11, causal[0]), np.nan], groups)[0] == g.INVALID
+    late = g.MovementEvent(event.rp, RELEASE + 10, event.kind)  # the ball arrives 1 s after release
+    assert g.control_response(late, _CausalFuture) is None
+
+
+def test_plausibility_export_moves_the_ball_and_stops_the_path_at_the_arrival(event, tmp_path):
+    scenes_path, _ = g.export_plausibility([event, event], g.constant_velocity_factory, tmp_path)
+    for scene in json.loads(scenes_path.read_text()):
+        balls = [r["ball"] for r in scene["response"]]
+        assert len({tuple(b) for b in balls}) == len(balls)  # the ball is where its path is at each review time
+        assert balls[0] != scene["at_pass"]["ball"]
+        assert len(scene["ball_path"]) == (END - RELEASE) + 1  # tokens 0 to 2.0 s, nothing after the arrival
+        assert scene["ball_path"][-1] == balls[-1]
 
 
 def test_errors_and_anticipation_are_in_physical_metres(event, monkeypatch):

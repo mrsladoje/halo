@@ -1152,6 +1152,84 @@ def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, fl
     return float(np.mean(response)), float(np.mean(old_gap))
 
 
+# Positive control (DEFAULT; the project lead sets the bar before the next development checkpoint): the same paired
+# response, read ``CONTROL_DELAY_S`` after the first ball token that tells the played path from the mirrored one, so a
+# model that reacts to the ball has had time to move. Its match-cluster CI must lie above 0: an inert future (constant
+# velocity) passes the prefix test but fails here. Real defenders' response at the same time is reported beside it.
+CONTROL_DELAY_S = 1.0
+INFORMATIVE_M = 0.01  # m: the played and mirrored ball paths differ by more than this from the first such token
+
+
+def first_informative_time(query: MovementQuery) -> float | None:
+    """The time of the first ball token where the played path and the mirrored one differ (``None`` if never)."""
+    m = query.mirrored_ball()
+    gap = np.linalg.norm((query.ball_xyz[:, :2] - m.ball_xyz[:, :2]) * metres_per_unit(query.track), axis=1)
+    hit = np.flatnonzero(np.isfinite(gap) & (gap > INFORMATIVE_M))
+    return float(query.ball_times[hit[0]]) if len(hit) else None
+
+
+def control_response(event: MovementEvent, factory: Factory) -> tuple[float, float, float, float] | None:
+    """The positive control of one event: the paired ball-path response (as ``anticipation_gaps``) at
+    ``t = first informative token + CONTROL_DELAY_S``, the model's played-path displacement toward the destination
+    beyond constant velocity's, and the real defenders' displacement toward it beyond constant velocity's, each a
+    mean over the tracked defenders in metres; with ``t``. ``None`` when the mirrored destination is off the pitch,
+    the paths never differ, or ``t`` falls after the event's end (the ball has arrived)."""
+    q = build_query(event)
+    dest = _ball_at(q, event.end_frame)
+    mirrored = np.array([dest[0], 2 * q.mirror_y - dest[1]])
+    t0 = first_informative_time(q)
+    if t0 is None or not (0 <= mirrored[1] <= PITCH_Y) or not np.isfinite(dest).all():
+        return None
+    t = t0 + CONTROL_DELAY_S
+    frame = q.frame + int(round(t * q.track.fps))
+    if frame > event.end_frame:
+        return None
+    start = q.scene.defenders.pos
+    scale = metres_per_unit(q.track)
+    moved = [(factory(query).at(t).defenders.pos - start) * scale for query in (q, q.mirrored_ball())]
+    units = []
+    for target in (dest, mirrored):
+        u = (target - start) * scale
+        units.append(u / np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9))
+    response = 0.5 * np.sum((moved[0] - moved[1]) * (units[0] - units[1]), axis=1)
+    inert = (ConstantVelocityFuture(q.scene).at(t).defenders.pos - start) * scale
+    real_pos = _turn(q.track.pos[frame, q.def_cols], q.attack_sign)
+    seen = q.track.detected[frame, q.def_cols] & np.isfinite(real_pos).all(axis=1)
+    if not seen.any():
+        return None
+    model_extra = np.sum((moved[0] - inert) * units[0], axis=1)
+    real_extra = np.sum(((real_pos - start) * scale - inert) * units[0], axis=1)
+    return float(np.mean(response[seen])), float(np.mean(model_extra[seen])), float(np.mean(real_extra[seen])), t
+
+
+def decide_control(responses, groups, expected_groups=None) -> tuple[str, dict, list[str]]:
+    """Pass when the lower end of the match-cluster bootstrap 95% CI of the control response lies above 0."""
+    n = len(responses)
+    problems = input_problems(
+        n, finite={"control response": responses}, groups=groups, expected_groups=expected_groups
+    )
+    if problems:
+        return _invalid({"n": n}, problems)
+    responses = np.asarray(responses, float)
+    ci = paired_bootstrap(lambda i: float(responses[i].mean()), n, groups)
+    numbers = {"control_response_m": ci, "by_match": by_match_means(responses, groups), "n": n}
+    line = f"positive control {ci.as_list()} m at {CONTROL_DELAY_S} s after the first informative token (CI > 0)"
+    return _state(ci.above_zero), numbers, [line]
+
+
+def _control_job(args) -> tuple[float, float, float, float] | None:
+    event, spec = args
+    return control_response(event, resolve(spec))
+
+
+def control_rows(events, spec: str, ex: ProcessPoolExecutor) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Control responses, model and real displacement beyond constant velocity, and match ids of the usable events."""
+    got = list(ex.map(_control_job, [(e, spec) for e in events], chunksize=16))
+    keep = [i for i, g in enumerate(got) if g is not None]
+    rows = np.array([got[i] for i in keep]).reshape(-1, 4)
+    return rows[:, 0], rows[:, 1], rows[:, 2], np.array([events[i].match_id for i in keep])
+
+
 def by_match_means(values, groups) -> dict[str, float]:
     values, groups = np.asarray(values, float), np.asarray(groups)
     return {str(m): float(values[groups == m].mean()) for m in np.unique(groups)}
@@ -1198,15 +1276,15 @@ def anticipation_rows(events, spec: str, ex: ProcessPoolExecutor) -> tuple[np.nd
 PLAUSIBILITY_SCORES = "plausibility_scores.json"  # the blind raters' {scene id: score}, beside the review key
 
 
-def combine_check_7(numerical: str, blind: str | None) -> str:
-    """Check 7's verdict: a pass needs both the numerical probe and the complete blind review; invalid input in
-    either is invalid; a failure in either fails; a numerical result without the blind review waits for it."""
-    states = [numerical] + ([] if blind is None else [blind])
+def combine_check_7(numerical: str, blind: str | None, control: str = "pass") -> str:
+    """Check 7's verdict: a pass needs the numerical (prefix) probe, the positive control and the complete blind
+    review; invalid input in any is invalid; a failure in any fails; without the blind review it waits for it."""
+    states = [numerical, control] + ([] if blind is None else [blind])
     if INVALID in states:
         return INVALID
     if "fail" in states:
         return "fail"
-    return "pass" if blind == "pass" and numerical == "pass" else "waits"
+    return "pass" if blind == "pass" else "waits"
 
 
 def run_anticipation(
@@ -1216,9 +1294,19 @@ def run_anticipation(
     (``PLAUSIBILITY_SCORES`` and the review key under ``out``); a pass needs both (``combine_check_7``)."""
     with ProcessPoolExecutor(workers) as ex:
         responses, old_gaps, groups = anticipation_rows(events, spec, ex)
+        control, model_extra, real_extra, control_groups = control_rows(events, spec, ex)
     state, numbers, lines = decide_anticipation(responses, groups, old_gaps, matches)
     numbers["future"] = spec
     numbers["numerical_state"] = state
+    control_state, numbers["positive_control"], control_lines = decide_control(control, control_groups, matches)
+    numbers["positive_control"]["model_beyond_constant_velocity_m"] = (
+        float(np.mean(model_extra)) if len(control) else None
+    )
+    numbers["positive_control"]["real_beyond_constant_velocity_m"] = (
+        float(np.mean(real_extra)) if len(control) else None
+    )
+    numbers["control_state"] = control_state
+    lines += control_lines
     blind = None
     scores_path = None if out is None else out / PLAUSIBILITY_SCORES
     if scores_path is not None and scores_path.exists():
@@ -1231,18 +1319,30 @@ def run_anticipation(
     return CheckResult(
         7,
         "anticipation probe and blind review",
-        combine_check_7(state, blind),
+        combine_check_7(state, blind, control_state),
         "defenders' displacement in 0.6 s toward a destination when the ball goes there minus when it goes to the "
-        "mirrored one: upper end of the 95% CI below 0.05 m (development passes); blind review of all "
+        "mirrored one: upper end of the 95% CI below 0.05 m (development passes); positive control "
+        f"{CONTROL_DELAY_S} s after the first informative ball token: CI above 0; blind review of all "
         f"{bars.PLAUSIBILITY_SCENES} scenes within {bars.PLAUSIBILITY_MAX_GAP} points",
         numbers,
         lines,
     )
 
 
+def ball_on_path(query: MovementQuery, t: float) -> np.ndarray:
+    """The ball of ``query``'s path at ``t`` (linear between its tokens; the release ball before the first finite
+    token, the last finite token after it)."""
+    ok = np.isfinite(query.ball_xyz[:, :2]).all(axis=1)
+    if not ok.any():
+        return query.scene.ball.astype(float)
+    times, xy = query.ball_times[ok], query.ball_xyz[ok, :2]
+    return np.array([np.interp(t, times, xy[:, 0]), np.interp(t, times, xy[:, 1])])
+
+
 def export_plausibility(events, factory: Factory, out: Path, seed: int = 0) -> tuple[Path, Path]:
     """``PLAUSIBILITY_SCENES`` calibration scenes, half with the played option and half with the mirrored unplayed
-    one, each with the predicted response every 0.5 s to the arrival. The key goes to a separate file."""
+    one, each with the predicted response every 0.5 s to the arrival and the ball where its path puts it at each of
+    those times; the shown path stops at the arrival. The key goes to a separate file."""
     rng = np.random.default_rng(seed)
     n = min(bars.PLAUSIBILITY_SCENES, len(events))
     played = rng.permutation(np.arange(n) < n // 2)
@@ -1253,15 +1353,17 @@ def export_plausibility(events, factory: Factory, out: Path, seed: int = 0) -> t
         future = factory(q)
         horizon = (e.end_frame - q.frame) / q.track.fps
         times = [*np.arange(0.5, horizon, 0.5), horizon]
-        path = q.ball_xyz[:, :2]
+        flight = (q.ball_times <= horizon + 1e-9) & np.isfinite(q.ball_xyz[:, :2]).all(axis=1)
+        path = q.ball_xyz[flight, :2]
         sid = f"plaus-{k + 1:02d}"
         scenes.append(
             {
                 "id": sid,
                 "at_pass": scene_json(q.scene, q.scene.ball),
-                "ball_path": [[round(float(x), 2), round(float(y), 2)] for x, y in path if np.isfinite(x)],
+                "ball_path": [[round(float(x), 2), round(float(y), 2)] for x, y in path],
                 "response": [
-                    {"t": round(float(t), 2), **scene_json(future.at(float(t)), q.scene.ball)} for t in times
+                    {"t": round(float(t), 2), **scene_json(future.at(float(t)), ball_on_path(q, float(t)))}
+                    for t in times
                 ],
             }
         )
