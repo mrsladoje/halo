@@ -1654,7 +1654,7 @@ class PassPlan:
 
 
 def shot_plan(path: np.ndarray) -> PassPlan:
-    """The plan of a shot's nominal path for ``Engine.futures``: no receiver and no loss weights; it ends where the
+    """The plan of one shot path for ``Engine.futures``: no receiver and no loss weights; it ends where the
     ball crosses the goal line."""
     over = path[:, 0] >= PITCH_X
     arrival = int(np.argmax(over)) if over.any() else len(path) - 1
@@ -1677,13 +1677,12 @@ class ShotContext:
 @dataclass(frozen=True)
 class _ShotSpread:
     """A shot's launch choice and its spread: the context the event trees read, the calibrated ``P``, the failure
-    modes, the launch ``(speed, angle)``, the nominal path and the share of the spread on target."""
+    modes, the launch ``(speed, angle)`` and the share of the spread on target."""
 
     shot: ShotContext
     p: float
     modes: dict[str, float]
     launch: tuple[float, float]
-    nominal: np.ndarray
     on_target: float
 
 
@@ -1700,7 +1699,7 @@ class FailureTrees(Protocol):
 class Engine:
     """Labels options of a scene; holds the constants, the value model, the event trees that give ``C``, and
     optionally ``futures``: a callable ``futures(scene, plans: list[PassPlan]) -> list[SceneFuture]`` whose ``Ŝ(t)``
-    each pass option's ``V``, ``C`` and event trees read.
+    each pass option's ``V``, ``C`` and event trees read, and each shot execution path's failure branches.
 
     Without ``trees``, ``C`` comes from the closed-form loss points and shot outcome shares.
     """
@@ -1902,8 +1901,6 @@ class Engine:
         if self.trees is None:
             c = shot_cost(scene, modes, self.consts, self.model)
         else:
-            if future is None and self.futures is not None:
-                future = self.futures(scene, [shot_plan(spread.nominal)])[0]
             c = self.trees.shot_cost(self, scene, future, spread.shot)
         return OptionLabel(
             p,
@@ -1978,7 +1975,7 @@ class Engine:
             (float(aim[0]), float(aim[1])),
             sigma,
         )
-        return _ShotSpread(shot, p, modes, (float(launch[0]), float(launch[1])), candidates[pick], float(on_target))
+        return _ShotSpread(shot, p, modes, (float(launch[0]), float(launch[1])), float(on_target))
 
 
 def with_constants(engine: Engine, **changes) -> Engine:

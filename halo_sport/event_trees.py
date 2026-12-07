@@ -55,6 +55,7 @@ from halo_sport.kscev import (
     keeper_need_time,
     playable_heights,
     reach_time_pairs,
+    shot_plan,
     xt_opp_at,
 )
 from halo_sport.scene_future import FrameFuture, SceneFuture
@@ -221,6 +222,7 @@ class LooseBallRace:
     pitch first: the exit point and time, its mass, the line it crosses (``goal_for``, ``goal_against``,
     ``far_line`` (the opponent's goal line), ``own_line``, ``side_line``), and whether our team touched it last.
     ``point_row`` and ``exit_row`` name the path of each entry. All masses together sum to the paths' mass.
+    ``path_futures`` holds each path's own future where the paths read different ones; empty, all read ``future``.
     """
 
     future: SceneFuture
@@ -236,11 +238,26 @@ class LooseBallRace:
     exit_line: np.ndarray
     exit_last_us: np.ndarray
     exit_row: np.ndarray
+    path_futures: tuple[SceneFuture, ...] = ()
 
     def rows(self, lo: int, hi: int) -> LooseBallRace:
         """The race of paths ``lo`` to ``hi - 1`` only."""
-        p = (self.point_row >= lo) & (self.point_row < hi)
-        e = (self.exit_row >= lo) & (self.exit_row < hi)
+        return self._of((self.point_row >= lo) & (self.point_row < hi), (self.exit_row >= lo) & (self.exit_row < hi))
+
+    def by_future(self) -> list[LooseBallRace]:
+        """The race split by the future its paths read, each part with that future as its ``future``."""
+        if not self.path_futures:
+            return [self]
+        groups: dict[int, list[int]] = {}
+        for row, f in enumerate(self.path_futures):
+            groups.setdefault(id(f), []).append(row)
+        parts = []
+        for rows in groups.values():
+            part = self._of(np.isin(self.point_row, rows), np.isin(self.exit_row, rows))
+            parts.append(replace(part, future=self.path_futures[rows[0]], path_futures=()))
+        return parts
+
+    def _of(self, p: np.ndarray, e: np.ndarray) -> LooseBallRace:
         return replace(
             self,
             points=self.points[p],
@@ -265,7 +282,15 @@ _NET_COST = {"goal_for": -100.0, "goal_against": 100.0}
 
 def race_cost(race: LooseBallRace, kind: str, consts, model) -> float:
     """``branch_costs.race_outcome_cost`` of a ``LooseBallRace``: the same masses, with a ball into either net
-    costed as a goal (``-100`` for us, ``+100`` against us)."""
+    costed as a goal (``-100`` for us, ``+100`` against us). Paths that read different futures are costed each
+    against its own."""
+    parts = race.by_future()
+    if len(parts) > 1:
+        mass = [float(r.p_us.sum() + r.p_them.sum() + r.exit_mass.sum()) for r in parts]
+        if sum(mass) <= 1e-12:
+            return 0.0
+        return sum(m * race_cost(r, kind, consts, model) for m, r in zip(mass, parts, strict=True)) / sum(mass)
+    race = parts[0]
     exits, net_mass, net_cost = [], 0.0, 0.0
     for line, point, time, mass, last_us in zip(
         race.exit_line, race.exit_points, race.exit_times, race.exit_mass, race.exit_last_us, strict=True
@@ -298,7 +323,8 @@ def race_cost(race: LooseBallRace, kind: str, consts, model) -> float:
 @dataclass(frozen=True)
 class LooseBalls:
     """A batch of loose-ball paths to race: positions ``(m, R, 3)`` at absolute times ``(m, R)``, the start time of
-    each, its mass, whether our team touched it last, and an optional goalkeeper state per path."""
+    each, its mass, whether our team touched it last, an optional goalkeeper state per path, and optionally the
+    future each path reads (``None`` for the race's own)."""
 
     pos: np.ndarray
     times: np.ndarray
@@ -306,9 +332,12 @@ class LooseBalls:
     mass: np.ndarray
     last_us: np.ndarray
     keeper: list[KeeperState | None]
+    futures: list[SceneFuture | None] | None = None
 
     @classmethod
-    def from_deflection(cls, paths: DeflectedPaths, start, mass, last_us: bool, keeper=None) -> LooseBalls:
+    def from_deflection(
+        cls, paths: DeflectedPaths, start, mass, last_us: bool, keeper=None, futures=None
+    ) -> LooseBalls:
         start = np.asarray(start, float)
         m, length = paths.pos.shape[:2]
         # A path shorter than the race holds its last point (every batch has the same race columns).
@@ -319,6 +348,7 @@ class LooseBalls:
             np.asarray(mass, float),
             np.full(m, last_us),
             [keeper] * m if not isinstance(keeper, list) else keeper,
+            futures,
         )
 
     def take(self, rows: np.ndarray) -> LooseBalls:
@@ -329,6 +359,7 @@ class LooseBalls:
             self.mass[rows],
             self.last_us[rows],
             [self.keeper[i] for i in rows],
+            None if self.futures is None else [self.futures[i] for i in rows],
         )
 
     @classmethod
@@ -340,6 +371,9 @@ class LooseBalls:
             np.concatenate([p.mass for p in parts]),
             np.concatenate([p.last_us for p in parts]),
             [k for p in parts for k in p.keeper],
+            None
+            if all(p.futures is None for p in parts)
+            else [f for p in parts for f in (p.futures or [None] * len(p.mass))],
         )
 
 
@@ -407,10 +441,11 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
     are not raced. Each team's mass on a path is kept at ``RACE_POINTS`` equal-mass points of the path (each its own
     heaviest sample, never a mean point), so a branch costs a few points, not every sample.
     """
+    path_futures = () if balls.futures is None else tuple(f if f is not None else future for f in balls.futures)
     live = np.flatnonzero(balls.mass > 1e-9)
     if len(live) < len(balls.mass):
         race = loose_ball_race(future, balls.take(live), consts)
-        return replace(race, point_row=live[race.point_row], exit_row=live[race.exit_row])
+        return replace(race, point_row=live[race.point_row], exit_row=live[race.exit_row], path_futures=path_futures)
     m, r = balls.pos.shape[:2]
     if m == 0:
         none, flat = np.zeros(0), np.zeros((0, 2))
@@ -422,9 +457,13 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
     alive = np.where(leaves[:, None], np.arange(r)[None] < k_exit[:, None], True)
     xy, z = balls.pos[..., :2], balls.pos[..., 2]
 
-    starts = np.round(balls.start, 3)
-    keys, group = np.unique(starts, return_inverse=True)
-    scenes = [future.at(float(t)) for t in keys]
+    # One scene per (future, start time): paths that read the same future at the same time share it.
+    own = path_futures or (future,)
+    index = {id(f): j for j, f in reversed(list(enumerate(own)))}
+    source = np.array([index[id(f)] for f in path_futures]) if path_futures else np.zeros(m, int)
+    keys, group = np.unique(np.stack([source, np.round(balls.start, 3)], -1), axis=0, return_inverse=True)
+    group = group.ravel()
+    scenes = [own[int(j)].at(float(t)) for j, t in keys]
     ref = scenes[0]
     t_rel = balls.times - balls.start[:, None]
 
@@ -499,6 +538,7 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
         exit_line=exit_line[exit_rows],
         exit_last_us=balls.last_us[exit_rows],
         exit_row=exit_rows,
+        path_futures=path_futures,
     )
 
 
@@ -784,7 +824,6 @@ class EventTrees:
     def shot_cost(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> float:
         """``C`` of a shot: the mass-weighted mean over wide, woodwork, blocked, saved and held, saved and parried.
         It can be negative."""
-        future = future if future is not None else FrameFuture(scene)
         tree = self.shot_tree(engine, scene, future, shot)
         cost = sum(m * c for _, m, c in tree.settled)
         total = sum(m for _, m, _ in tree.settled)
@@ -795,10 +834,22 @@ class EventTrees:
             total += loose
         return float(cost / total) if total > 1e-12 else _keeper_kick_cost(scene, engine.model)
 
-    def shot_tree(self, engine: Engine, scene: Scene, future: SceneFuture, shot: ShotContext) -> ShotTree:
+    def shot_tree(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> ShotTree:
         """The failure branches of one shot, all loose balls in one race with the rebound shot ``P`` of each point
-        our team wins."""
+        our team wins. Without ``future``, each branch reads the future ``engine.futures`` gives the execution path
+        it comes off (the frame without ``engine.futures``)."""
         consts, tc = engine.consts, self.tc
+        frame = future if future is not None else FrameFuture(scene)
+        own: dict[int, SceneFuture] = {}
+
+        def futures_of(rows) -> list[SceneFuture]:
+            if future is not None or engine.futures is None:
+                return [frame] * len(rows)
+            need = sorted({int(r) for r in rows} - own.keys())
+            if need:
+                own.update(zip(need, engine.futures(scene, [shot_plan(shot.paths[r]) for r in need]), strict=True))
+            return [own[int(r)] for r in rows]
+
         dfn = scene.defenders
         gk = dfn.pos[np.argmax(dfn.is_gk)] if dfn.is_gk.any() else np.array([PITCH_X - 1.0, GOAL_Y])
         keeper_kick = _keeper_kick_cost(scene, engine.model)
@@ -827,7 +878,8 @@ class EventTrees:
         # Woodwork: the part of the off-target spread that crosses within reach of a post or the bar, each cell keeping
         # only what no blocker or keeper touched: the surviving share of an off-target path crossing near it.
         wood_y, wood_z, wood_m = woodwork_bands(shot.aim, shot.sigma)
-        wood_m = wood_m * _surviving_share(shot, wood_y, wood_z)
+        share, source = _surviving_share(shot, wood_y, wood_z)
+        wood_m = wood_m * share
         wood = min(float(wood_m.sum()), off)
         if wood > 1e-6:
             pick = stratified_rows(wood_m, n)
@@ -836,7 +888,11 @@ class EventTrees:
             add(
                 "woodwork",
                 LooseBalls.from_deflection(
-                    deflected_paths(hit.contact, hit.v_out, consts), t_hit, np.full(n, wood / n), True
+                    deflected_paths(hit.contact, hit.v_out, consts),
+                    t_hit,
+                    np.full(n, wood / n),
+                    True,
+                    futures=futures_of(source[pick]),
                 ),
                 wood,
             )
@@ -848,8 +904,9 @@ class EventTrees:
             ks = out.block_k[pick]
             ball = shot.paths[pick, ks]
             t_k = SAMPLE_TIMES[ks]
+            fut = futures_of(pick)
             bodies = np.stack(
-                [future.at(float(t)).defenders.pos[b] for t, b in zip(t_k, out.blocker[pick], strict=True)]
+                [f.at(float(t)).defenders.pos[b] for f, t, b in zip(fut, t_k, out.blocker[pick], strict=True)]
             )
             v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
             v_out = block_deflection(v_in, ball, bodies, tc.contacts, nodes)
@@ -857,7 +914,11 @@ class EventTrees:
             add(
                 "blocked",
                 LooseBalls.from_deflection(
-                    deflected_paths(ball, v_out, consts, tc.contacts), t_k, np.full(n, mass / n), False
+                    deflected_paths(ball, v_out, consts, tc.contacts),
+                    t_k,
+                    np.full(n, mass / n),
+                    False,
+                    futures=fut,
                 ),
                 mass,
             )
@@ -889,29 +950,33 @@ class EventTrees:
                     np.full(n, mass / n),
                     False,
                     keepers,
+                    futures_of(pick),
                 )
                 add("parried", b, mass)
 
         if not balls:
             return ShotTree(settled, loose, None)
         every = LooseBalls.concat(balls)
-        race = loose_ball_race(future, every, consts)
+        race = loose_ball_race(frame, every, consts)
         # Each point our team wins is a rebound shot against the scene at its recovery time and its own path's keeper.
         shot_p = np.zeros(len(race.p_us))
         for i in np.flatnonzero(race.p_us > 1e-6):
             t = float(race.times[i])
             keeper = every.keeper[race.point_row[i]]
-            shot_p[i] = rebound_shot_p(engine, future.at(t), race.points[i], t, keeper)
+            fut = race.path_futures[race.point_row[i]] if race.path_futures else frame
+            shot_p[i] = rebound_shot_p(engine, fut.at(t), race.points[i], t, keeper)
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
 
 
-def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> np.ndarray:
+def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """For each goal-line point ``(y, z)`` by the woodwork: the untouched share (``off_target``) of the shot's
     off-target path whose crossing is nearest to it, when one crosses within the woodwork's reach plus the spread
-    ``sigma`` of it; 0 where none does, so mass no path can carry there never hits the woodwork."""
+    ``sigma`` of it, and that path's row; 0 and row -1 where none does, so mass no path can carry there never hits
+    the woodwork."""
     paths = shot.paths
+    none = (np.zeros(len(ys)), np.full(len(ys), -1))
     if shot.outcome is None or not len(paths):
-        return np.zeros(len(ys))
+        return none
     over = paths[..., 0] >= PITCH_X
     k1 = np.maximum(np.argmax(over, axis=1), 1)
     rows = np.arange(len(paths))
@@ -922,10 +987,11 @@ def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> np.nd
         (np.abs(cross[:, 1] - GOAL_Y) > GOAL_INNER_HALF_WIDTH) | (cross[:, 2] > GOAL_INNER_HEIGHT)
     )
     if not wide.any():
-        return np.zeros(len(ys))
+        return none
     gap = np.hypot(cross[wide, 1][None] - np.asarray(ys)[:, None], cross[wide, 2][None] - np.asarray(zs)[:, None])
     near = gap.min(axis=1) <= POST_RADIUS + BALL_RADIUS + shot.sigma
-    return np.where(near, shot.outcome.off_target[wide][np.argmin(gap, axis=1)], 0.0)
+    nearest = np.flatnonzero(wide)[np.argmin(gap, axis=1)]
+    return np.where(near, shot.outcome.off_target[nearest], 0.0), np.where(near, nearest, -1)
 
 
 def _keeper_kick_cost(scene: Scene, model: ValueModel) -> float:

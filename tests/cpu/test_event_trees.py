@@ -167,13 +167,17 @@ def _shot_with_futures(monkeypatch, distance):
     scene = _keeper_scene(shooter, attackers=[(102.5, 42.5)], keeper=(PITCH_X - 1.5, GOAL_Y))
 
     class Recorded(FrameFuture):
+        def __init__(self, sc, tag):
+            super().__init__(sc)
+            self.tag = tag
+
         def at(self, t):
-            reads.append(float(t))
+            reads.append((self.tag, float(t)))
             return super().at(t)
 
     def futures(sc, ps):
         plans.extend(ps)
-        return [Recorded(sc) for _ in ps]
+        return [Recorded(sc, len(plans) - len(ps) + i) for i in range(len(ps))]
 
     def rebound(eng, sc, point, t, keeper):
         calls.append((np.shape(point), float(t), keeper))
@@ -185,26 +189,50 @@ def _shot_with_futures(monkeypatch, distance):
     return engine.label_option(scene, Option("shot:placed", (GOAL_Y + 1.6, 0.4))), plans, reads, calls
 
 
-def test_a_shot_reads_the_engine_future_and_each_rebound_its_own_time_and_keeper(monkeypatch):
-    """With ``Engine.futures``, a shot asks for the future of its nominal path (no receiver: the ball stays loose).
-    Each rebound point is scored once, against the scene at its own recovery time and its own path's keeper."""
+def test_each_shot_branch_reads_the_future_of_its_own_execution_path(monkeypatch):
+    """With ``Engine.futures``, a shot asks one future per execution path a branch comes off (no receiver: the ball
+    stays loose), not one for the nominal path. The branches read several of them; each rebound point is scored once,
+    at its own recovery time and with its own path's keeper."""
     label, plans, reads, calls = _shot_with_futures(monkeypatch, 14.0)
     assert label.fail_modes["saved"] > 0.3
-    assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
-    assert calls and all(n == (2,) for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
+    assert len(plans) > 1 and all(p.receiver == -1 and p.path[p.arrival, 0] >= PITCH_X for p in plans)
+    assert len({tuple(p.path[p.arrival, 1:].round(3)) for p in plans}) == len(plans)
+    assert len({tag for tag, _ in reads}) > 1
+    assert calls and all(n == (2,) for n, _, _ in calls) and {t for _, t, _ in calls} <= {t for _, t in reads}
     # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1
 
 
-def test_a_close_shot_reads_the_engine_future_too(monkeypatch):
-    """From 10 m the shot also asks for its future, and its parried balls each keep their own dive."""
+def test_a_close_shot_reads_the_engine_futures_too(monkeypatch):
+    """From 10 m the shot also asks for the futures of its execution paths, and its parried balls each keep their
+    own dive."""
     _, plans, reads, calls = _shot_with_futures(monkeypatch, 10.0)
-    assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
-    assert calls and all(n == (2,) for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
-    # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
+    assert len(plans) > 1 and all(p.receiver == -1 and p.path[p.arrival, 0] >= PITCH_X for p in plans)
+    assert calls and all(n == (2,) for n, _, _ in calls) and {t for _, t, _ in calls} <= {t for _, t in reads}
     dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
     assert len(dives) > 1
+
+
+def test_a_race_costs_each_path_against_its_own_future():
+    """Two equal loose balls at the same place, one read against a future with a defender on the ball, one against a
+    future with nobody near: the race cost is the mean of the two single-future costs."""
+    consts = EngineConstants()
+    pos = np.tile(np.array([60.0, 34.0, 0.0]), (1, len(RACE_SAMPLES), 1))
+    near = FrameFuture(_scene([(40.0, 34.0)], [(60.5, 34.0)]))
+    far = FrameFuture(_scene([(40.0, 34.0)], [(90.0, 60.0)]))
+
+    def balls(futures):
+        n = len(futures)
+        times = 1.0 + RACE_SAMPLES[None].repeat(n, 0) * 0.05
+        return LooseBalls(np.repeat(pos, n, 0), times, np.ones(n), np.full(n, 1.0 / n), np.zeros(n, bool),
+                          [None] * n, futures)  # fmt: skip
+
+    model = ValueModel()
+    both = race_cost(loose_ball_race(near, balls([near, far]), consts), "pass", consts, model)
+    alone = [race_cost(loose_ball_race(f, balls([f]), consts), "pass", consts, model) for f in (near, far)]
+    assert alone[0] != pytest.approx(alone[1])
+    assert both == pytest.approx(0.5 * (alone[0] + alone[1]))
 
 
 def test_a_rebound_shot_scores_as_the_engine_scores_a_shot_from_there():
