@@ -430,7 +430,8 @@ def _race_split(race: LooseBallRace) -> tuple[float, float, float, float]:
 def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
     """Option ``j``'s simulated shares: clean among interceptions, our recovery among loose balls in play, and out of
     play (clearances included) among all failures. ``touched_exit`` is the chance a defender's reach ends out of play
-    through a touched ball, not a clearance (the clearance fit reads it)."""
+    through a touched ball, not a clearance (the clearance fit reads it). Per loose branch (``touched``, ``heavy``,
+    ``unclaimed``), our recovery share and its in-play mass are diagnostics."""
     mine = trees.clean_owner == j
     clean = float(trees.clean_mass[mine].sum())
     cleared = float(trees.clear_mass[trees.clear_owner == j].sum())
@@ -441,7 +442,14 @@ def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
     *_, touched_out = _race_split(trees.race.rows(lo, lo + (hi - lo - 1) // 2))
     total = clean + cleared + loose
     reached = clean + cleared + touched
-    return {
+    n = (hi - lo - 1) // 2
+    parts = {"touched": (lo, lo + n), "heavy": (lo + n, lo + 2 * n), "unclaimed": (lo + 2 * n, hi)}
+    branch = {}
+    for name, (a, b) in parts.items():
+        b_us, b_them, _, _ = _race_split(trees.race.rows(a, b))
+        branch[f"loose_us_{name}"] = b_us / (b_us + b_them) if b_us + b_them > MIN_BRANCH else None
+        branch[f"loose_mass_{name}"] = b_us + b_them
+    return branch | {
         "clean_interception": clean / (clean + touched) if clean + touched > MIN_BRANCH else None,
         "loose_recovery_own": us / (us + them) if us + them > MIN_BRANCH else None,
         "out_of_play_pass": (out + cleared) / total if total > MIN_BRANCH else None,
