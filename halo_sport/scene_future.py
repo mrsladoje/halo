@@ -19,6 +19,9 @@ from halo_sport.kscev import PITCH_X, PITCH_Y, Scene, Team
 
 # No predicted position lies more than this far outside the pitch (PRD §6.1, DEFAULT).
 PITCH_MARGIN = 2.0
+# The event trees read their futures on a grid of this many times per second: the 0.1 s step of the ball path
+# (PRD §6.1).
+TREE_TIMES_PER_S = 10
 
 
 class SceneFuture(Protocol):
@@ -41,6 +44,25 @@ def prefetch_times(future: SceneFuture, times) -> None:
     computes each scene when it is read."""
     if isinstance(future, BatchedFuture):
         future.prefetch_times(times)
+
+
+def on_tree_grid(t):
+    """``t`` rounded to the nearest time of the tree grid; one grid time is always the same float."""
+    return np.round(np.asarray(t, float) * TREE_TIMES_PER_S) / TREE_TIMES_PER_S
+
+
+@dataclass(frozen=True)
+class GridFuture:
+    """``future`` read at the nearest time of the tree grid (``on_tree_grid``), so branches whose times round alike
+    share one scene and one cached check."""
+
+    future: SceneFuture
+
+    def at(self, t: float) -> Scene:
+        return self.future.at(float(on_tree_grid(t)))
+
+    def prefetch_times(self, times) -> None:
+        prefetch_times(self.future, np.unique(on_tree_grid(times)))
 
 
 def clip_to_pitch(pos: np.ndarray, margin: float = PITCH_MARGIN) -> np.ndarray:

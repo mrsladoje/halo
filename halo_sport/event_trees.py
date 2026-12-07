@@ -58,7 +58,7 @@ from halo_sport.kscev import (
     shot_plan,
     xt_opp_at,
 )
-from halo_sport.scene_future import FrameFuture, SceneFuture, prefetch_times
+from halo_sport.scene_future import FrameFuture, GridFuture, SceneFuture, prefetch_times
 
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
 # The race reads a loose ball every 0.15 s for 2.4 s after the contact, then every 0.5 s to 5 s and every 1 s to
@@ -683,8 +683,8 @@ class EventTrees:
         self, engine: Engine, scene: Scene, future: SceneFuture | None, placed: PlacedPaths, outcome: PassOutcome, rows
     ) -> np.ndarray:
         """``C`` of each placed path ``rows`` (the nominal path of each option): the mass-weighted mean of its branch
-        costs over the failure mass ``1 - P``."""
-        future = future if future is not None else FrameFuture(scene)
+        costs over the failure mass ``1 - P``. The trees read ``future`` on the tree grid (``GridFuture``)."""
+        future = GridFuture(future if future is not None else FrameFuture(scene))
         trees = self.pass_trees(engine, future, placed, outcome, rows)
         consts, model = engine.consts, engine.model
         cost_clean = branch_costs.cost_opp(future, trees.clean_points, trees.clean_times, consts, model)
@@ -840,9 +840,9 @@ class EventTrees:
     def shot_tree(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> ShotTree:
         """The failure branches of one shot, all loose balls in one race with the rebound shot ``P`` of each point
         our team wins. Without ``future``, each branch reads the future ``engine.futures`` gives the execution path
-        it comes off (the frame without ``engine.futures``)."""
+        it comes off (the frame without ``engine.futures``), on the tree grid (``GridFuture``)."""
         consts, tc = engine.consts, self.tc
-        frame = future if future is not None else FrameFuture(scene)
+        frame = GridFuture(future if future is not None else FrameFuture(scene))
         own: dict[int, SceneFuture] = {}
 
         def futures_of(rows) -> list[SceneFuture]:
@@ -850,7 +850,8 @@ class EventTrees:
                 return [frame] * len(rows)
             need = sorted({int(r) for r in rows} - own.keys())
             if need:
-                own.update(zip(need, engine.futures(scene, [shot_plan(shot.paths[r]) for r in need]), strict=True))
+                plans = [shot_plan(shot.paths[r]) for r in need]
+                own.update(zip(need, map(GridFuture, engine.futures(scene, plans)), strict=True))
             return [own[int(r)] for r in rows]
 
         dfn = scene.defenders
