@@ -349,28 +349,31 @@ FREE_FLIGHT_M = 4.0
 TOUCH_MIN_SPEED = 3.0
 # The touch threshold is this quantile of the velocity change in free flight: the tracking noise a touch must beat.
 TOUCH_NOISE_QUANTILE = 0.95
-# A team keeps a touched ball when it holds it this long from the touch, each of its possessions starting at most
-# KEPT_GAP_S after the touch or after the one before (continuous possession).
+# A team keeps a touched ball when it holds it this long from the touch (KEPT_S), its first possession starting at
+# most KEPT_GAP_S after the touch; between two of its possessions the ball flies at most KEPT_PASS_S (a pass).
 KEPT_S = 1.0
 KEPT_GAP_S = 0.5
+KEPT_PASS_S = 3.0
 
 
 def is_kept(spans: list[tuple[int, int, int]], contact: int, team: int, fps: float) -> bool:
     """Whether ``team`` keeps the ball after the touch at frame ``contact``: ``spans`` are the possessions
     ``(frame_start, frame_end, team)`` after the pass, in order. The team's first possession starts within
-    ``KEPT_GAP_S`` of the touch, and no opponent possession starts before ``KEPT_S`` from it; a pass between two of
-    its players inside that time still counts. Possessions that end before ``KEPT_S`` with nothing after are not
-    kept."""
+    ``KEPT_GAP_S`` of the touch, no opponent possession starts before ``KEPT_S`` from it, and the team holds the ball
+    through that second: a possession of its own covers the second's end, or the ball is then on a pass of at most
+    ``KEPT_PASS_S`` between two of its possessions. Anything else (nothing after, a long gap) is not kept."""
     if not spans or spans[0][2] != team or spans[0][0] - contact > KEPT_GAP_S * fps:
         return False
     until = contact + KEPT_S * fps
+    last_end = None
     for start, end, holder in spans:
         if start > until:
-            return True
+            return holder == team and last_end is not None and start - last_end <= KEPT_PASS_S * fps
         if holder != team:
             return False
         if end >= until:
             return True
+        last_end = end
     return False
 
 
