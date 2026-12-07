@@ -52,6 +52,19 @@ def test_a_ball_that_turns_at_the_defender_is_his_touch():
     assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 4.0) == 10
 
 
+def test_the_kick_itself_is_no_touch_of_a_defender_beside_the_passer():
+    """The ball rests by a defender and is kicked at frame 5: its velocity changes there, but no flight comes into
+    that change, so it is the pass, not his touch."""
+    t = np.arange(N) / FPS
+    ball = np.stack([np.where(t > 0.5, 41.0 + 12.0 * (t - 0.5), 41.0), np.full(N, GOAL_Y), np.zeros(N)], -1)
+    pos = np.zeros((N, 2, 2))
+    pos[:, 0] = (40.5, GOAL_Y)
+    pos[:, 1] = (41.5, GOAL_Y + 0.8)
+    tr = _track(ball, pos)
+    assert fet.velocity_change(tr, np.array([5]))[0] > 4.0
+    assert fet.first_touch(tr, 6, N - 1, 1, 1, EngineConstants(), 4.0) is None
+
+
 def test_a_turn_below_the_noise_threshold_is_no_touch():
     assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 100.0) is None
 
@@ -70,17 +83,20 @@ def test_free_flight_reads_only_frames_with_nobody_near():
 
 
 def test_kept_needs_their_possession_at_once_and_no_opponent_possession_for_a_second():
-    """At 10 fps, a touch at frame 100: the defenders (team 1) start a possession within 0.5 s, and the attackers
-    have none before 1 s."""
+    """At 10 fps, a touch at frame 100: the defenders (team 1) start a possession within 0.5 s, the attackers have
+    none before 1 s, and the defenders hold the ball through that second (a pass between two of them counts)."""
     assert fet.is_kept([(100, 112, 1)], 100, 1, FPS)
     assert fet.is_kept([(103, 106, 1), (109, 115, 1)], 100, 1, FPS)  # a pass between two defenders
     assert fet.is_kept([(100, 104, 1), (112, 130, 1)], 100, 1, FPS)  # a longer pass between two defenders
-    assert fet.is_kept([(100, 104, 1), (115, 130, 0)], 100, 1, FPS)  # the attackers win it back only after 1 s
+    assert not fet.is_kept([(100, 104, 1), (115, 130, 0)], 100, 1, FPS)  # 0.4 s, nothing, then the attackers
     assert not fet.is_kept([(106, 140, 1)], 100, 1, FPS)  # their possession starts 0.6 s after the touch
     assert not fet.is_kept([(100, 105, 1), (106, 130, 0)], 100, 1, FPS)  # the passer's team wins it back
     assert not fet.is_kept([(100, 104, 1), (109, 130, 0)], 100, 1, FPS)  # an opponent possession at 0.9 s
     assert not fet.is_kept([(102, 130, 0)], 100, 1, FPS)  # the attackers have the next possession
     assert not fet.is_kept([(100, 105, 1)], 100, 1, FPS)  # held only 0.5 s, then nothing
+    assert not fet.is_kept([(100, 100, 1), (642, 700, 0)], 100, 1, FPS)  # a one-frame possession, then 54 s later
+    assert not fet.is_kept([(100, 100, 1), (642, 700, 1)], 100, 1, FPS)  # their own, but 54 s later: no evidence
+    assert fet.is_kept([(100, 104, 1), (125, 140, 1)], 100, 1, FPS)  # a 2.1 s pass between two defenders
 
 
 def test_q_ctrl_is_fitted_on_the_touches_of_failed_passes_only():
