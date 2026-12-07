@@ -610,9 +610,9 @@ class PassTrees:
     """The failure branches of the options of one ``pass_costs`` call.
 
     Clean interceptions: equal-mass points with their times, masses and option (``clean_owner``). Clearances out of
-    play: where each deflected path of a defender's uncontrolled touch leaves the pitch, with its time, line, mass and
-    option (``clear_owner``); ``clearable[j]``, option ``j``'s uncontrolled mass whose fan leaves the pitch, before
-    the clearance takes its share. Per option, the loose-ball masses (touched, miscontrolled, unclaimed) and its paths
+    play: where each deflected path of a defender's uncontrolled touch leaves the pitch, with its time, line, the mass
+    the clearance takes from that path and option (``clear_owner``); ``clearable[j]``, option ``j``'s uncontrolled
+    mass on paths that leave the pitch, before the clearance takes its share. Per option, the loose-ball masses (touched, miscontrolled, unclaimed) and its paths
     ``spans[j]`` in the shared ``race``: the first ``deflection_samples`` paths are touched balls, the next as many
     heavy touches, the last the unclaimed ball.
     """
@@ -730,10 +730,13 @@ class EventTrees:
             clean_t.append(SAMPLE_TIMES[k_full[idx]])
             clean_m.append(m)
             clean_owner.append(np.full(len(idx), j))
-            # The loose ball: a leg deflection at stratified points of the uncontrolled mass. Without that mass (no
-            # defender in reach) the branch keeps its rows with no mass, and the race skips them.
-            if uncontrolled.sum() > 1e-12:
-                ks = k_full[stratified_rows(uncontrolled, n_def)]
+            # The loose ball: a leg deflection at stratified points of the uncontrolled mass, each path carrying an
+            # equal share. Without that mass (no defender in reach) the branch keeps its rows with no mass, and the
+            # race skips them.
+            per_path = float(uncontrolled.sum()) / n_def
+            if per_path > 1e-12:
+                idx = stratified_rows(uncontrolled, n_def)
+                ks = k_full[idx]
                 t_k = SAMPLE_TIMES[ks]
                 legs = np.stack(
                     [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
@@ -741,39 +744,39 @@ class EventTrees:
                 v_out = leg_deflection(_velocity(path, ks), path[ks], legs, cc, nodes)
                 deflected, t_touch = deflected_paths(path[ks], v_out, consts, cc), t_k
             else:
+                idx = np.zeros(n_def, int)
                 deflected = deflected_paths(np.repeat(path[:1], n_def, 0), np.zeros((n_def, 3)), consts)
                 t_touch = np.zeros(n_def)
             fan = LooseBalls.from_deflection(deflected, t_touch, np.zeros(n_def), False)
-            # A clearance takes ``c`` of the uncontrolled mass out of play, over the lines where its deflected paths
-            # leave the pitch. A fan with no path off the pitch has no clearance: its mass stays loose.
+            # A clearance takes ``c`` (read at its own touch point) of each deflected path that leaves the pitch, over
+            # the line where that path leaves; a path that stays on the pitch has nothing to clear over.
             leaves, _, exit_at, exit_t, exit_line = _exits(fan.pos, fan.times)
-            out = np.flatnonzero(leaves)
-            hit = np.flatnonzero(uncontrolled > 1e-9) if tc.clearance is not None and len(out) else np.zeros(0, int)
-            c = np.zeros_like(w)
-            if len(hit):
-                t_hit = SAMPLE_TIMES[k_full[hit]]
+            out = np.flatnonzero(leaves) if per_path > 1e-12 else np.zeros(0, int)
+            c = np.zeros(n_def)
+            if tc.clearance is not None and len(out):
+                ko = k_full[idx[out]]
+                t_out = SAMPLE_TIMES[ko]
                 nearest = np.array(
                     [
                         _nearest_distance(future.at(float(t)).attackers, path[k, :2])
-                        for t, k in zip(t_hit, k_full[hit], strict=True)
+                        for t, k in zip(t_out, ko, strict=True)
                     ]
                 )
-                feats = clearance_features(path[k_full[hit], 0], path[k_full[hit], 1], height[hit], nearest)
-                c[hit] = clearance_chance(feats, tc)
-            cleared = float(uncontrolled @ c)
+                c[out] = clearance_chance(clearance_features(path[ko, 0], path[ko, 1], path[ko, 2], nearest), tc)
             clear_pts.append(exit_at[out, :2])
             clear_t.append(exit_t[out])
-            clear_m.append(np.full(len(out), cleared / max(len(out), 1)))
+            clear_m.append(c[out] * per_path)
             clear_line.append(exit_line[out])
             clear_owner.append(np.full(len(out), j))
-            clearable.append(float(uncontrolled.sum()) if len(out) else 0.0)
+            clearable.append(len(out) * per_path)
+            fan_mass = per_path * (1 - c)
 
             arrival = int(outcome.arrival[row])
             miscontrol = float(outcome.reach[row] * (1 - outcome.control[row]))
             unclaimed = float(outcome.unclaimed[row])
-            masses = (float(uncontrolled.sum()) - cleared, miscontrol, unclaimed)
+            masses = (float(fan_mass.sum()), miscontrol, unclaimed)
             branch_mass.append(masses)
-            parts = [replace(fan, mass=np.full(n_def, masses[0] / n_def))]
+            parts = [replace(fan, mass=fan_mass)]
             # Receiver miscontrols: a heavy touch at the arrival point.
             v_heavy = heavy_touch(np.repeat(_velocity(path, arrival)[None], n_def, 0), cc, nodes)
             at = np.repeat(path[arrival][None], n_def, 0)
