@@ -368,11 +368,14 @@ def off_woodwork(paths: DeflectedPaths, cc: ContactConstants, consts: EngineCons
     goal-line crossing is tested against the cylinders (``_cylinder_hits``), so a ball running along the goal line
     inside the pitch meets the post too. From the contact time on, each such path follows the reflected ball by a
     fresh lookup. Either goal; one bounce per path."""
-    pos, speed = paths.pos.copy(), paths.speed.copy()
-    m, length = pos.shape[:2]
-    if length < 2:
+    m, length = paths.pos.shape[:2]
+    if length < 2 or m == 0:
         return paths
-    x = pos[..., 0]
+    reach = POST_RADIUS + BALL_RADIUS
+    x = paths.pos[..., 0]
+    if not ((x >= PITCH_X - reach) | (x <= reach)).any():
+        return paths
+    pos, speed = paths.pos.copy(), paths.speed.copy()
     over = (x > PITCH_X) | (x < 0)
     over[:, 0] = False
     k_over = np.where(over.any(axis=1), np.argmax(over, axis=1), length)
@@ -382,7 +385,6 @@ def off_woodwork(paths: DeflectedPaths, cc: ContactConstants, consts: EngineCons
     m0[..., 0] = np.where(far, m0[..., 0], PITCH_X - m0[..., 0])
     m1[..., 0] = np.where(far, m1[..., 0], PITCH_X - m1[..., 0])
     step = np.arange(1, length)[None]
-    reach = POST_RADIUS + BALL_RADIUS
     box = GOAL_HALF_WIDTH + POST_RADIUS + reach
     near = (
         (step <= k_over[:, None])

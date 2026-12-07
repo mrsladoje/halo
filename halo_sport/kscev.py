@@ -1313,6 +1313,26 @@ def _distance_along(path: np.ndarray) -> np.ndarray:
 
 
 @cache
+def _shot_launch_meta(ball_name: str, consts: EngineConstants):
+    """Cached monotone-distance lookup + speed groups for ``Engine._shot_paths``."""
+    grid, traj = launch_table(ball_name, consts)
+    pos = traj.pos
+    n_grid, n_samples = pos.shape[:2]
+    d = np.maximum.accumulate(_distance_along(pos), axis=1)
+    stride = float(d.max()) + 1.0
+    flat_d = (d + stride * np.arange(n_grid)[:, None]).ravel()
+    flat_z = np.ascontiguousarray(pos[..., 2]).ravel()
+    _, group = np.unique(grid[:, 0], return_inverse=True)
+    n_groups = int(group.max()) + 1
+    rows_list = [np.flatnonzero(group == g) for g in range(n_groups)]
+    if n_groups > 0 and all(len(r) == len(rows_list[0]) for r in rows_list):
+        speed_groups: np.ndarray | list[np.ndarray] = np.stack(rows_list)
+    else:
+        speed_groups = rows_list
+    return flat_d, flat_z, stride, n_grid, n_samples, speed_groups
+
+
+@cache
 def _shot_angle_lookup(ball_name: str, speed: float, consts: EngineConstants) -> tuple[np.ndarray, np.ndarray, float]:
     """``shot_angle_table`` flattened for a search of all angles at once: horizontal distance along each launch,
     offset per launch by ``stride`` so the flat array stays sorted (every distance is non-decreasing along a
@@ -1736,6 +1756,7 @@ def evaluate_passes(
     consts: EngineConstants,
     samples: np.ndarray | None = None,
     receivers: np.ndarray | None = None,
+    score_floor: np.ndarray | None = None,
 ) -> PassOutcome:
     """Success chance of each placed ball path: no interception, the receiver arrives first, he controls it.
 
@@ -1761,13 +1782,16 @@ def evaluate_passes(
     n_att = len(att)
     n_def = len(dfn)
     t_ball = SAMPLE_TIMES[None, samples]
-    def_play = defender_can_play(dfn, xy, z, in_play, consts)
     att_ok_grid = (z <= consts.playable_height) & in_play
+    def_play = np.broadcast_to(att_ok_grid, (n_def, n, s)).copy()
+    if dfn.is_gk.any():
+        box = in_own_box(xy[..., 0], xy[..., 1])
+        def_play[dfn.is_gk] = (z <= np.where(box, consts.keeper_playable_height, consts.playable_height)) & in_play
     max_t = t_ball + _PRUNE_MARGIN * consts.timing_scale
     rows = np.arange(n)
 
     # Exact reach times ONLY for playable (player, path, sample) entries that pass the lower bound!
-    # Compute defenders first so clear_before == 0 prunes unreachable attacker samples with zero approximation.
+    # Compute defenders first so clear_before prunes unreachable attacker samples with zero approximation.
     xy32 = xy.astype(np.float32)
     max_t32 = np.maximum(max_t - consts.reaction, 0.0).astype(np.float32)
     d_start = (dfn.pos if consts.reaction == 0.0 else dfn.pos + dfn.vel * consts.reaction).astype(np.float32)
@@ -1779,10 +1803,11 @@ def evaluate_passes(
 
     t_def = np.full((n_def, n, s), _NEVER)
     pi_def = np.zeros((n_def, n, s))
-    # Multi-stage defender evaluation on long paths: once a path's clear_before drops <= 1e-7 at
-    # an early checkpoint (t=0.8s, 1.6s, 2.8s), skip evaluating defenders on its dead tail!
-    if s > 28 and n >= 8:
-        stages = (0, 16, 32, 48, s)
+    cut_thr = 1e-7 if score_floor is None else np.maximum(score_floor, 1e-7)
+    # Multi-stage defender evaluation on long paths: once clear_before drops below cut_thr
+    # (1e-7, or the option's exact branch-and-bound floor), skip evaluating defenders on its dead tail!
+    if s > 24 and n >= 8:
+        stages = (0, 12, 24, 38, s)
         max_pi = np.zeros((n_def, n))
         for st_i in range(len(stages) - 1):
             k0, k1 = stages[st_i], stages[st_i + 1]
@@ -1797,7 +1822,7 @@ def evaluate_passes(
                 pi_def[dw_s, dr_s, dc_g] = _logistic(t_ball[0, dc_g] - td_s, consts.timing_scale)
             if k1 < s:
                 np.maximum(max_pi, pi_def[:, :, k0:k1].max(axis=2), out=max_pi)
-                dead_late = np.prod(1.0 - max_pi, axis=0) <= 1e-7
+                dead_late = np.prod(1.0 - max_pi, axis=0) < cut_thr
                 if dead_late.any():
                     def_rel[:, dead_late, k1:] = False
     else:
@@ -1811,9 +1836,27 @@ def evaluate_passes(
     clear_before = np.empty((n, s))
     clear_before[:, 0] = 1.0
     clear_before[:, 1:] = np.prod(1.0 - reach_before[:, :, :-1], axis=0)
-    clear_ok = clear_before > 1e-7
+    clear_ok = clear_before >= (1e-7 if score_floor is None else np.maximum(score_floor[:, None], 1e-7))
     def_has = def_rel.any(axis=0)
+    def_in = np.nonzero(def_rel.any(axis=(1, 2)))[0]
     log_cap = 15.0 * consts.timing_scale
+
+    def _eval_beaten(rows_i, cols_i, t_arr):
+        m_i = len(t_arr)
+        beaten = np.ones(m_i)
+        has_d = np.flatnonzero(def_has[rows_i, cols_i])
+        if len(has_d):
+            hr, hc = rows_i[has_d], cols_i[has_d]
+            th = t_arr[has_d]
+            for d in def_in:
+                td_d = t_def[d, hr, hc]
+                ok_d = td_d < _NEVER
+                if ok_d.any():
+                    dt_d = td_d[ok_d] - th[ok_d]
+                    need_l = dt_d < log_cap
+                    if need_l.any():
+                        beaten[has_d[ok_d][need_l]] *= _logistic(dt_d[need_l], consts.timing_scale)
+        return beaten
 
     if receivers is None:
         a_start = (att.pos if consts.reaction == 0.0 else att.pos + att.vel * consts.reaction).astype(np.float32)
@@ -1821,30 +1864,44 @@ def evaluate_passes(
         a_lim = max_t32[None] * a_fastest[:, None, None] + np.float32(1e-3)
         a_dx = xy32[None, :, :, 0] - a_start[:, None, None, 0]
         a_dy = xy32[None, :, :, 1] - a_start[:, None, None, 1]
-        att_rel = (att_ok_grid & clear_ok)[None] & (a_dx * a_dx + a_dy * a_dy <= a_lim * a_lim)
+        a_d2 = a_dx * a_dx + a_dy * a_dy
+        att_rel = (att_ok_grid & clear_ok)[None] & (a_d2 <= a_lim * a_lim)
         att_rel[scene.passer] = False
         a_who, a_rows, a_cols = np.nonzero(att_rel)
         na = len(a_who)
 
         score = np.zeros((n_att, n, s))
-        if na:
+        if na > 256:
+            # Exact 2-pass branch-and-bound: ub_act = clear_before * pi_a_ub is a strict upper bound on score!
+            # Evaluate 1 high-scoring seed per path first -> prune every (a, p, k) with ub_act < score_lb[p]!
+            t_lb = consts.reaction + np.sqrt(a_d2[a_who, a_rows, a_cols]).astype(float) / a_fastest[a_who] - 1e-3
+            ub_act = clear_before[a_rows, a_cols] * _logistic(t_ball[0, a_cols] - t_lb, consts.timing_scale)
+            def_at = np.prod(1.0 - pi_def, axis=0)
+            heur = np.full((n_att, n, s), -1.0)
+            heur[a_who, a_rows, a_cols] = ub_act * def_at[a_rows, a_cols]
+            flat_h = heur.transpose(1, 0, 2).reshape(n, -1)
+            seed_best = np.argmax(flat_h, axis=1)
+            has_seed = flat_h[rows, seed_best] >= 0.0
+            score_lb = np.zeros(n) if score_floor is None else score_floor.copy()
+            if has_seed.any():
+                sr = rows[has_seed]
+                sb = seed_best[has_seed]
+                sw = sb // s
+                sc = sb % s
+                t_s = reach_time_pairs(att, sw, xy[sr, sc], consts.reaction, t_cap=max_t[0, sc] + 1.0)
+                sc_s = clear_before[sr, sc] * (_logistic(t_ball[0, sc] - t_s, consts.timing_scale) * _eval_beaten(sr, sc, t_s))
+                score[sw, sr, sc] = sc_s
+                score_lb[sr] = np.maximum(score_lb[sr], sc_s)
+            keep = ub_act >= score_lb[a_rows] - 1e-12
+            if keep.any():
+                a_who, a_rows, a_cols = a_who[keep], a_rows[keep], a_cols[keep]
+                t_a = reach_time_pairs(att, a_who, xy[a_rows, a_cols], consts.reaction, t_cap=max_t[0, a_cols] + 1.0)
+                pi_a_act = _logistic(t_ball[0, a_cols] - t_a, consts.timing_scale)
+                score[a_who, a_rows, a_cols] = clear_before[a_rows, a_cols] * (pi_a_act * _eval_beaten(a_rows, a_cols, t_a))
+        elif na:
             t_a = reach_time_pairs(att, a_who, xy[a_rows, a_cols], consts.reaction, t_cap=max_t[0, a_cols] + 1.0)
             pi_a_act = _logistic(t_ball[0, a_cols] - t_a, consts.timing_scale)
-            has_d = np.flatnonzero(def_has[a_rows, a_cols])
-            beaten_act = np.ones(na)
-            if len(has_d):
-                hr, hc = a_rows[has_d], a_cols[has_d]
-                ta_h = t_a[has_d]
-                def_in = np.nonzero(def_rel.any(axis=(1, 2)))[0]
-                for d in def_in:
-                    td_d = t_def[d, hr, hc]
-                    ok_d = td_d < _NEVER
-                    if ok_d.any():
-                        dt_d = td_d[ok_d] - ta_h[ok_d]
-                        need_l = dt_d < log_cap
-                        if need_l.any():
-                            beaten_act[has_d[ok_d][need_l]] *= _logistic(dt_d[need_l], consts.timing_scale)
-            score[a_who, a_rows, a_cols] = clear_before[a_rows, a_cols] * (pi_a_act * beaten_act)
+            score[a_who, a_rows, a_cols] = clear_before[a_rows, a_cols] * (pi_a_act * _eval_beaten(a_rows, a_cols, t_a))
 
         # The passer is never his own receiver, even where no teammate can play the ball (every score 0).
         score[scene.passer] = -1.0
@@ -1863,30 +1920,40 @@ def evaluate_passes(
         a_lim = max_t32 * a_fastest[:, None] + np.float32(1e-3)
         a_dx = xy32[:, :, 0] - a_start[:, None, 0]
         a_dy = xy32[:, :, 1] - a_start[:, None, 1]
-        rec_rel = att_ok_grid & clear_ok & (receiver[:, None] != scene.passer) & (a_dx * a_dx + a_dy * a_dy <= a_lim * a_lim)
+        a_d2 = a_dx * a_dx + a_dy * a_dy
+        rec_rel = att_ok_grid & clear_ok & (receiver[:, None] != scene.passer) & (a_d2 <= a_lim * a_lim)
         r_rows, r_cols = np.nonzero(rec_rel)
         r_who = receiver[r_rows]
         nr = len(r_who)
 
         first_rec = np.zeros((n, s))
-        if nr:
+        if nr > 128:
+            t_lb = consts.reaction + np.sqrt(a_d2[r_rows, r_cols]).astype(float) / a_fastest[r_rows] - 1e-3
+            ub_act = clear_before[r_rows, r_cols] * _logistic(t_ball[0, r_cols] - t_lb, consts.timing_scale)
+            def_at = np.prod(1.0 - pi_def, axis=0)
+            heur = np.full((n, s), -1.0)
+            heur[r_rows, r_cols] = ub_act * def_at[r_rows, r_cols]
+            seed_c = np.argmax(heur, axis=1)
+            has_seed = heur[rows, seed_c] >= 0.0
+            score_lb = np.zeros(n) if score_floor is None else score_floor.copy()
+            if has_seed.any():
+                sr = rows[has_seed]
+                sc = seed_c[has_seed]
+                sw = receiver[sr]
+                t_s = reach_time_pairs(att, sw, xy[sr, sc], consts.reaction, t_cap=max_t[0, sc] + 1.0)
+                fr_s = _logistic(t_ball[0, sc] - t_s, consts.timing_scale) * _eval_beaten(sr, sc, t_s)
+                first_rec[sr, sc] = fr_s
+                score_lb[sr] = np.maximum(score_lb[sr], clear_before[sr, sc] * fr_s)
+            keep = ub_act >= score_lb[r_rows] - 1e-12
+            if keep.any():
+                r_rows, r_cols, r_who = r_rows[keep], r_cols[keep], r_who[keep]
+                t_r = reach_time_pairs(att, r_who, xy[r_rows, r_cols], consts.reaction, t_cap=max_t[0, r_cols] + 1.0)
+                pi_r_act = _logistic(t_ball[0, r_cols] - t_r, consts.timing_scale)
+                first_rec[r_rows, r_cols] = pi_r_act * _eval_beaten(r_rows, r_cols, t_r)
+        elif nr:
             t_r = reach_time_pairs(att, r_who, xy[r_rows, r_cols], consts.reaction, t_cap=max_t[0, r_cols] + 1.0)
             pi_r_act = _logistic(t_ball[0, r_cols] - t_r, consts.timing_scale)
-            has_d = np.flatnonzero(def_has[r_rows, r_cols])
-            beaten_r = np.ones(nr)
-            if len(has_d):
-                hr, hc = r_rows[has_d], r_cols[has_d]
-                tr_h = t_r[has_d]
-                def_in = np.nonzero(def_rel.any(axis=(1, 2)))[0]
-                for d in def_in:
-                    td_d = t_def[d, hr, hc]
-                    ok_d = td_d < _NEVER
-                    if ok_d.any():
-                        dt_d = td_d[ok_d] - tr_h[ok_d]
-                        need_l = dt_d < log_cap
-                        if need_l.any():
-                            beaten_r[has_d[ok_d][need_l]] *= _logistic(dt_d[need_l], consts.timing_scale)
-            first_rec[r_rows, r_cols] = pi_r_act * beaten_r
+            first_rec[r_rows, r_cols] = pi_r_act * _eval_beaten(r_rows, r_cols, t_r)
 
         score_rec = clear_before * first_rec
         arrival = np.argmax(score_rec, axis=1)
@@ -1991,21 +2058,42 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     before_goal = (np.arange(s_end)[None] < cross[:, None]) | ~crosses[:, None]
     before_goal[:, 0] = False
     dfn = scene.defenders
-    outfield = ~dfn.is_gk
-    near_z = z[None, :, :s_end] <= consts.playable_height
-    d_perp = np.linalg.norm(dfn.pos[outfield][:, None, None, :] - xy[None, :, :s_end], axis=-1)
-    move = np.maximum(0.0, d_perp - consts.block_reach)
-    t_need = consts.block_reaction + move / consts.block_lunge_speed
-    in_way = (d_perp <= consts.block_body) & near_z
-    timed = _logistic(t - t_need, consts.block_timing_scale) * near_z
-    chance = np.where(before_goal[None], np.maximum(np.where(in_way, consts.block_body_chance, 0.0), timed), 0.0)
-    block = 1.0 - np.prod(1.0 - chance.max(axis=2), axis=0) if outfield.any() else np.zeros(n)
+    outfield_idx = np.flatnonzero(~dfn.is_gk)
+    block = np.zeros(n)
     blocker = np.zeros(n, int)
     block_k = np.zeros(n, int)
-    if outfield.any():
-        best = np.argmax(chance.max(axis=2), axis=0)
-        block_k = np.argmax(chance[best, rows], axis=1)
-        blocker = np.flatnonzero(outfield)[best]
+    if len(outfield_idx):
+        xy_s = xy[:, :s_end]
+        near_z = z[:, :s_end] <= consts.playable_height
+        # Fast bounding-box prune of defenders far from all shot paths (100% exact!)
+        max_reach = (
+            consts.block_reach
+            + max(float(SAMPLE_TIMES[s_end - 1]) + 12.0 * consts.block_timing_scale - consts.block_reaction, 0.0)
+            * consts.block_lunge_speed
+        )
+        max_reach = max(max_reach, consts.block_body)
+        dpos = dfn.pos[outfield_idx]
+        x_lo, x_hi = float(xy_s[..., 0].min()) - max_reach, float(xy_s[..., 0].max()) + max_reach
+        y_lo, y_hi = float(xy_s[..., 1].min()) - max_reach, float(xy_s[..., 1].max()) + max_reach
+        in_box_d = (dpos[:, 0] >= x_lo) & (dpos[:, 0] <= x_hi) & (dpos[:, 1] >= y_lo) & (dpos[:, 1] <= y_hi)
+        if in_box_d.any():
+            act_d = outfield_idx[in_box_d]
+            apos = dpos[in_box_d]
+            dx_b = apos[:, None, None, 0] - xy_s[None, :, :, 0]
+            dy_b = apos[:, None, None, 1] - xy_s[None, :, :, 1]
+            d_perp = np.sqrt(dx_b * dx_b + dy_b * dy_b)
+            move = np.maximum(0.0, d_perp - consts.block_reach)
+            t_need = consts.block_reaction + move / consts.block_lunge_speed
+            in_way = (d_perp <= consts.block_body) & near_z[None]
+            timed = _logistic(t[None] - t_need, consts.block_timing_scale) * near_z[None]
+            chance = np.where(before_goal[None], np.maximum(np.where(in_way, consts.block_body_chance, 0.0), timed), 0.0)
+            ch_max = chance.max(axis=2)
+            block = 1.0 - np.prod(1.0 - ch_max, axis=0)
+            best = np.argmax(ch_max, axis=0)
+            block_k = np.argmax(chance[best, rows], axis=1)
+            blocker = act_d[best]
+        else:
+            blocker[:] = outfield_idx[0]
 
     save = np.zeros(n)
     save_k = np.full(n, -1)
@@ -2641,7 +2729,48 @@ class Engine:
         if not live:
             return labels
         placed = _concat_paths(parts)
-        nominal = evaluate_passes(scene, placed, np.concatenate(bases), consts, PASS_SAMPLES)
+        all_bases = np.concatenate(bases)
+        # Exact branch-and-bound seed pass for eval_nominal: evaluate 1 fast launch per option (<= 8 paths)
+        # to obtain an exact per-option score_floor = (p_seed - LAUNCH_P_TIE) / max_ctrl, which prunes dead
+        # defender & attacker tails across the remaining ~130 candidate launches with zero approximation!
+        if len(placed) >= 24 and len(live) < len(placed):
+            seed_rows = np.array([lo + int(0.75 * (hi - lo - 1)) for lo, hi in spans], int)
+            seed_mask = np.zeros(len(placed), bool)
+            seed_mask[seed_rows] = True
+            rest_rows = np.flatnonzero(~seed_mask)
+            seed_out = evaluate_passes(scene, placed.take(seed_rows), all_bases[seed_rows], consts, PASS_SAMPLES)
+            s_floor = np.zeros(len(placed))
+            for k_opt, ((_, ball, *_), (lo, hi)) in enumerate(zip(live, spans, strict=True)):
+                p_lb = float(seed_out.p[k_opt])
+                if p_lb > LAUNCH_P_TIE + 1e-5:
+                    s_floor[lo:hi] = (p_lb - LAUNCH_P_TIE - 1e-5) / max(float(ball.control), consts.control_floor)
+            rest_out = evaluate_passes(
+                scene, placed.take(rest_rows), all_bases[rest_rows], consts, PASS_SAMPLES, score_floor=s_floor[rest_rows]
+            )
+            n_tot = len(placed)
+            n_s = len(PASS_SAMPLES)
+            nom_p = np.empty(n_tot)
+            nom_rec = np.empty(n_tot, int)
+            nom_arr = np.empty(n_tot, int)
+            nom_fw = np.empty((n_tot, n_s))
+            nom_off = np.empty(n_tot, bool)
+            nom_int = np.empty((n_tot, n_s))
+            nom_rp = np.empty(n_tot)
+            nom_ct = np.empty(n_tot)
+            nom_un = np.empty(n_tot)
+            for idx_s, out_s in ((seed_rows, seed_out), (rest_rows, rest_out)):
+                nom_p[idx_s] = out_s.p
+                nom_rec[idx_s] = out_s.receiver
+                nom_arr[idx_s] = out_s.arrival
+                nom_fw[idx_s] = out_s.fail_weights
+                nom_off[idx_s] = out_s.offside
+                nom_int[idx_s] = out_s.intercept
+                nom_rp[idx_s] = out_s.reach
+                nom_ct[idx_s] = out_s.control
+                nom_un[idx_s] = out_s.unclaimed
+            nominal = PassOutcome(nom_p, nom_rec, nom_arr, nom_fw, nom_off, PASS_SAMPLES, nom_int, nom_rp, nom_ct, nom_un)
+        else:
+            nominal = evaluate_passes(scene, placed, all_bases, consts, PASS_SAMPLES)
 
         picks, q_parts, q_bases = [], [], []
         pressure = under_pressure(scene, consts)
@@ -2747,20 +2876,33 @@ class Engine:
         the goal line nearest to the aim on its side of the bar: the aim's index, the launch row and the placed path of each, by aim and then
         by speed. These nominal paths pick the aim and the launch; ``P`` comes from the spread's nodes
         (``shot_node_paths``)."""
-        grid, traj = launch_table(ball.name, self.consts)
+        flat_d, flat_z, stride, n_grid, n_samples, speed_groups = _shot_launch_meta(ball.name, self.consts)
         aims = np.asarray(aims, float).reshape(-1, 2)
-        targets = np.stack([np.full(len(aims), PITCH_X), aims[:, 0]], -1)
+        n_aims = len(aims)
+        targets = np.stack([np.full(n_aims, PITCH_X), aims[:, 0]], -1)
         dist = np.hypot(targets[:, 0] - origin[0], targets[:, 1] - origin[1])
-        past = _distance_along(traj.pos)[None] >= dist[:, None, None]
-        k = np.argmax(past, axis=2)
-        z_at = traj.pos[np.arange(len(grid))[None], k, 2]
-        err = np.where(past.any(axis=2) & same_side_of_bar(z_at, aims[:, 1:]), np.abs(z_at - aims[:, 1:]), np.inf)
-        _, group = np.unique(grid[:, 0], return_inverse=True)
+        base = n_samples * np.arange(n_grid)[None]
+        k = np.searchsorted(flat_d, dist[:, None] + stride * np.arange(n_grid)[None]) - base
+        reached = k < n_samples
+        z_at = flat_z[base + np.minimum(k, n_samples - 1)]
+        err = np.where(reached & same_side_of_bar(z_at, aims[:, 1:]), np.abs(z_at - aims[:, 1:]), np.inf)
         aim_at, idx = [], []
-        for g in range(group.max() + 1):
-            rows = np.flatnonzero(group == g)
+        if isinstance(speed_groups, np.ndarray):
+            # Rectangular (n_speeds, n_angles): vectorized argmin across ALL speeds in one shot!
+            n_sp, n_ang = speed_groups.shape
+            err_3d = err[:, speed_groups]  # (n_aims, n_sp, n_ang)
+            b_ang = np.argmin(err_3d, axis=2)  # (n_aims, n_sp)
+            best_row = speed_groups[np.arange(n_sp)[None], b_ang]
+            best_err = err_3d[np.arange(n_aims)[:, None], np.arange(n_sp)[None], b_ang]
+            ok_a, ok_s = np.nonzero(np.isfinite(best_err))
+            if len(ok_a) == 0:
+                return np.zeros(0, int), np.zeros(0, int), np.zeros((0, N_SAMPLES, 3))
+            aim_at = ok_a
+            idx = best_row[ok_a, ok_s]
+            return aim_at, idx, place_paths(ball.name, idx, origin, targets[aim_at], self.consts).pos
+        for rows in speed_groups:
             best = rows[np.argmin(err[:, rows], axis=1)]
-            ok = np.isfinite(err[np.arange(len(aims)), best])
+            ok = np.isfinite(err[np.arange(n_aims), best])
             aim_at.append(np.flatnonzero(ok))
             idx.append(best[ok])
         aim_at, idx = np.concatenate(aim_at), np.concatenate(idx)

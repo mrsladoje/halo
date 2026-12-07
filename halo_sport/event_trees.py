@@ -535,7 +535,6 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
     a_dx = xy[None, :, :, 0] - a_sx[:, :, None]
     a_dy = xy[None, :, :, 1] - a_sy[:, :, None]
     a_need = att_ok & (a_dx * a_dx + a_dy * a_dy <= a_lim * a_lim)
-    aw, ar, ac = np.nonzero(a_need)
 
     # Prune defenders with squared distance (only playable points; skip keeper rows overridden below!)
     d_start = def_team.pos if consts.reaction == 0.0 else def_team.pos + def_team.vel * consts.reaction
@@ -551,27 +550,14 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
         g0 = int(gk[0])
         for i, _ in gk_rows:
             d_need[g0, i] = False
-    dw, dr, dc = np.nonzero(d_need)
 
     both_team = att_team + def_team
     n_att_all = len(att_team)
-    all_who = np.concatenate([group[ar] * n_att + aw, n_att_all + group[dr] * n_def + dw])
-    all_rows = np.concatenate([ar, dr])
-    all_cols = np.concatenate([ac, dc])
-    all_t = reach_time_pairs(both_team, all_who, xy[all_rows, all_cols], consts.reaction)
-    na = len(aw)
     t_att = np.full((n_att, m, r), _NEVER)
     t_def = np.full((n_def, m, r), _NEVER)
     pi_att = np.zeros((n_att, m, r))
     pi_def = np.zeros((n_def, m, r))
-    if na:
-        ta_vals = all_t[:na]
-        t_att[aw, ar, ac] = ta_vals
-        pi_att[aw, ar, ac] = _logistic(t_rel[ar, ac] - ta_vals, consts.timing_scale)
-    if len(dw):
-        td_vals = all_t[na:]
-        t_def[dw, dr, dc] = td_vals
-        pi_def[dw, dr, dc] = _logistic(t_rel[dr, dc] - td_vals, consts.timing_scale)
+
     if gk_rows:
         g0 = int(gk[0])
         for i, keeper in gk_rows:
@@ -583,6 +569,64 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
             if ok_g.any():
                 t_def[g0, i, ok_g] = tk[ok_g]
                 pi_def[g0, i, ok_g] = _logistic(t_rel[i, ok_g] - tk[ok_g], consts.timing_scale)
+
+    # Multi-stage race evaluation: once a loose ball is already claimed (>= 1 - 1e-7) at an early sample,
+    # skip evaluating reach_time_pairs on its dead tail (t = 2..15 s)!
+    if r > 14 and m >= 8:
+        stages = (0, 10, 20, r)
+        max_pa = np.zeros((n_att, m))
+        max_pd = np.zeros((n_def, m))
+        for st_i in range(len(stages) - 1):
+            k0, k1 = stages[st_i], min(stages[st_i + 1], r)
+            if k0 >= r:
+                break
+            aw, ar, ac = np.nonzero(a_need[:, :, k0:k1])
+            dw, dr, dc = np.nonzero(d_need[:, :, k0:k1])
+            na = len(aw)
+            nd = len(dw)
+            if na or nd:
+                ac_g = ac + k0
+                dc_g = dc + k0
+                all_who = np.concatenate([group[ar] * n_att + aw, n_att_all + group[dr] * n_def + dw])
+                all_rows = np.concatenate([ar, dr])
+                all_cols = np.concatenate([ac_g, dc_g])
+                t_cap_st = t_rel[all_rows, all_cols] + margin_t + 1.0
+                all_t = reach_time_pairs(both_team, all_who, xy[all_rows, all_cols], consts.reaction, t_cap=t_cap_st)
+                if na:
+                    ta_vals = all_t[:na]
+                    t_att[aw, ar, ac_g] = ta_vals
+                    pi_att[aw, ar, ac_g] = _logistic(t_rel[ar, ac_g] - ta_vals, consts.timing_scale)
+                if nd:
+                    td_vals = all_t[na:]
+                    t_def[dw, dr, dc_g] = td_vals
+                    pi_def[dw, dr, dc_g] = _logistic(t_rel[dr, dc_g] - td_vals, consts.timing_scale)
+            if k1 < r:
+                np.maximum(max_pa, pi_att[:, :, k0:k1].max(axis=2), out=max_pa)
+                np.maximum(max_pd, pi_def[:, :, k0:k1].max(axis=2), out=max_pd)
+                unclaimed_s = np.prod(1.0 - max_pa, axis=0) * np.prod(1.0 - max_pd, axis=0)
+                dead_late = unclaimed_s <= 1e-7
+                if dead_late.any():
+                    a_need[:, dead_late, k1:] = False
+                    d_need[:, dead_late, k1:] = False
+    else:
+        aw, ar, ac = np.nonzero(a_need)
+        dw, dr, dc = np.nonzero(d_need)
+        na = len(aw)
+        nd = len(dw)
+        if na or nd:
+            all_who = np.concatenate([group[ar] * n_att + aw, n_att_all + group[dr] * n_def + dw])
+            all_rows = np.concatenate([ar, dr])
+            all_cols = np.concatenate([ac, dc])
+            t_cap_all = t_rel[all_rows, all_cols] + margin_t + 1.0
+            all_t = reach_time_pairs(both_team, all_who, xy[all_rows, all_cols], consts.reaction, t_cap=t_cap_all)
+            if na:
+                ta_vals = all_t[:na]
+                t_att[aw, ar, ac] = ta_vals
+                pi_att[aw, ar, ac] = _logistic(t_rel[ar, ac] - ta_vals, consts.timing_scale)
+            if nd:
+                td_vals = all_t[na:]
+                t_def[dw, dr, dc] = td_vals
+                pi_def[dw, dr, dc] = _logistic(t_rel[dr, dc] - td_vals, consts.timing_scale)
 
     has_att = 1 - np.prod(1 - np.maximum.accumulate(pi_att, axis=2), axis=0)
     has_def = 1 - np.prod(1 - np.maximum.accumulate(pi_def, axis=2), axis=0)
