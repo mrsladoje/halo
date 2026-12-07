@@ -690,6 +690,12 @@ def launch_table(ball_name: str, consts: EngineConstants) -> tuple[np.ndarray, T
     return grid, integrate_flight(grid[:, 0], grid[:, 1], spin, ball, consts)
 
 
+def same_side_of_bar(z: np.ndarray, aim_z: float) -> np.ndarray:
+    """Whether each crossing height ``z`` is on the side of ``GOAL_INNER_HEIGHT`` its aim is: a path solved for a
+    node over the bar must not score, and one under it must not go over."""
+    return (np.asarray(z) <= GOAL_INNER_HEIGHT) == (aim_z <= GOAL_INNER_HEIGHT)
+
+
 @cache
 def shot_angle_table(ball_name: str, speed: float, consts: EngineConstants) -> Trajectories:
     """Launches of a shot type at one speed on a fine angle grid (``SHOT_NODE_ANGLES``): an execution error can send
@@ -704,7 +710,7 @@ def shot_node_path(
 ) -> np.ndarray | None:
     """The path ``(S, 3)`` at ``speed`` whose centre crosses the goal line at ``aim_yz``: the angle of
     ``shot_angle_table`` whose height at the line (interpolated) is nearest, or ``None`` when no angle crosses within
-    ``SHOT_HEIGHT_TOLERANCE`` of it."""
+    ``SHOT_HEIGHT_TOLERANCE`` of it on the aim's side of the bar (``same_side_of_bar``)."""
     traj = shot_angle_table(ball_name, float(speed), consts)
     target = np.array([PITCH_X, aim_yz[0]])
     delta = target - origin
@@ -715,7 +721,7 @@ def shot_node_path(
     rows = np.arange(len(d))
     frac = np.clip((dist - d[rows, k1 - 1]) / np.maximum(d[rows, k1] - d[rows, k1 - 1], 1e-9), 0, 1)
     z_at = traj.pos[rows, k1 - 1, 2] + frac * (traj.pos[rows, k1, 2] - traj.pos[rows, k1 - 1, 2])
-    err = np.where(reached, np.abs(z_at - aim_yz[1]), np.inf)
+    err = np.where(reached & same_side_of_bar(z_at, aim_yz[1]), np.abs(z_at - aim_yz[1]), np.inf)
     best = int(np.argmin(err))
     if err[best] > SHOT_HEIGHT_TOLERANCE:
         return None
@@ -1843,7 +1849,7 @@ class Engine:
         k = np.argmax(d >= dist, axis=1)
         reached = (d >= dist).any(axis=1)
         z_at = traj.pos[np.arange(len(grid)), k, 2]
-        err = np.where(reached, np.abs(z_at - aim_yz[1]), np.inf)
+        err = np.where(reached & same_side_of_bar(z_at, aim_yz[1]), np.abs(z_at - aim_yz[1]), np.inf)
         chosen = []
         for speed in np.unique(grid[:, 0]):
             rows = np.where(grid[:, 0] == speed)[0]

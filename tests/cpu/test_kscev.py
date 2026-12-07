@@ -629,3 +629,19 @@ def test_the_passer_is_no_receiver_where_no_teammate_can_play_the_ball():
     placed = place_paths("driven", np.array([0]), scene.ball.astype(float), np.array([80.0, 34.0]), EngineConstants())
     out = evaluate_passes(scene, placed, np.array([BALL_TYPES["driven"].control]), EngineConstants(), CHOICE_SAMPLES)
     assert out.receiver[0] != scene.passer
+
+
+def _crossing_height(path: np.ndarray, origin: np.ndarray, aim_y: float) -> float:
+    dist = float(np.hypot(PITCH_X - origin[0], aim_y - origin[1]))
+    d = np.hypot(*(path[:, :2] - origin).T)
+    k = int(np.argmax(d >= dist))
+    return float(np.interp(dist, d[k - 1 : k + 1], path[k - 1 : k + 1, 2]))
+
+
+@pytest.mark.parametrize("aim_z", [2.30, 2.34, 2.40, 2.526])
+@pytest.mark.parametrize(("speed", "x"), [(14.0, PITCH_X - 2.525), (18.0, PITCH_X - 2.525), (22.0, 80.0)])
+def test_a_shot_node_crosses_the_bar_line_on_its_aims_side(aim_z, speed, x):
+    origin = np.array([x, GOAL_Y])
+    path = shot_node_path("shot:placed", speed, origin, (GOAL_Y, aim_z), EngineConstants())
+    if path is not None:
+        assert (_crossing_height(path, origin, GOAL_Y) <= GOAL_INNER_HEIGHT) == (aim_z <= GOAL_INNER_HEIGHT)
