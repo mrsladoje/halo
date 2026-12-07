@@ -46,16 +46,11 @@ from halo_sport.kscev import (
     Engine,
     EngineConstants,
     Option,
-    in_own_box,
     load_fitted_constants,
-    playable_heights,
 )
 from halo_sport.scene_future import FrameFuture, SceneFuture
 from halo_sport.validation_stats import wilson
 
-# A player this close to a ball he can play (``kscev.playable_heights``) has reached it; the q_ctrl fit uses the
-# same radius.
-REACH_RADIUS = 1.5
 # A team that keeps the ball this long after its first contact controlled it.
 KEPT_S = 1.0
 # The next possession must start this soon after the kick, in the same period.
@@ -154,25 +149,11 @@ def _turned(xy: np.ndarray, sign: int) -> np.ndarray:
     return (np.asarray(xy, float) - centre) * sign + centre
 
 
-def reaching(track: td.Tracking, f: int, defending: int, sign: int, consts: EngineConstants) -> np.ndarray:
-    """Per player, whether he reaches the ball at frame ``f``: within ``REACH_RADIUS`` of it, and the ball no higher
-    than he can play by the engine's rule (``kscev.playable_heights``: the keeper of ``defending``, whose opponents
-    attack with ``sign``, plays higher inside his box). An aerial ball over a player is not reached, so a header won
-    over the ball counts as a loose ball, as the engine's unclaimed branch counts it."""
-    b = track.ball[f]
-    if np.isnan(b).any():
-        return np.zeros(len(track.team), bool)
-    x, y = _turned(b[:2], sign)
-    keeper = track.is_gk & (track.team == defending)
-    d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
-    return (d <= REACH_RADIUS) & (b[2] <= playable_heights(keeper, in_own_box(x, y), consts))
-
-
 def first_reach(track: td.Tracking, start: int, end: int, team: int, sign: int, consts: EngineConstants) -> int | None:
-    """The first frame in ``start..end`` where a detected player of ``team`` reaches the ball (``reaching``); the
-    opponents of ``team`` attack with ``sign``."""
+    """The first frame in ``start..end`` where a detected player of ``team`` reaches the ball (``td.reaching``);
+    the opponents of ``team`` attack with ``sign``."""
     for f in range(start, min(end, len(track.ball) - 1) + 1):
-        if ((track.team == team) & track.detected[f] & reaching(track, f, team, sign, consts)).any():
+        if ((track.team == team) & track.detected[f] & td.reaching(track, f, team, sign, consts)).any():
             return f
     return None
 
@@ -317,7 +298,7 @@ def _contact_frame(track: td.Tracking, kick: int, player: int) -> int | None:
     ball."""
     end = min(kick + round(CONTACT_SEARCH_S * track.fps), len(track.ball) - 1)
     d = np.linalg.norm(track.pos[kick + 2 : end, player] - track.ball[kick + 2 : end, :2], axis=1)
-    hit = np.flatnonzero(d <= REACH_RADIUS)
+    hit = np.flatnonzero(d <= td.REACH_RADIUS)
     return kick + 2 + int(hit[0]) if len(hit) else None
 
 
@@ -330,7 +311,7 @@ def _recovery(
     sign: int,
     consts: EngineConstants,
 ) -> int | None:
-    """The team of the nearest player who first reaches the ball (``reaching``) after a contact (the contact player
+    """The team of the nearest player who first reaches the ball (``td.reaching``) after a contact (the contact player
     only after ``CONTACT_ACTION_S``); ``None`` when the ball goes dead first or nobody reaches it in
     ``NEXT_WITHIN_S``."""
     start = contact + round(LEAVE_S * track.fps)
@@ -339,7 +320,7 @@ def _recovery(
         if not alive[f]:
             return None
         d = np.linalg.norm(track.pos[f] - track.ball[f, :2], axis=1)
-        d[~reaching(track, f, defending, sign, consts)] = np.inf
+        d[~td.reaching(track, f, defending, sign, consts)] = np.inf
         if f < own_until:
             d[player] = np.inf
         if np.isfinite(d).any():

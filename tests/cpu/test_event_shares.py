@@ -77,12 +77,12 @@ def test_a_ball_above_the_playable_height_is_not_reached_except_by_the_keeper_in
     ball = np.array([[PITCH_X - 5.0, GOAL_Y, 2.4], [60.0, GOAL_Y, 2.4]])
     tr = _track(ball, pos)
     tr.is_gk[1] = True
-    assert es.reaching(tr, 0, 1, 1, consts).tolist() == [False, True, False]
-    assert not es.reaching(tr, 1, 1, 1, consts).any()
+    assert td.reaching(tr, 0, 1, 1, consts).tolist() == [False, True, False]
+    assert not td.reaching(tr, 1, 1, 1, consts).any()
     # Attacking towards x = 0, the same spot is the far end: the keeper is outside his box.
-    assert not es.reaching(tr, 0, 1, -1, consts).any()
+    assert not td.reaching(tr, 0, 1, -1, consts).any()
     tr.ball[:, 2] = 1.9
-    assert es.reaching(tr, 0, 1, 1, consts).all()
+    assert td.reaching(tr, 0, 1, 1, consts).all()
 
 
 def test_shot_aim_projects_the_first_flight_to_the_goal_line():

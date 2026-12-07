@@ -55,8 +55,8 @@
    -0.1558,
    -0.4958
   ],
-  "q_ctrl_base": 0.82,
-  "q_ctrl_speed_loss": 0.0,
+  "q_ctrl_base": 0.43,
+  "q_ctrl_speed_loss": 0.05,
   "contacts": {
    "parry_lambda": 0.2,
    "parry_restitution": 0.1
