@@ -566,14 +566,14 @@ def test_same_delay_pass_ps_differ_only_by_the_defender_states(event):
     q = g.build_query(event)
     engine = Engine(EngineConstants())
     # Constant velocity is what the reach model's reaction drift already assumes: both P must be equal.
-    p_pass, p_move, same = g.same_delay_pass_ps(engine, q, g.constant_velocity_factory(q), event.rp, 0.2)
-    assert p_pass == pytest.approx(p_move, abs=1e-12) and same
+    p_pass, p_move, moved = g.same_delay_pass_ps(engine, q, g.constant_velocity_factory(q), event.rp, 0.2)
+    assert p_pass == pytest.approx(p_move, abs=1e-12) and not moved
     # The baseline uses the same delay, not the engine's own reaction.
     delayed = with_constants(engine, reaction=0.2)
     assert p_pass == pytest.approx(g.scene_pass_p(delayed, q.scene, event.rp), abs=1e-12)
 
 
-def test_same_delay_pass_ps_flags_a_chase_that_moves_the_offside_line(event):
+def test_same_delay_pass_ps_freezes_the_line_and_flags_where_it_would_move(event):
     q = g.build_query(event)
 
     class Dropped:
@@ -584,9 +584,11 @@ def test_same_delay_pass_ps_flags_a_chase_that_moves_the_offside_line(event):
             return Scene(q.scene.attackers, replace(d, pos=d.pos - [30.0, 0.0], vel=d.vel * 0), q.scene.passer)
 
     chase = g.chase_scene(q.scene, Dropped().at(0.2), 0.2, EngineConstants().speed_clamp)
-    assert g.offside_mask(chase).sum() > g.offside_mask(q.scene).sum()
-    *_, same = g.same_delay_pass_ps(Engine(EngineConstants()), q, Dropped(), event.rp, 0.2)
-    assert not same
+    # The scored chase keeps the release line; without the freeze, more attackers would be offside.
+    np.testing.assert_array_equal(g.offside_mask(chase), g.offside_mask(q.scene))
+    assert g.offside_mask(replace(chase, offside_line=None)).sum() > g.offside_mask(q.scene).sum()
+    *_, moved = g.same_delay_pass_ps(Engine(EngineConstants()), q, Dropped(), event.rp, 0.2)
+    assert moved
 
 
 def test_pressure_held_keeps_the_release_pressure():
