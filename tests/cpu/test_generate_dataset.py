@@ -87,3 +87,12 @@ def test_remembered_players_show_the_velocity_of_their_scan():
                 if np.isfinite(scan).all():
                     assert (p.vx, p.vy) == (round(float(scan[0]), 1), round(float(scan[1]), 1))
     assert remembered > 0 and moving > remembered // 2
+
+
+def test_drop_counts_per_filter_with_shares():
+    reasons = [None, "fewer_than_2_options", "g_below_g_min", "g_below_g_min", "class_neither", None, None,
+               "engine_answer_not_exact"]  # fmt: skip
+    counts = gd.drop_counts(reasons, balance_dropped=1)
+    assert [counts[f]["count"] for f in (*gd.FILTERS, gd.BALANCE_CAP)] == [1, 2, 1, 1, 1]
+    assert counts["g_below_g_min"]["share"] == 2 / 8
+    assert gd.drop_reason(None) == "fewer_than_2_options"

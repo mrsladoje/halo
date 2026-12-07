@@ -263,10 +263,36 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
                     g, g_min, balance_class(keys), band_of(g))  # fmt: skip
 
 
+FILTERS = ("fewer_than_2_options", "g_below_g_min", "class_neither", "engine_answer_not_exact")
+BALANCE_CAP = "balance_cap"
+
+
+def drop_reason(d: Decision | None) -> str | None:
+    """The first generator filter (``FILTERS``, in order) that drops ``d``, or ``None`` when ``d`` passes them all:
+    at least 2 options, ``g >= g_min``, a trap or a safe case, and an engine answer whose printed numbers choose the
+    true best option."""
+    if d is None:
+        return FILTERS[0]
+    if d.g < d.g_min:
+        return FILTERS[1]
+    if d.kind == "neither":
+        return FILTERS[2]
+    if not engine_answer_is_exact(d.truth()):
+        return FILTERS[3]
+    return None
+
+
 def keep(d: Decision | None) -> bool:
-    """The generator's filters: at least 2 options, ``g >= g_min``, a trap or a safe case, and an engine answer whose
-    printed numbers choose the true best option."""
-    return d is not None and d.g >= d.g_min and d.kind != "neither" and engine_answer_is_exact(d.truth())
+    """``d`` passes every generator filter (``drop_reason``)."""
+    return drop_reason(d) is None
+
+
+def drop_counts(reasons: list[str | None], balance_dropped: int = 0) -> dict[str, dict[str, float]]:
+    """Per filter (``FILTERS``, then the balance cap), the decisions it drops and their share of all ``reasons``
+    (one per labelled moment; ``None`` = passed the filters). Each decision counts at its first failing filter."""
+    n = max(1, len(reasons))
+    counts = {f: sum(r == f for r in reasons) for f in FILTERS} | {BALANCE_CAP: balance_dropped}
+    return {f: {"count": c, "share": c / n} for f, c in counts.items()}
 
 
 def render_row(d: Decision, layout: str, seed: int) -> dict:
@@ -298,7 +324,8 @@ def _job(args) -> dict:
     m, seed, consts = args
     start = time.perf_counter()
     d = label(m, seed, consts)
-    out = {"moment": m.key, "seconds": time.perf_counter() - start, "kept": keep(d)}
+    reason = drop_reason(d)
+    out = {"moment": m.key, "seconds": time.perf_counter() - start, "kept": reason is None, "dropped": reason}
     if d is not None:
         out |= {"kind": d.kind, "band": d.band, "g": d.g, "g_min": d.g_min, "hidden": d.perception.speeds_hidden,
                 "offside": d.offside, "options": len(d.options)}  # fmt: skip
@@ -348,6 +375,7 @@ def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, s
         "kinds": {k: sum(r.get("kind") == k for r in results) for k in ("trap", "safe", "neither")},
         "passed_g_min": sum(r["g"] >= r["g_min"] for r in labelled),
         "bands_kept": {b: sum(r["kept"] and r.get("band") == b for r in results) for b, _ in BANDS},
+        "drops": drop_counts([r["dropped"] for r in results]),
         "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
