@@ -58,7 +58,7 @@ from halo_sport.kscev import (
     shot_plan,
     xt_opp_at,
 )
-from halo_sport.scene_future import FrameFuture, SceneFuture
+from halo_sport.scene_future import FrameFuture, SceneFuture, prefetch_times
 
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
 # The race reads a loose ball every 0.15 s for 2.4 s after the contact, then every 0.5 s to 5 s and every 1 s to
@@ -463,6 +463,8 @@ def loose_ball_race(future: SceneFuture, balls: LooseBalls, consts: EngineConsta
     source = np.array([index[id(f)] for f in path_futures]) if path_futures else np.zeros(m, int)
     keys, group = np.unique(np.stack([source, np.round(balls.start, 3)], -1), axis=0, return_inverse=True)
     group = group.ravel()
+    for j, f in enumerate(own):
+        prefetch_times(f, keys[keys[:, 0] == j, 1])
     scenes = [own[int(j)].at(float(t)) for j, t in keys]
     ref = scenes[0]
     t_rel = balls.times - balls.start[:, None]
@@ -742,6 +744,7 @@ class EventTrees:
                 idx = stratified_rows(uncontrolled, n_def)
                 ks = k_full[idx]
                 t_k = SAMPLE_TIMES[ks]
+                prefetch_times(future, t_k)
                 legs = np.stack(
                     [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
                 )
@@ -905,6 +908,7 @@ class EventTrees:
             ball = shot.paths[pick, ks]
             t_k = SAMPLE_TIMES[ks]
             fut = futures_of(pick)
+            _prefetch_each(fut, t_k)
             bodies = np.stack(
                 [f.at(float(t)).defenders.pos[b] for f, t, b in zip(fut, t_k, out.blocker[pick], strict=True)]
             )
@@ -960,12 +964,26 @@ class EventTrees:
         race = loose_ball_race(frame, every, consts)
         # Each point our team wins is a rebound shot against the scene at its recovery time and its own path's keeper.
         shot_p = np.zeros(len(race.p_us))
-        for i in np.flatnonzero(race.p_us > 1e-6):
+        won = np.flatnonzero(race.p_us > 1e-6)
+        _prefetch_each(
+            [race.path_futures[r] if race.path_futures else frame for r in race.point_row[won]], race.times[won]
+        )
+        for i in won:
             t = float(race.times[i])
             keeper = every.keeper[race.point_row[i]]
             fut = race.path_futures[race.point_row[i]] if race.path_futures else frame
             shot_p[i] = rebound_shot_p(engine, fut.at(t), race.points[i], t, keeper)
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
+
+
+def _prefetch_each(futures: list[SceneFuture], times) -> None:
+    """``prefetch_times`` of each distinct future of ``futures`` at the ``times`` paired with it."""
+    times = np.asarray(times, float)
+    groups: dict[int, tuple[SceneFuture, list[float]]] = {}
+    for f, t in zip(futures, times, strict=True):
+        groups.setdefault(id(f), (f, []))[1].append(float(t))
+    for f, ts in groups.values():
+        prefetch_times(f, ts)
 
 
 def _surviving_share(shot: ShotContext, ys: np.ndarray, zs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

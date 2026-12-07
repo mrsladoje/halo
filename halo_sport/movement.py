@@ -594,6 +594,10 @@ class PlannedFuture:
             prefetch([self], [[t]])
         return self._cache[t]
 
+    def prefetch_times(self, times) -> None:
+        """``prefetch`` of this future at each of ``times`` (``scene_future.BatchedFuture``)."""
+        prefetch([self], [sorted({float(t) for t in np.ravel(times)})])
+
     def covariance(self, t: float) -> np.ndarray:
         """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``: per
         scene mode, the intent noise carried through the kinematics (rollouts at ``SIGMA_POINTS``, after the contest
@@ -680,7 +684,9 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     if len(moved):
         row = moved // n
         t_prev = np.maximum(t_of[moved] - DT, 0.0)
-        prev_free = np.stack([rows[j][0].raw(float(tp))[0][i] for j, i, tp in zip(row, who[moved], t_prev, strict=True)])
+        prev_free = np.stack(
+            [rows[j][0].raw(float(tp))[0][i] for j, i, tp in zip(row, who[moved], t_prev, strict=True)]
+        )
         prev = np.where((t_prev > 0.0)[:, None], prev_free, team.pos[who[moved]])
         prev = _checked(team, who[moved], prev, t_prev, consts.reaction)
         vel[moved] = (pos[moved] - prev) / (t_of[moved] - t_prev)[:, None]

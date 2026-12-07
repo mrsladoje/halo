@@ -235,6 +235,45 @@ def test_a_race_costs_each_path_against_its_own_future():
     assert both == pytest.approx(0.5 * (alone[0] + alone[1]))
 
 
+class _CountingFuture(FrameFuture):
+    """A batching future that counts its batches and every time read before its batch (a cache miss)."""
+
+    def __init__(self, scene):
+        super().__init__(scene)
+        object.__setattr__(self, "ready", set())
+        object.__setattr__(self, "batches", [])
+        object.__setattr__(self, "misses", [])
+        object.__setattr__(self, "reads", [])
+
+    def prefetch_times(self, times):
+        self.batches.append(sorted({float(t) for t in np.ravel(times)}))
+        self.ready.update(self.batches[-1])
+
+    def at(self, t):
+        if t > 0.0:
+            self.reads.append(float(t))
+            if float(t) not in self.ready:
+                self.misses.append(float(t))
+        return super().at(t)
+
+
+def test_the_trees_prefetch_every_time_they_read_from_a_batching_future(monkeypatch):
+    """A pass and a shot with ``Engine.futures``: the trees read their futures only at times they asked for in a
+    batch first, so a learned future runs its reach check once per batch, not once per time."""
+    made = []
+
+    def futures(sc, plans):
+        made.extend(_CountingFuture(sc) for _ in plans)
+        return made[-len(plans) :]
+
+    engine = Engine(EngineConstants(), ValueModel(), event_trees.EventTrees(TreeConstants()), futures)
+    scene = _keeper_scene((PITCH_X - 16.0, GOAL_Y), attackers=[(PITCH_X - 30.0, 20.0), (102.5, 42.5)],
+                          defenders=[(PITCH_X - 23.0, 27.0), (PITCH_X - 12.0, GOAL_Y + 1.0)])  # fmt: skip
+    engine.label(scene, [Option("ground", (PITCH_X - 30.0, 20.0)), Option("shot:placed", (GOAL_Y + 1.6, 0.4))])
+    assert len(made) > 2 and sum(len(f.reads) for f in made) > 20
+    assert [f.misses for f in made] == [[] for _ in made]
+
+
 def test_a_rebound_shot_scores_as_the_engine_scores_a_shot_from_there():
     """A rebound won 10 m out is the engine's placed shot from that point, with the nearest attacker as shooter; a
     keeper still down from his dive lies where he landed and comes late."""

@@ -11,7 +11,7 @@ implements ``SceneFuture``; the two simple futures here are the fallbacks and ba
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -25,6 +25,22 @@ class SceneFuture(Protocol):
     """One sampled future of a scene: the players' positions and velocities at ``t`` seconds after the kick."""
 
     def at(self, t: float) -> Scene: ...
+
+
+@runtime_checkable
+class BatchedFuture(Protocol):
+    """A ``SceneFuture`` whose scenes cost a check each, which it runs for many times at once."""
+
+    def at(self, t: float) -> Scene: ...
+
+    def prefetch_times(self, times) -> None: ...
+
+
+def prefetch_times(future: SceneFuture, times) -> None:
+    """Compute ``future.at(t)`` for every ``t`` of ``times`` in one batch where ``future`` batches; any other future
+    computes each scene when it is read."""
+    if isinstance(future, BatchedFuture):
+        future.prefetch_times(times)
 
 
 def clip_to_pitch(pos: np.ndarray, margin: float = PITCH_MARGIN) -> np.ndarray:
