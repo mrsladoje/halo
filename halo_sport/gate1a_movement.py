@@ -1085,11 +1085,19 @@ def _gk_index(team) -> int | None:
 
 
 def decision_frame(query: MovementQuery) -> Frame:
-    """The true state at a real release as a decision ``Frame``; the ball came from where it was 1 s before."""
+    """The true state at a real release as a decision ``Frame``; the ball came from where it was 1 s before, and
+    players behind the passer are remembered from where they were 1.5 s before."""
     s = query.scene
     tr = query.track
     before = max(0, query.frame - int(tr.fps))
     ball_from = _turn(tr.ball[before, :2], query.attack_sign) if tr.period[before] == tr.period[query.frame] else None
+    past_age = Frame.past_age
+    past_frame = query.frame - int(round(past_age * tr.fps))
+    if past_frame >= 0 and tr.period[past_frame] == tr.period[query.frame]:
+        past_att = _turn(tr.pos[past_frame, query.att_cols], query.attack_sign)
+        past_def = _turn(tr.pos[past_frame, query.def_cols], query.attack_sign)
+    else:
+        past_att = past_def = None
     return Frame(
         s.attackers.pos,
         s.attackers.vel,
@@ -1099,6 +1107,9 @@ def decision_frame(query: MovementQuery) -> Frame:
         _gk_index(s.attackers),
         _gk_index(s.defenders),
         None if ball_from is None or not np.isfinite(ball_from).all() else tuple(ball_from),
+        past_att,
+        past_def,
+        past_age,
     )
 
 

@@ -179,3 +179,11 @@ def test_answer_key_draws_one_movement_draw_per_hidden_state(monkeypatch):
     assert len(seen) == consts.key_samples
     assert len({d.u for d in seen}) == consts.key_samples  # a fresh draw for every hidden state
     assert engine.futures.draw is None  # the caller's engine keeps no draw
+
+
+def test_perceive_skips_untracked_past_position_without_nan():
+    past_att = _frame().past_att_pos.copy()
+    past_att[6] = np.nan  # player 6 is behind the passer and was off-camera 1.5 s ago
+    perception = perceive(_frame(past_att_pos=past_att), np.random.default_rng(0))
+    assert all(not (p.team == ATTACKERS and p.index == 6) for p in perception.players)
+    assert all(np.isfinite([p.x, p.y, p.vx, p.vy]).all() for p in perception.players)
