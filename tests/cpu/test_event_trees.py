@@ -13,7 +13,9 @@ from halo_sport.contacts import (
     POST_RADIUS,
     POST_Y,
     ContactConstants,
+    DeflectedPaths,
     deflected_paths,
+    run_on,
     woodwork_hit,
 )
 from halo_sport.event_trees import (
@@ -432,6 +434,33 @@ def test_a_fast_ball_runs_on_past_the_horizon_until_it_rests():
     assert paths.speed[0, -1] < paths.speed[0, len(SAMPLE_TIMES) - 1] / 2
     steps = np.linalg.norm(np.diff(paths.pos[0], axis=0), axis=1)
     assert steps.max() < 30.0 * 0.05 + 1e-6  # no jump where one lookup joins the next
+
+
+def test_a_ball_at_its_last_sample_runs_on_with_its_own_velocity():
+    """A ground ball whose path has only its last sample left (4.95 m/s at 5 s) has no step to read a heading from:
+    with its velocity it rolls on about 14.4 m, not stops where it is."""
+    one = DeflectedPaths(np.array([[[50.0, 34.0, 0.0]]]), np.array([[4.95]]))
+    out = run_on(one, EngineConstants(), np.array([[4.95, 0.0, 0.0]]))
+    assert out.pos[0, -1, 0] - 50.0 == pytest.approx(14.44, abs=0.1) and out.speed[0, -1] == 0.0
+
+
+def test_the_unclaimed_ball_runs_on_with_the_velocity_at_the_end_of_its_path(monkeypatch):
+    seen = []
+
+    def spy(paths, consts, v_end=None):
+        seen.append((paths, v_end))
+        return run_on(paths, consts, v_end)
+
+    monkeypatch.setattr(event_trees, "run_on", spy)
+    scene = _scene(
+        [(20.0, 34.0), (60.0, 34.0), (1.0, GOAL_Y)], [(40.0, 35.5), (100.0, 60.0), (104.0, GOAL_Y)], att_gk=2, def_gk=2
+    )
+    tree_engine().label_option(scene, Option("ground", (60.0, 34.0)))
+    assert seen
+    for paths, v_end in seen:
+        assert v_end is not None
+        assert np.linalg.norm(v_end[0]) == pytest.approx(paths.speed[0, -1], rel=0.05)
+        assert v_end[0, 0] > 0 and abs(v_end[0, 1]) < 1e-6
 
 
 @pytest.mark.parametrize("end", ["far", "own"])

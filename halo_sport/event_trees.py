@@ -789,7 +789,11 @@ class EventTrees:
                 )
             )
             # Nobody plays it at the arrival: the ball runs on along its own path until it rests.
-            own = run_on(DeflectedPaths(path[arrival:][None], placed.speed[row, arrival:][None]), consts)
+            own = run_on(
+                DeflectedPaths(path[arrival:][None], placed.speed[row, arrival:][None]),
+                consts,
+                _velocity(path, N_SAMPLES - 1)[None],
+            )
             parts.append(LooseBalls.from_deflection(own, [SAMPLE_TIMES[arrival]], [masses[2]], True))
             balls += parts
             spans.append((start_row, start_row + 2 * n_def + 1))

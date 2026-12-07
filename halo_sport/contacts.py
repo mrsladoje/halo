@@ -289,15 +289,20 @@ def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
     return DeflectedPaths(out, run)
 
 
-def run_on(paths: DeflectedPaths, consts: EngineConstants) -> DeflectedPaths:
+def run_on(paths: DeflectedPaths, consts: EngineConstants, v_end: np.ndarray | None = None) -> DeflectedPaths:
     """``paths`` continued until the ball rests: a path still faster than ``REST_SPEED`` at its end goes on by a
-    table lookup from its last position, heading and speed, ``ROLL_ON`` times; a ball at rest stays where it is."""
+    table lookup from its last position and velocity, ``ROLL_ON`` times; a ball at rest stays where it is. ``v_end``
+    is each path's velocity at its last sample; without it the heading is read from the last step, which a path of
+    one sample does not have."""
     pos, speed = [paths.pos], [paths.speed]
-    for _ in range(ROLL_ON):
+    for i in range(ROLL_ON):
         last = pos[-1][:, -1]
-        step = last - pos[-1][:, max(-2, -pos[-1].shape[1])]
         moving = speed[-1][:, -1] > REST_SPEED
-        v = step / np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None] * speed[-1][:, -1:]
+        if i == 0 and v_end is not None:
+            v = np.asarray(v_end, float)
+        else:
+            step = last - pos[-1][:, max(-2, -pos[-1].shape[1])]
+            v = step / np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None] * speed[-1][:, -1:]
         nxt = _table_paths(last, v, consts)
         pos.append(np.where(moving[:, None, None], nxt.pos, last[:, None])[:, 1:])
         speed.append(np.where(moving[:, None], nxt.speed, 0.0)[:, 1:])
