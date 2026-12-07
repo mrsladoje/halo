@@ -340,11 +340,14 @@ class Team:
 
 @dataclass
 class Scene:
-    """One decision moment: ``attackers[passer]`` has the ball at its feet."""
+    """One decision moment: ``attackers[passer]`` has the ball at its feet. ``offside_line`` fixes the offside line
+    (a scene whose defenders were moved after the release keeps the release's line); ``None`` reads it from the
+    defenders."""
 
     attackers: Team
     defenders: Team
     passer: int
+    offside_line: float | None = None
 
     @property
     def ball(self) -> np.ndarray:
@@ -1005,7 +1008,8 @@ def offside_mask(scene: Scene, tolerance: float = 0.0) -> np.ndarray:
     """Attackers in an offside position at the moment of the pass (opponent half, ahead of ball and second-last),
     by more than ``tolerance`` metres."""
     x = scene.attackers.pos[:, 0] - tolerance
-    mask = (x > PITCH_X / 2) & (x > scene.ball[0]) & (x > second_last_defender_x(scene))
+    line = second_last_defender_x(scene) if scene.offside_line is None else scene.offside_line
+    mask = (x > PITCH_X / 2) & (x > scene.ball[0]) & (x > line)
     mask[scene.passer] = False
     return mask
 

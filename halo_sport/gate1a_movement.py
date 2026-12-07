@@ -56,6 +56,7 @@ from halo_sport.kscev import (
     Scene,
     load_fitted_constants,
     offside_mask,
+    second_last_defender_x,
     under_pressure,
     with_constants,
 )
@@ -519,11 +520,13 @@ def decide_lookahead(v, v_look, own_shot, groups) -> tuple[str, dict, list[str]]
 
 def chase_scene(scene: Scene, predicted: Scene, reaction: float, clamp: float) -> Scene:
     """``scene`` with each defender put where the reach model's reaction drift lands him on his predicted state at
-    ``reaction``: velocity ``v̂(τ)``, position ``x̂(τ) - τ v̂(τ)``, so his chase starts from ``(x̂(τ), v̂(τ))``."""
+    ``reaction``: velocity ``v̂(τ)``, position ``x̂(τ) - τ v̂(τ)``, so his chase starts from ``(x̂(τ), v̂(τ))``. The
+    offside line stays the one of ``scene``: offside is judged at the release."""
     d = predicted.defenders
     speed = np.hypot(*d.vel.T)[:, None]
     vel = d.vel * np.minimum(1.0, clamp / np.maximum(speed, 1e-9))
-    return replace(scene, defenders=replace(scene.defenders, pos=d.pos - reaction * vel, vel=vel))
+    line = second_last_defender_x(scene) if scene.offside_line is None else scene.offside_line
+    return replace(scene, defenders=replace(scene.defenders, pos=d.pos - reaction * vel, vel=vel), offside_line=line)
 
 
 def pressure_held(engine: Engine, scene: Scene) -> Engine:
