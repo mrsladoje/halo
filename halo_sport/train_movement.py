@@ -304,7 +304,9 @@ def compiled_step(shapes: int = ROLLOUT_SHAPES):
         tl = None if time_left is None else torch.tensor(time_left, dtype=p.dtype, device=p.device)
         return step(p, v, goal, effort, vmax, acc, dec, chase, dt, tl)
 
-    return {"step_fn": run, "shapes": shapes, "closed_fn": torch.compile(torch_closed_at, dynamic=False)}
+    # small fused kernels: one kernel of the whole closed form needs more Metal buffers than MPS allows (31)
+    closed_fn = torch.compile(torch_closed_at, dynamic=False, options={"max_fusion_size": 8})
+    return {"step_fn": run, "shapes": shapes, "closed_fn": closed_fn}
 
 
 # --------------------------------------------------------------------------------------------------------------------
