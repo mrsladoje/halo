@@ -102,3 +102,38 @@ passes), after the fitted pass `P` map.
 
 Both folds choose 0.10 s, the edge of the grid. On calibration the movement `P` is worse than the frame pass `P` at
 every delay. Fitted value: `fitted/movement_p.json`.
+
+## Run 5 (`arch=v2`, Asymmetric Relational Net, `tau_obs=0.21`, shipped)
+
+Asymmetric Relational Net (`enc=128x4` w/ 22x22 pairwise spatial bias + 42 causal player features + attention mode
+pooling; causal ball-path encoder `w=64` + 21 causal player-to-ball relative features + 2-hop decoder spatial
+self-attention & causal knot mixing; 705,556 params, 2.66 MB `.npz`), fixed `run_through=1` with `goal_lead=0.0` under
+closed-form kinematics, trained in MLX (`multi_horizon` across 8 knot-aligned horizons, `bf16` matmuls, EMA):
+- Stage 1 pretrain: 12 epochs on 16 cal + 9 SC2019 matches (327,792 windows) -> inner event FDE 1.398 m.
+- Stage 2 clean fine-tune: 16 epochs on 16 cal matches (269,472 windows) -> inner event FDE 1.353 m (`tau_obs=0.15`, dev FDE 0.974 m, Check 7 0.0535 m).
+- Stage 3 PRD Check 7 fallback (`tau_obs=0.21` s): 10 epochs on 16 cal matches, epoch-3 checkpoint -> inner event FDE **1.355 m** (`val_nll 2.981`, involved 1-3 s **1.859 m** vs Run 2's 2.270 m).
+
+### Inner validation (`validate_movement`, 8,453 anchors, pure NumPy mirror-averaged)
+
+| Anchors | Model | Model mean | Calibrated physics | Constant velocity | Static | ADE 0-3 s model / physics / CV |
+|---|---|---|---|---|---|---|
+| All (8,453) | **1.347** | **1.343** | 2.197 | 2.601 | 4.418 | **0.970** / 1.610 / 1.851 |
+| Kick (1,913) | **1.394** | **1.393** | 2.354 | 2.836 | 4.443 | — |
+
+2-sigma coverage at 1 / 2 / 3 / 4 s (per-horizon `fitted/movement_spread.json` fitted on inner-val only):
+reported `0.865 / 0.865 / 0.865 / 0.865`; simulated 96 draws `0.882 / 0.873 / 0.857 / 0.836`.
+
+### Development Gate 1a checks & downstream utility (clean eval, zero dev fitting)
+
+- **Check 2 (PASS):** Dev FDE 1-3 s = **0.967 m** (vs Run 2's 1.160 m; **55.7%** below CV 2.184 m [bar >= 40%], **45.0%** below physics 1.760 m [bar >= 20%]); bands `0-1 / 1-2 / 2-3 / 3-4 s`: `0.367 / 0.812 / 1.732 / 3.103 m`; 2-sigma coverage = **0.853** (bar `0.86 +/- 0.04`).
+- **Check 7 (PASS):** Ball-path response = **`7.1e-22 m`** (`[-4.7e-21, +6.4e-21] m`, bar `< 0.05 m`).
+- **Check 3 (FAIL — PRD fallback plain pass P stays):** `delay=0.10` (`movement_p.json` cal log-loss 0.2964 vs 0.2928): `-0.0057 AUC`, `-0.00184 Brier` (halved vs Run 2's `-0.0102 / -0.0027`). Cal-refitting the beta map at `delay=0.10` trims Brier by `0.0001` only (`AUC` unchanged), confirming the gap is intrinsic to backing up defenders at `delay=0.10`.
+- **Pass-P stack (OOF):**
+  - Calibration LOMO (9,163 passes): `learned` over recal `frame_p` `+0.00468` log-loss (`[+0.00221, +0.00700]`), `+0.00379` AUC (`[+0.00158, +0.00608]`, 2.87x true log-loss gain); `frame+CV+learned` over `frame+CV` `+0.00372` log-loss (`[+0.00176, +0.00560]`), `+0.00201` AUC (`[+0.00004, +0.00382]`).
+  - Dev-scored OOF lofted `z > 2 m` (509 passes): `+0.00853` Brier (`[+0.00187, +0.01159]`, 75.1% of true oracle), `+0.00987` AUC (74.7% of true oracle).
+- **Scene-value oracle (`scene_value.py`, 18 cal matches, LOMO + 2,000 match-cluster draws):**
+  - **V (Added Geometry, Own Shot 10 s):** learned share of true = **`+0.380 [+0.086, +0.695]`** (CI strictly > 0; vs Run 2 `-0.08 [-1.10, +0.34]`, CV `-0.160`).
+  - **C (End-Scene, Opp xT Gain 10 s):** learned share of true = **`+0.338 [+0.059, +0.667]`** (CI strictly > 0; vs Run 2 `0.36 [-0.05, +0.80]`).
+  - **C (Added Geometry, Opp xT Gain 10 s):** learned share of true = **`+0.291 [+0.025, +0.504]`** (CI strictly > 0).
+  - **`fit_value_shape` refit (`closed` + v2):** `beta_v = 0.1806` (+34% vs Run 2's 0.135; beats `frame 0.138` & `physics 0.119`), `beta_c = 0.3561`.
+- **Pure-NumPy idle inference latency (8 options x 2 mirror):** `encode = 1.28 ms`, `decode = 7.06 ms`, `encode+decode = 8.34 ms`, `futures (dec + closed rollout) = 8.74 ms` (vs Run 2's `12.68 ms`).

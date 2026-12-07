@@ -437,3 +437,76 @@ def test_pytorch_twin_matches_the_numpy_network(history):
     goal_t = pos + w.vel[0].numpy()[None, None] * lead + scale * out[0, ..., :2].numpy()
     np.testing.assert_allclose(it.goal, goal_t, atol=1e-3)
     np.testing.assert_allclose(it.prob, np.exp(logp[0].numpy()), atol=1e-5)
+
+
+def test_v2_network_causality_mirror_and_mlx_parity():
+    from halo_sport.movement import V2_DEFAULT_CONFIG
+
+    cfg = dict(V2_DEFAULT_CONFIG, dec_layers=2, dec_ff=160, dec_no_pre_ff=1, dec_act="relu", tau_obs=0.21, run_through=1, goal_lead=0.0)
+    w = random_weights(cfg, seed=11)
+    model = MovementModel(Network(w, cfg), CONSTS)
+    scene = _scene(9)
+    rng = np.random.default_rng(9)
+    ctx = SceneContext(rng.normal(0, 8, (11, 2)), rng.normal(0, 8, (11, 2)), 2.5, past_disp=rng.normal(0, 3, (22, 2)))
+    path = _path(scene, (82.0, 20.0), 1.4)
+
+    # Mirror equivariance
+    z = rng.normal(0, 1.0, (22, 2))
+    f1 = model.futures(scene, [path], ctx, draw=Draw(0.31, z))[0]
+    f2 = model.futures(mirror_scene(scene), [path.mirrored()], ctx.mirrored(), draw=Draw(0.31, z * (1.0, -1.0)))[0]
+    for t in (0.3, 1.0, 2.5):
+        a, b = f1.at(t), f2.at(t)
+        for ta, tb in ((a.attackers, b.attackers), (a.defenders, b.defenders)):
+            np.testing.assert_allclose(ta.pos[:, 0], tb.pos[:, 0], atol=1e-9, rtol=0)
+            np.testing.assert_allclose(ta.pos[:, 1], PITCH_Y - tb.pos[:, 1], atol=1e-9, rtol=0)
+
+    # Strict knot causality
+    enc = model.encode(scene, ctx)
+    xyz = np.column_stack([scene.ball + np.linspace(0, 1, 81)[:, None] * np.array([25.0, -10.0]), np.zeros(81)])
+    base = model.intents(enc, [BallPath.from_samples(xyz, DT, 1.5)])[0]
+    for k, t_k in enumerate(KNOTS):
+        moved_xyz = xyz.copy()
+        moved_xyz[np.arange(len(xyz)) * DT > max(t_k - cfg["tau_obs"], 0.0) + 1e-9] += np.array([4.0, -4.0, 1.0])
+        mv = model.intents(enc, [BallPath.from_samples(moved_xyz, DT, 1.5)])[0]
+        for field in ("goal", "effort", "spread"):
+            np.testing.assert_allclose(getattr(mv, field)[:, k], getattr(base, field)[:, k], atol=1e-9)
+
+    # NumPy <-> MLX parity (when MLX is installed)
+    mx = pytest.importorskip("mlx.core")
+    from halo_sport.train_movement_mlx import network_v2
+
+    prev_dev = mx.default_device()
+    mx.set_default_device(mx.cpu)
+    try:
+        vis_np = knot_visibility(path.times, cfg["tau_obs"])
+        n_path = int(np.flatnonzero(vis_np.any(axis=0)).max()) + 1
+        net = model.network
+        e0 = net.encode(scene, ctx)
+        it0 = net.decode([e0], [path])[0]
+        w_mx = {
+            "feats": mx.array(player_features(scene, ctx)[None].astype(np.float32)),
+            "hist": mx.array(history_features(scene, ctx)[None].astype(np.float32)),
+            "mask": mx.ones((1, 22), dtype=mx.bool_),
+            "ball": mx.array(ball_features(scene, ctx)[None].astype(np.float32)),
+            "path": mx.array(path_features(path)[:n_path][None].astype(np.float32)),
+            "pos": mx.array(np.concatenate([scene.attackers.pos, scene.defenders.pos])[None].astype(np.float32)),
+            "vel": mx.array(np.concatenate([scene.attackers.vel, scene.defenders.vel])[None].astype(np.float32)),
+            "kin": mx.array(np.column_stack([
+                np.concatenate([scene.attackers.top_speed, scene.defenders.top_speed]),
+                np.concatenate([scene.attackers.max_acc, scene.defenders.max_acc]),
+                np.concatenate([scene.attackers.max_dec, scene.defenders.max_dec]),
+            ])[None].astype(np.float32)),
+        }
+        p_mx = {k: mx.array(v.astype(np.float32)) for k, v in w.items()}
+        logits_m, out_m = network_v2(p_mx, cfg, w_mx, mx.array(vis_np[:, :n_path]))
+        l_m = np.array(logits_m)[0]
+        prob_m = np.exp(l_m - l_m.max())
+        prob_m /= prob_m.sum()
+        lead = (np.asarray(KNOT_ENDS) + cfg["goal_lead"])[None, :, None, None]
+        pos = np.concatenate([scene.attackers.pos, scene.defenders.pos])
+        vel = np.concatenate([scene.attackers.vel, scene.defenders.vel])
+        goal_m = pos[None, None] + vel[None, None] * lead + cfg["goal_scale"] * np.array(out_m)[0, ..., :2]
+        np.testing.assert_allclose(e0.prob, prob_m, atol=1e-5)
+        np.testing.assert_allclose(it0.goal, goal_m, atol=1e-4)
+    finally:
+        mx.set_default_device(prev_dev)
