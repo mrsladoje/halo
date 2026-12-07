@@ -43,10 +43,9 @@ from halo_sport.decision import (
     sample_scene,
     with_draw,
 )
-from halo_sport.event_trees import tree_engine
+from halo_sport.event_trees import TreeConstants, tree_engine
 from halo_sport.fit_value_shape import QueryFuture, load_value_shape
 from halo_sport.kscev import (
-    GOAL_Y,
     PITCH_X,
     PITCH_Y,
     Engine,
@@ -56,10 +55,13 @@ from halo_sport.kscev import (
     Scene,
     load_fitted_constants,
     offside_mask,
+    second_last_defender_x,
     under_pressure,
     with_constants,
 )
+from halo_sport.lookahead import FITTED as LOOKAHEAD
 from halo_sport.movement import Draw, MovementModel, PassFutures
+from halo_sport.options import generate_options
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, safe_auc, wilson
 
@@ -176,15 +178,28 @@ def movement_events(match_id: str, max_horizon: float = bars.MAX_HORIZON_S) -> l
     return out
 
 
-def throw_in_passes(matches: Sequence[str]) -> int:
-    """SkillCorner possessions that end in a pass after a throw-in: outside the oracle samples, so outside every
-    movement event (IDSSE samples come from tracked kicks and have no such rule)."""
-    return sum(
-        r["end_type"] == "pass" and r["game_interruption_before"].startswith("throw_in")
-        for m in matches
-        if m not in td.IDSSE_MATCHES
-        for r in td.skillcorner_possessions(m)
-    )
+def oracle_exclusions(matches: Sequence[str]) -> dict[str, int]:
+    """SkillCorner passes the oracle samples leave out, so outside every movement event, whatever their flight time:
+    passes after a throw-in, and completed passes received by a teammate other than the target. IDSSE samples come
+    from tracked kicks and have no such rule."""
+    out = {"pass after a throw-in": 0, "reception by a teammate other than the target": 0}
+    for m in matches:
+        if m in td.IDSSE_MATCHES:
+            continue
+        rows = td.skillcorner_possessions(m)
+        for cur, nxt in zip(rows, [*rows[1:], None], strict=True):
+            if cur["end_type"] != "pass":
+                continue
+            if cur["game_interruption_before"].startswith("throw_in"):
+                out["pass after a throw-in"] += 1
+            elif (
+                nxt is not None
+                and cur["pass_outcome"] == "successful"
+                and nxt["start_type"] == "pass_reception"
+                and nxt["player_id"] != cur["player_targeted_id"]
+            ):
+                out["reception by a teammate other than the target"] += 1
+    return out
 
 
 def load_events(matches: Sequence[str]) -> list[MovementEvent]:
@@ -225,10 +240,12 @@ _LABEL_ENGINE: list[Engine] = []
 
 
 def label_engine() -> Engine:
-    """The full label engine: fitted constants, the learned value shape, the event trees."""
+    """The full label engine: fitted constants, the learned value shape, the event trees with their fitted
+    constants."""
     if not _LABEL_ENGINE:
         model, betas = load_value_shape("learned")
-        _LABEL_ENGINE.append(tree_engine(replace(load_fitted_constants(), **betas), model))
+        consts = replace(load_fitted_constants(), **betas)
+        _LABEL_ENGINE.append(tree_engine(consts, model, TreeConstants.fitted()))
     return _LABEL_ENGINE[0]
 
 
@@ -519,11 +536,13 @@ def decide_lookahead(v, v_look, own_shot, groups) -> tuple[str, dict, list[str]]
 
 def chase_scene(scene: Scene, predicted: Scene, reaction: float, clamp: float) -> Scene:
     """``scene`` with each defender put where the reach model's reaction drift lands him on his predicted state at
-    ``reaction``: velocity ``v̂(τ)``, position ``x̂(τ) - τ v̂(τ)``, so his chase starts from ``(x̂(τ), v̂(τ))``."""
+    ``reaction``: velocity ``v̂(τ)``, position ``x̂(τ) - τ v̂(τ)``, so his chase starts from ``(x̂(τ), v̂(τ))``. The
+    offside line stays the one of ``scene``: offside is judged at the release."""
     d = predicted.defenders
     speed = np.hypot(*d.vel.T)[:, None]
     vel = d.vel * np.minimum(1.0, clamp / np.maximum(speed, 1e-9))
-    return replace(scene, defenders=replace(scene.defenders, pos=d.pos - reaction * vel, vel=vel))
+    line = second_last_defender_x(scene) if scene.offside_line is None else scene.offside_line
+    return replace(scene, defenders=replace(scene.defenders, pos=d.pos - reaction * vel, vel=vel), offside_line=line)
 
 
 def pressure_held(engine: Engine, scene: Scene) -> Engine:
@@ -537,15 +556,15 @@ def same_delay_pass_ps(
 ) -> tuple[float, float, bool]:
     """Pass ``P`` and movement ``P`` (PRD check 3), both with every player's reaction set to ``delay``: the first
     from the release scene, the second with each defender chasing from his predicted state at ``delay``. Only the
-    defender states differ: the passer's pressure stays at its release value. The flag says whether every
-    attacker's offside position is the same in both scenes; the engine reads offside from the scene it labels, so
-    only then is offside held at the release."""
+    defender states differ: the passer's pressure and the offside line stay at their release values. The flag (a
+    diagnostic only) says whether some attacker's offside position would change if the chase moved the line."""
     delayed = with_constants(engine, reaction=delay)
     chase = chase_scene(query.scene, future.at(delay), delay, delayed.consts.speed_clamp)
     tolerance = delayed.consts.offside_tolerance
-    same = bool(np.array_equal(offside_mask(query.scene, tolerance), offside_mask(chase, tolerance)))
+    unfrozen = replace(chase, offside_line=None)
+    moved = bool(not np.array_equal(offside_mask(query.scene, tolerance), offside_mask(unfrozen, tolerance)))
     p_pass = scene_pass_p(delayed, query.scene, rp)
-    return p_pass, scene_pass_p(pressure_held(delayed, query.scene), chase, rp), same
+    return p_pass, scene_pass_p(pressure_held(delayed, query.scene), chase, rp), moved
 
 
 def fitted_movement_delay() -> float:
@@ -567,15 +586,12 @@ def run_movement_p(events, model: str | None, delay: float | None, workers: int)
     with ProcessPoolExecutor(workers) as ex:
         rows = list(ex.map(_movement_p_job, [(e, model, delay) for e in events], chunksize=16))
     pairs = np.array([r[:2] for r in rows])
-    same = np.array([r[2] for r in rows], bool)
+    moved = np.array([r[2] for r in rows], bool)
     y = np.array([e.rp.completed for e in events], float)
     groups = np.array([e.match_id for e in events])
     state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y, groups)
-    _, held, held_lines = decide_movement_p(pairs[same, 0], pairs[same, 1], y[same], groups[same])
-    numbers["offside_changed_by_the_chase"] = int((~same).sum())
-    numbers["offside_held_subset"] = held
-    lines += [f"{int((~same).sum())} passes where the chase changes an offside position"]
-    lines += [f"offside held (those passes left out): {line}" for line in held_lines]
+    numbers["offside_would_move_without_the_freeze"] = int(moved.sum())
+    lines += [f"diagnostic: on {int(moved.sum())} passes the chase would change an offside position (line frozen)"]
     numbers["by_match"] = {
         str(m): {
             "n": int(k.sum()),
@@ -1044,21 +1060,8 @@ def labels_with_draw(engine: Engine, scene: Scene, options: list[Option], draw: 
 
 
 def decision_options(scene: Scene, k: int = bars.SPEED_OPTIONS) -> list[Option]:
-    """Up to ``k`` options: a shot within 35 m of goal, then passes to the nearest outfield teammates, with a ball type
-    by distance (ground to 25 m, driven to 40 m, lofted beyond)."""
-    origin = scene.ball
-    options = []
-    if math.hypot(PITCH_X - origin[0], GOAL_Y - origin[1]) <= 35.0:
-        options.append(Option("shot:power"))
-    att = scene.attackers
-    mates = [i for i in range(len(att)) if i != scene.passer and not att.is_gk[i]]
-    for i in sorted(mates, key=lambda i: float(np.hypot(*(att.pos[i] - origin)))):
-        if len(options) == k:
-            break
-        d = float(np.hypot(*(att.pos[i] - origin)))
-        ball = "ground" if d <= 25 else "driven" if d <= 40 else "lofted:long"
-        options.append(Option(ball, (float(att.pos[i, 0]), float(att.pos[i, 1]))))
-    return options
+    """Up to ``k`` options of the PRD §6.2 generator (``options.generate_options``)."""
+    return generate_options(scene, k)[0]
 
 
 def _gk_index(team) -> int | None:
@@ -1404,8 +1407,9 @@ def scoreboard_markdown(board: dict) -> str:
         "",
         f"{board['events']} passes and interceptions within 4 s; detected players only. Bars: `halo_sport/gate1a_bars.py`.",
         "",
-        f"Not scored: {board['throw_in_passes_excluded']} possessions that end in a pass after a throw-in (outside the "
-        "oracle samples, whatever their outcome or flight time).",
+        "Not scored (outside the oracle samples, whatever their flight time): "
+        + "; ".join(f"{n} {why}" for why, n in board["oracle_exclusions"].items())
+        + ".",
         "",
         "| Metric | " + " | ".join(futures) + " | Bar (model) |",
         "|---|" + "---|" * len(futures) + "---|",
@@ -1469,7 +1473,7 @@ def run_scoreboard(scope: str, model: str, workers: int, out: Path, limit: int |
         "scope": scope,
         "matches": list(matches),
         "events": len(events),
-        "throw_in_passes_excluded": throw_in_passes(matches),
+        "oracle_exclusions": oracle_exclusions(matches),
         "model": model,
         "futures": table,
         "verdicts": scoreboard_verdicts(table, model) if model not in SCOREBOARD_BASELINES else {},
@@ -1501,6 +1505,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     ap.add_argument("--model", help="movement future for checks 2 and 3: a name (learned) or module:callable")
     ap.add_argument("--calibrated", default="calibrated_physics", help="calibrated-physics future for check 2")
+    ap.add_argument("--lookahead", type=Path, default=LOOKAHEAD, help="check 9 report of halo_sport.lookahead")
     ap.add_argument("--delay", type=float, help="check 3 reaction delay in s (default: fitted/movement_p.json)")
     ap.add_argument(
         "--label", help="label function for checks 8 and 10, module:callable(engine, scene, options, seed)"
@@ -1548,7 +1553,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     elif c == "8":
         result = run_crn(events(td.SC_CALIBRATION), args.label, args.workers)
     elif c == "9":
-        result = run_lookahead(args.out / "lookahead.json")
+        result = run_lookahead(args.lookahead)
     elif c == "10":
         result = run_speed(events(td.SC_DEVELOPMENT), args.label)
     elif c == "realism-features":

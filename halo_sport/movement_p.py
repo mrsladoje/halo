@@ -30,12 +30,13 @@ DELAYS = (0.10, 0.15, 0.20, 0.25, 0.30)
 
 def movement_pass_p(engine: Engine, query: gm.MovementQuery, future: SceneFuture, rp, delay: float | None = None):
     """The played pass's ``P`` with each defender chasing from his predicted state at ``delay`` (the fitted delay
-    when ``None``) and the engine's reaction set to it."""
+    when ``None``) and the engine's reaction set to it; as in the gate, the passer's pressure and the offside line
+    stay at their release values."""
     if delay is None:
         delay = float(json.loads(FITTED.read_text())["delay"])
     delayed = with_constants(engine, reaction=delay)
     scene = gm.chase_scene(query.scene, future.at(delay), delay, delayed.consts.speed_clamp)
-    return scene_pass_p(delayed, scene, rp)
+    return scene_pass_p(gm.pressure_held(delayed, query.scene), scene, rp)
 
 
 _FACTORY: dict[str, QueryFuture] = {}
