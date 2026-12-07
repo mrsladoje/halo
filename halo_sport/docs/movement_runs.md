@@ -46,6 +46,25 @@ positions at 1-3 s): FDE 1-3 s static 3.689, constant velocity 2.073, calibrated
 Run 1 trained on labels with leaks and false labels that later fixes removed; its numbers do not compare with run 2.
 Run 2's inner numbers chose its checkpoint, so they are selection scores, not clean scores.
 
+## Inner validation (run 2)
+
+The 2 inner matches chose run 2's checkpoint, so these are selection scores. FDE 1-3 s and ADE 0-3 s, in metres.
+
+| Anchors | Model | Model mean | Calibrated physics | Constant velocity | Static | ADE model / physics / constant velocity |
+|---|---|---|---|---|---|---|
+| All (8,453) | 1.559 | 1.512 | 2.210 | 2.601 | 4.418 | 1.121 / 1.604 / 1.851 |
+| Kick (1,913) | 1.629 | 1.575 | 2.382 | 2.836 | 4.443 | 1.171 / 1.722 / 2.015 |
+
+The model's FDE is 40.1% below constant velocity and 29.5% below physics on all anchors. 2-sigma coverage of the
+mixture covariance (nominal 0.865) at 1 / 2 / 3 / 4 s:
+
+| Covariance | 1 s | 2 s | 3 s | 4 s |
+|---|---|---|---|---|
+| Reported | 0.915 | 0.911 | 0.845 | 0.779 |
+| Simulated (96 draws) | 0.882 | 0.894 | 0.840 | 0.776 |
+
+The ellipses are too wide up to 2 s and too narrow at 4 s, so one scale factor cannot correct them.
+
 ## Development check 2 (run 2)
 
 Session D's check-2 player errors on the 3 development matches (2,043 events, 19,781 detected-player positions at
