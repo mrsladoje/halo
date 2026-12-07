@@ -12,7 +12,7 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import gate1a_movement as g
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
-from halo_sport.kscev import Scene, Team
+from halo_sport.kscev import PITCH_X, PITCH_Y, Scene, Team
 from halo_sport.validation_stats import auc_gain, paired_bootstrap, safe_auc, wilson
 
 FPS = 10.0
@@ -53,6 +53,7 @@ def _synthetic_track() -> td.Tracking:
 def event(monkeypatch):
     tr = _synthetic_track()
     monkeypatch.setitem(g._TRACKS, "synthetic", tr)
+    monkeypatch.setattr(td, "skillcorner_pitch", lambda match_id: (PITCH_X, PITCH_Y))
     aim = (float(tr.pos[RELEASE, 7, 0]), float(tr.pos[RELEASE, 7, 1]))
     rp = td.RealPass("synthetic", RELEASE, 5, 7, True, False, 1, aim, aim)
     return g.MovementEvent(rp, END, "arrival")
@@ -357,6 +358,19 @@ def test_anticipation_probe_flags_a_model_that_reacts_more_to_the_played_pass(ev
     assert state == "pass" and numbers["exploratory_centred_gap_m"].low > 0  # the variant never decides
     assert set(numbers["by_match"]) == {"0", "1", "2", "3"}
     assert g.decide_anticipation(rng.normal(0.3, 0.3, 400), groups)[0] == "fail"
+
+
+def test_errors_and_anticipation_are_in_physical_metres(event, monkeypatch):
+    # Every player runs 1 pitch unit/s along x; a static future misses each by 2 units along x at the 2 s end.
+    on_pitch = g.player_errors(0, event, g.static_factory)
+    assert {round(r.fde, 6) for r in on_pitch} == {2.0}
+    monkeypatch.setattr(td, "skillcorner_pitch", lambda match_id: (106.0, 70.0))
+    stretched = g.player_errors(0, event, g.static_factory)
+    assert {round(r.fde, 6) for r in stretched} == {round(2.0 * 106.0 / PITCH_X, 6)}
+    prd, _ = g.anticipation_gaps(event, g.constant_velocity_factory)
+    monkeypatch.setattr(td, "skillcorner_pitch", lambda match_id: (PITCH_X, PITCH_Y))
+    assert prd != pytest.approx(g.anticipation_gaps(event, g.constant_velocity_factory)[0], abs=1e-9)
+    np.testing.assert_allclose(g.metres_per_unit(g.build_query(event).track), [1.0, 1.0])
 
 
 def test_mirrored_query_mirrors_the_ball_across_the_tracked_release_ball(event):

@@ -321,6 +321,15 @@ def _scene_positions(scene: Scene) -> np.ndarray:
     return np.concatenate([scene.attackers.pos, scene.defenders.pos])
 
 
+def metres_per_unit(track: td.Tracking) -> np.ndarray:
+    """Physical metres per pitch unit along x and y: SkillCorner positions are stretched to ``PITCH_X`` by
+    ``PITCH_Y`` (``skillcorner_xy``), IDSSE positions are already in metres."""
+    if track.source == "idsse":
+        return np.ones(2)
+    length, width = td.skillcorner_pitch(track.match_id)
+    return np.array([length / PITCH_X, width / PITCH_Y])
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # Check 2: movement accuracy
 # --------------------------------------------------------------------------------------------------------------------
@@ -342,12 +351,14 @@ class PlayerError:
 def player_errors(event_id: int, event: MovementEvent, factory: Factory, coverage: bool = True) -> list[PlayerError]:
     """Errors of ``factory``'s future against the real positions, detected players only.
 
-    FDE is at the event's end; ADE is the mean over the frames from the kick to the end where the player is detected.
-    With ``coverage``, a future that has ``covariance(t)`` also gives each player's Mahalanobis²; the coverage bar is
-    the model's, so the baselines are not asked.
+    FDE is at the event's end; ADE is the mean over the frames from the kick to the end where the player is detected;
+    both in physical metres (``metres_per_unit``). With ``coverage``, a future that has ``covariance(t)`` also gives
+    each player's Mahalanobis² in the pitch units of the covariance; the coverage bar is the model's, so the baselines
+    are not asked.
     """
     q = build_query(event)
     tr = q.track
+    scale = metres_per_unit(tr)
     cols = np.concatenate([q.att_cols, q.def_cols])
     future = factory(q)
     last = event.end_frame
@@ -356,7 +367,7 @@ def player_errors(event_id: int, event: MovementEvent, factory: Factory, coverag
     for k, f in enumerate(frames):
         real = _turn(tr.pos[f, cols], q.attack_sign)
         pred = _scene_positions(future.at((f - q.frame) / tr.fps))
-        err = np.linalg.norm(pred - real, axis=1)
+        err = np.linalg.norm((pred - real) * scale, axis=1)
         errors[k] = np.where(tr.detected[f, cols], err, np.nan)
     horizon = (last - q.frame) / tr.fps
     cov = future.covariance(horizon) if coverage and hasattr(future, "covariance") else None
@@ -844,9 +855,10 @@ def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, fl
     off the pitch.
 
     From the same frame, each defender's predicted displacement over ``ANTICIPATION_WINDOW_S`` under the played ball
-    path and under the path mirrored across ``y = y_passer``. PRD: displacement toward the real destination minus
+    path and under the path mirrored across ``y = mirror_y``. PRD: displacement toward the real destination minus
     displacement toward the mirrored destination, each under its own option's future. Exploratory: each displacement
-    minus the mean of the two, projected toward its own destination, so what both options share cancels.
+    minus the mean of the two, projected toward its own destination, so what both options share cancels. Both in
+    physical metres (``metres_per_unit``).
     """
     q = build_query(event)
     dest = _ball_at(q, event.end_frame)
@@ -855,11 +867,12 @@ def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, fl
         return None
     t = bars.ANTICIPATION_WINDOW_S
     start = q.scene.defenders.pos
-    moved = [factory(query).at(t).defenders.pos - start for query in (q, q.mirrored_ball())]
+    scale = metres_per_unit(q.track)
+    moved = [(factory(query).at(t).defenders.pos - start) * scale for query in (q, q.mirrored_ball())]
     mean = (moved[0] + moved[1]) / 2
     toward, reaction = [], []
     for move, target in zip(moved, (dest, mirrored), strict=True):
-        u = target - start
+        u = (target - start) * scale
         u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9)
         toward.append(np.sum(move * u, axis=1))
         reaction.append(np.sum((move - mean) * u, axis=1))
