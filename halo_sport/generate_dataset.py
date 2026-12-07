@@ -43,6 +43,7 @@ from halo_sport.kscev import Option, offside_mask
 from halo_sport.options import SHOT, SPACE, decision_options
 from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
 
+CORPUS_KEY_SAMPLES = 48  # Task 1A: antithetic 48 meets the label-noise target (flip rate <= 1.7%, 95% CI)
 LEAD_S = 0.2  # s before the kick (DEFAULT)
 CARRY_RADIUS = 1.5  # m: the ball this close to a player is under his control (DEFAULT)
 CARRY_MIN_S = 0.4  # s of control before a carry gives decision frames (DEFAULT)
@@ -703,8 +704,9 @@ def main() -> None:
     ap.add_argument("--moments", type=int, default=200)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--key-samples", type=int, default=PerceptionConstants.key_samples)
-    ap.add_argument("--antithetic", action="store_true")
+    # The corpus setting (Task 1A): 48 samples in 24 antithetic pairs, 0.30% label flips on kept rows.
+    ap.add_argument("--key-samples", type=int, default=CORPUS_KEY_SAMPLES)
+    ap.add_argument("--antithetic", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--no-mirror", action="store_true")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)

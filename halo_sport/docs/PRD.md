@@ -477,7 +477,7 @@ xT values a pass by what average teams do next from its cell. The lookahead valu
 - **Peripheral zone (up to ±100°):** position and speed with an uncertainty radius that grows with angle and distance. Start values: position ±0.5 m at 20°, rising to ±3.0 m at 100°, plus 0.05 m per metre of distance; speed ±0.3 m/s rising to ±2.0 m/s (DEFAULTS).
 - **Behind the player:** the position from the last scan, 1–2 s old, unchanged, with uncertainty `±(age × top speed)` (DEFAULT): the farthest the player can have run since the scan, so the radius is honest without reading his current position. The speed shown is the one from the same scan. A player not seen in the last 2 s is not listed.
 - The shown position is the true position plus an error drawn inside the stated radius, so the stated radius is honest.
-- **Bayes-optimal answer key:** for each prompt, sample 12 plausible hidden states conditioned on the visible state (drawing uncertain player positions and speeds inside the stated uncertainty radii) and evaluate true physics on each sample `i` (DEFAULT count). The labels are expectations over the samples:
+- **Bayes-optimal answer key:** for each prompt, sample 48 plausible hidden states conditioned on the visible state, as 24 antithetic pairs (a draw and its negated draw; drawing uncertain player positions and speeds inside the stated uncertainty radii), and evaluate true physics on each sample `i` (DEFAULT count). The labels are expectations over the samples:
   - `P = mean_i P_i`.
   - `V = Σ_i P_i V_i / Σ_i P_i`: the mean value if the option works, weighted by the chance that it works in each sample.
   - `C = Σ_i (1 − P_i) C_i / Σ_i (1 − P_i)`: the mean cost if the option fails, weighted by the chance that it fails in each sample.
@@ -487,7 +487,7 @@ xT values a pass by what average teams do next from its cell. The lookahead valu
   - Unit test `test_answer_key_identity`: `|EV − (P V − (1 − P) C)| < 1e−9` on every option of 1,000 generated decisions, and the engine answer scores `R_arith = 1` on all of them.
   - Each hidden-state sample also draws one movement future (a scene mode and per-player noise, §6.1) and 8 deflection samples per loose-ball branch. `V_i` and `C_i` use that sample's future. The weighted formulas above do not change.
   - **Common random numbers:** all options of one decision share the same random draws in each sample: the same uniform number picks the scene mode, and the per-player noise and the deflection seeds are the same. The futures still differ by option, because the ball path differs. The shared draws cancel most of the sampling noise in `EV_best − EV_second`, so the label-noise floor `g_min` (§6.4) stays low.
-  - If the yield (below) drops by more than 10% against the same generator with the frame-at-the-pass scene, the sample count rises from 12 to 24. The generator runs on CPU, so this costs no GPU time.
+  - The sample count is set by the label-noise target: the share of kept decisions whose best option changes between two independent answer keys stays at or below 1.7% (upper end of the 95% CI). The generator runs on CPU, so this costs no GPU time.
 
 **Options**
 
@@ -747,7 +747,7 @@ GRPO learns only from groups with reward spread (Stage 0). The model gets better
 
 - **Difficulty score.** The **decision gap** `g = (EV_best − EV_second) / (max EV − min EV)` of the answer key (§6.2). A small gap means two options are close, so the decision is hard. The gap is a property of the label, so the model cannot see it in the prompt.
 - **Bands (DEFAULT):** easy `g ≥ 0.40`; medium `0.20 ≤ g < 0.40`; hard `g_min ≤ g < 0.20`.
-- **Label-noise floor.** `g_min` is the larger of 0.08 and 2 × the Monte Carlo standard error of `EV_best − EV_second` over the 12 hidden-state samples (§6.2). Below it, the answer key itself is not sure which option is best, so the decision is noise, not a hard decision. Such decisions are not generated.
+- **Label-noise floor.** `g_min` is the larger of 0.08 and 3 × the Monte Carlo standard error of `EV_best − EV_second` over the 48 hidden-state samples (§6.2; with antithetic pairs, from the 24 pair means). Below it, the answer key itself is not sure which option is best, so the decision is noise, not a hard decision. Such decisions are not generated.
 - **Same balance in every band.** Each band keeps 50% traps and 50% safe cases, the global option-count distribution, the 15% hidden-speed share, the 15% no-offside share, the 3 prompt layouts, and an optional in-split share of counterfactual intervention pairs (§6.2). Gate 1b runs per band. So difficulty never tells the model "pick the riskier option".
 - **Phase mixes (DEFAULT):**
 
@@ -856,7 +856,7 @@ The engine makes every training label. One engine or data bug teaches the model 
 | SFT top-loss | After SFT, Gate 2 | One forward pass of the SFT model over the SFT corpus. Per row, the mean token loss on the causal tags (`obstacle`, `upside`, `downside`), the `p`, `v`, and `c` values, and the audit line only. Each row is seen once in SFT, and rows seen late have a lower loss, so the loss is ranked inside each tenth of the training order. A row whose causal tags or numbers the model cannot predict from the prompt has a bad label or a fact the prompt does not show | 50 rows |
 | Movement residual | Gate 1a, before SFT | The calibration scenes whose predicted arrival shape (§6.1) lies farthest from the real arrival frame, by mean displacement error of the players near the ball | 30 scenes |
 | Realism discriminator | Gate 1a, before SFT | The predicted arrival frames that the real-vs-predicted classifier (§6.1) most confidently marks as predicted | 20 frames |
-| Confident disagreement | End of each GRPO phase | Decisions where at least 14 of 16 valid answers (DEFAULT) choose the same option, that option is not the engine's best, and the gap is sure (`g ≥ 2 · g_min`, §6.4). The promoted checkpoint answers each such decision 16 more times. A decision stays flagged only if the same disagreement holds again, so the reward did not teach it in a full phase. If the model's option is the best in at least 3 of the 12 hidden-state samples (§6.2), the case is a perception close call, not a bug | 30 decisions with the largest gap |
+| Confident disagreement | End of each GRPO phase | Decisions where at least 14 of 16 valid answers (DEFAULT) choose the same option, that option is not the engine's best, and the gap is sure (`g ≥ 2 · g_min`, §6.4). The promoted checkpoint answers each such decision 16 more times. A decision stays flagged only if the same disagreement holds again, so the reward did not teach it in a full phase. If the model's option is the best in at least 12 of the 48 hidden-state samples (§6.2), the case is a perception close call, not a bug | 30 decisions with the largest gap |
 
 The training-side detectors also exist in §6.3: the engine vs. reality monitor and the expert-disagreement monitor. Their flags go to the same queue.
 
@@ -971,7 +971,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Partial visibility in the 2019/20 release | About 14 of 22 players visible; slots from a partial team; a defender who covers an invisible runner looks irrational | Per-player slots, complete windows near the ball, pretraining only, kept only if it helps (§6.2) |
 | Event sync error | IDSSE events vs. tracking: −0.37 ± 1.82 s | Kicks and contacts from the ball track; events only as labels within ±2 s (§6.1) |
 | Few contact events | 171 IDSSE shots in total | Three tracking sources plus the Wyscout landing-zone layer; DEFAULTs stated when data is too thin (§6.1) |
-| Label noise from sampled futures | Sampled futures add variance to `V` and `C`, so `g_min` rises and the yield falls | Common random numbers across options; 24 hidden-state samples if the yield drops by more than 10% (§6.2) |
+| Label noise from sampled futures | Sampled futures add variance to `V` and `C`, so `g_min` rises and the yield falls | Common random numbers across options; 48 hidden-state samples in antithetic pairs, sized by the label-noise target (§6.2) |
 | A learned part inside the labeler | Judges read the labels as less exact | Physics executes every movement; only intents are learned, drawn in the review tool, and checked against real frames; the weights, the model card, and every check are published |
 | Movement model overfits | About 27 matches of tracking | Small model, mirror augmentation, early stopping on whole inner-validation matches |
 | Engine speed | Movement queries, deflections, and races add work per option | Encoder once per scene, deflection tables, a fixed cut order (§6.1) |
@@ -984,7 +984,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Missing head direction | View direction is inferred from motion | Stated as an assumption; perception radii are DEFAULTS and are tested for effect in Gate 2 |
 | Model outside the learning zone | The base model is too strong or too weak on the decisions, so GRPO groups have no reward spread | Model probe (Gate 1d) on useful-group share; data difficulty as a second control |
 | Pool goes stale during GRPO | The model improves, so groups lose spread and the useful batch shrinks | Difficulty curve (§6.4): banded pools, pre-filter per phase, per-band monitor with logged switches |
-| Hard band is label noise | Near-tie decisions where the answer key itself is unsure | Label-noise floor `g_min` from the 12-sample Monte Carlo error (§6.4) |
+| Hard band is label noise | Near-tie decisions where the answer key itself is unsure | Label-noise floor `g_min` from the 48-sample Monte Carlo error (§6.4) |
 | Custom environment fails | The one-turn `kscev_decision` environment is untested in Halo | Declared nudges and a CPU unit test; Gate 1c smoke test; on failure, offline GRPO with vLLM sampling |
 | No two-container topology on HF Jobs | Halo's trainer and vLLM server are separate containers; HF Jobs runs one image per job | Topology check first on Dec 6 (§6.4); rented multi-GPU machine; offline GRPO as the last fallback |
 | Merged adapter fails in vLLM | The merge or the vLLM load of the chosen model is untested | Gate 1c merge-and-load check; on failure, `model.generate` for that model and §7.2 recalculated |

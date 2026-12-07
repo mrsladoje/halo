@@ -380,10 +380,10 @@ def answer_key(
     return keys
 
 
-def decision_gap(keys: list[KeyLabel], antithetic: bool = False, se_mult: float = 2.0) -> tuple[float, float]:
+def decision_gap(keys: list[KeyLabel], antithetic: bool = False, se_mult: float = 3.0) -> tuple[float, float]:
     """``g = (EV_best - EV_second) / (max EV - min EV)`` and its label-noise floor ``g_min`` (PRD §6.4).
 
-    ``g_min`` is the larger of 0.08 and ``se_mult`` (2) x the Monte Carlo standard error of ``EV_best - EV_second`` over the
+    ``g_min`` is the larger of 0.08 and ``se_mult`` (3, Task 1A) x the Monte Carlo standard error of ``EV_best - EV_second`` over the
     hidden-state samples, as a share of the EV range. Antithetic samples are not independent, so their standard
     error comes from the pair means.
     """
