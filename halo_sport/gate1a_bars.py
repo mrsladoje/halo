@@ -34,10 +34,12 @@ REALISM_FOLDS = 5
 REALISM_MAX_AUC = 0.65
 GHOST_SCENES = 20
 
-# Check 7, counterfactual tests. Anticipation probe: each defender's predicted displacement over the window toward the
-# real destination and toward the mirrored unplayed one (same distance, mirrored angle), each under its own option's
-# future. Bar: the 95% CI of the mean difference contains 0.
+# Check 7, counterfactual tests. Anticipation probe: two runs from the same scene, one with the real ball path and one
+# with the path to the mirrored unplayed destination (same distance, mirrored angle). For each destination, a defender's
+# displacement over the window toward it when the ball goes there, minus toward it when the ball goes to the other one.
+# Bar: the upper end of the 95% CI of the mean over defenders and destinations.
 ANTICIPATION_WINDOW_S = 0.6
+ANTICIPATION_MAX_M = 0.05
 PLAUSIBILITY_SCENES = 20  # 10 played, 10 unplayed
 PLAUSIBILITY_MAX_GAP = 0.5  # points on the 1-5 scale
 

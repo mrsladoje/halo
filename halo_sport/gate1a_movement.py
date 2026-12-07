@@ -907,14 +907,14 @@ def _write_pair(path_a: Path, a, path_b: Path, b) -> tuple[Path, Path]:
 
 
 def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, float] | None:
-    """The PRD probe and an exploratory variant, each a mean over defenders; ``None`` when the mirrored destination is
-    off the pitch.
+    """The PRD ball-path response and the old gap, each a mean over defenders; ``None`` when the mirrored destination
+    is off the pitch.
 
     From the same frame, each defender's predicted displacement over ``ANTICIPATION_WINDOW_S`` under the played ball
-    path and under the path mirrored across ``y = mirror_y``. PRD: displacement toward the real destination minus
-    displacement toward the mirrored destination, each under its own option's future. Exploratory: each displacement
-    minus the mean of the two, projected toward its own destination, so what both options share cancels. Both in
-    physical metres (``metres_per_unit``).
+    path and under the path mirrored across ``y = mirror_y``. PRD: for each destination, the displacement toward it
+    when the ball goes there minus toward it when the ball goes to the other one, averaged over both destinations; the
+    release velocities both runs share cancel. Old gap (exploratory): toward the real destination minus toward the
+    mirrored one, each under its own option's future. Both in physical metres (``metres_per_unit``).
     """
     q = build_query(event)
     dest = _ball_at(q, event.end_frame)
@@ -925,14 +925,13 @@ def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, fl
     start = q.scene.defenders.pos
     scale = metres_per_unit(q.track)
     moved = [(factory(query).at(t).defenders.pos - start) * scale for query in (q, q.mirrored_ball())]
-    mean = (moved[0] + moved[1]) / 2
-    toward, reaction = [], []
-    for move, target in zip(moved, (dest, mirrored), strict=True):
+    units = []
+    for target in (dest, mirrored):
         u = (target - start) * scale
-        u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9)
-        toward.append(np.sum(move * u, axis=1))
-        reaction.append(np.sum((move - mean) * u, axis=1))
-    return float(np.mean(toward[0] - toward[1])), float(np.mean(reaction[0] - reaction[1]))
+        units.append(u / np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9))
+    response = 0.5 * np.sum((moved[0] - moved[1]) * (units[0] - units[1]), axis=1)
+    old_gap = np.sum(moved[0] * units[0], axis=1) - np.sum(moved[1] * units[1], axis=1)
+    return float(np.mean(response)), float(np.mean(old_gap))
 
 
 def by_match_means(values, groups) -> dict[str, float]:
@@ -940,20 +939,20 @@ def by_match_means(values, groups) -> dict[str, float]:
     return {str(m): float(values[groups == m].mean()) for m in np.unique(groups)}
 
 
-def decide_anticipation(gaps, groups, centred=None) -> tuple[str, dict, list[str]]:
-    """Pass when the match-cluster bootstrap 95% CI of the PRD mean gap (toward the real minus toward the mirrored
-    destination) contains 0. The centred variant is reported, never decides."""
-    gaps = np.asarray(gaps, float)
-    ci = paired_bootstrap(lambda i: float(gaps[i].mean()), len(gaps), groups)
-    numbers = {"mean_gap_m": ci, "by_match": by_match_means(gaps, groups), "n": len(gaps)}
-    lines = [f"PRD mean gap {ci.as_list()} m (match-cluster CI)"]
-    if centred is not None:
-        centred = np.asarray(centred, float)
-        exp = paired_bootstrap(lambda i: float(centred[i].mean()), len(centred), groups)
-        numbers["exploratory_centred_gap_m"] = exp
-        numbers["exploratory_centred_by_match"] = by_match_means(centred, groups)
-        lines.append(f"exploratory centred gap {exp.as_list()} m (no bar)")
-    return _state(ci.contains_zero), numbers, lines
+def decide_anticipation(responses, groups, old_gaps=None) -> tuple[str, dict, list[str]]:
+    """Pass when the upper end of the match-cluster bootstrap 95% CI of the mean ball-path response is below
+    ``ANTICIPATION_MAX_M``. The old gap is reported, never decides."""
+    responses = np.asarray(responses, float)
+    ci = paired_bootstrap(lambda i: float(responses[i].mean()), len(responses), groups)
+    numbers = {"mean_response_m": ci, "by_match": by_match_means(responses, groups), "n": len(responses)}
+    lines = [f"ball-path response {ci.as_list()} m (match-cluster CI, upper end < {bars.ANTICIPATION_MAX_M})"]
+    if old_gaps is not None:
+        old_gaps = np.asarray(old_gaps, float)
+        exp = paired_bootstrap(lambda i: float(old_gaps[i].mean()), len(old_gaps), groups)
+        numbers["exploratory_old_gap_m"] = exp
+        numbers["exploratory_old_gap_by_match"] = by_match_means(old_gaps, groups)
+        lines.append(f"exploratory old gap {exp.as_list()} m (no bar)")
+    return _state(ci.high < bars.ANTICIPATION_MAX_M), numbers, lines
 
 
 def _anticipation_job(args) -> tuple[float, float] | None:
@@ -962,7 +961,7 @@ def _anticipation_job(args) -> tuple[float, float] | None:
 
 
 def anticipation_rows(events, spec: str, ex: ProcessPoolExecutor) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """PRD gaps, centred gaps and match ids of the events with an on-pitch mirrored destination."""
+    """PRD responses, old gaps and match ids of the events with an on-pitch mirrored destination."""
     got = list(ex.map(_anticipation_job, [(e, spec) for e in events], chunksize=16))
     keep = [i for i, g in enumerate(got) if g is not None]
     return (
@@ -974,15 +973,15 @@ def anticipation_rows(events, spec: str, ex: ProcessPoolExecutor) -> tuple[np.nd
 
 def run_anticipation(events, spec: str, workers: int) -> CheckResult:
     with ProcessPoolExecutor(workers) as ex:
-        gaps, centred, groups = anticipation_rows(events, spec, ex)
-    state, numbers, lines = decide_anticipation(gaps, groups, centred)
+        responses, old_gaps, groups = anticipation_rows(events, spec, ex)
+    state, numbers, lines = decide_anticipation(responses, groups, old_gaps)
     numbers["future"] = spec
     return CheckResult(
         7,
         "anticipation probe",
         state,
-        "defenders' predicted displacement in 0.6 s toward the real and the mirrored unplayed destination equal "
-        "within the 95% CI (development passes)",
+        "defenders' displacement in 0.6 s toward a destination when the ball goes there minus when it goes to the "
+        "mirrored one: upper end of the 95% CI below 0.05 m (development passes)",
         numbers,
         lines,
     )
@@ -1337,17 +1336,17 @@ def future_row(events, spec: str, ex: ProcessPoolExecutor, workers: int, realism
     summary = summarize_errors(rows)
     lo, hi = bars.FDE_BAR_BAND
     band = [r for r in rows if lo < r.horizon <= hi]
-    gaps, centred, groups = anticipation_rows(events, spec, ex)
-    _, anticipation, _ = decide_anticipation(gaps, groups, centred)
+    responses, old_gaps, groups = anticipation_rows(events, spec, ex)
+    _, anticipation, _ = decide_anticipation(responses, groups, old_gaps)
     row = {
         "fde_1_3s": summary["fde_bar_band"],
         "ade_1_3s": float(np.mean([r.ade for r in band])) if band else math.nan,
         "fde_by_band": {k: v["all"].get("fde") for k, v in summary["bands"].items()},
         "fde_by_role_1_3s": _role_fde(band),
         "coverage_2_sigma": summary["coverage"],
-        "anticipation_gap_m": anticipation["mean_gap_m"].as_list(),
+        "anticipation_response_m": anticipation["mean_response_m"].as_list(),
         "anticipation_by_match": anticipation["by_match"],
-        "exploratory_centred_gap_m": anticipation["exploratory_centred_gap_m"].as_list(),
+        "exploratory_old_gap_m": anticipation["exploratory_old_gap_m"].as_list(),
         "players_1_3s": summary["players_in_bar_band"],
     }
     if realism_json is not None:
@@ -1373,8 +1372,11 @@ def scoreboard_verdicts(table: dict, model: str) -> dict:
         m["fde_1_3s"], cv["fde_1_3s"], physics["fde_1_3s"] if physics else None, m["coverage_2_sigma"]
     )
     out = {"2_movement_accuracy": {"state": acc, "log": acc_lines}}
-    low, high = m["anticipation_gap_m"][1:]
-    out["7_anticipation"] = {"state": _state(low <= 0.0 <= high), "log": [f"gap CI [{low:.3f}, {high:.3f}] m"]}
+    low, high = m["anticipation_response_m"][1:]
+    out["7_anticipation"] = {
+        "state": _state(high < bars.ANTICIPATION_MAX_M),
+        "log": [f"response CI [{low:.3f}, {high:.3f}] m (upper end < {bars.ANTICIPATION_MAX_M})"],
+    }
     if m.get("realism_auc") is not None:
         a, c = m["realism_auc"], cv.get("realism_auc")
         log = [f"AUC {a:.3f} (bar <= {bars.REALISM_MAX_AUC})"]
@@ -1424,24 +1426,24 @@ def scoreboard_markdown(board: dict) -> str:
         "ade_1_3s": "reported",
         "coverage_2_sigma": "0.86 ± 0.04",
         "realism_auc": "≤ 0.65",
-        "anticipation_gap_m": "95% CI contains 0 (match clusters)",
-        "exploratory_centred_gap_m": "exploratory, no bar",
+        "anticipation_response_m": "upper end of the 95% CI < 0.05 (match clusters)",
+        "exploratory_old_gap_m": "exploratory, no bar",
     }
     names = {
         "fde_1_3s": "FDE 1–3 s (m)",
         "ade_1_3s": "ADE 1–3 s (m)",
         "coverage_2_sigma": "2-σ coverage",
         "realism_auc": "Realism AUC",
-        "anticipation_gap_m": "Anticipation gap, PRD (m)",
-        "exploratory_centred_gap_m": "Anticipation gap, centred (m)",
+        "anticipation_response_m": "Anticipation, ball-path response (m)",
+        "exploratory_old_gap_m": "Anticipation, old gap (m)",
     }
     rows = (
         "fde_1_3s",
         "ade_1_3s",
         "coverage_2_sigma",
         "realism_auc",
-        "anticipation_gap_m",
-        "exploratory_centred_gap_m",
+        "anticipation_response_m",
+        "exploratory_old_gap_m",
     )
     for key in rows:
         lines.append(f"| {names[key]} | " + " | ".join(cell(f, key) for f in futures) + f" | {bar_text[key]} |")

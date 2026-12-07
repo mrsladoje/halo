@@ -345,20 +345,31 @@ class _ReactingFuture:
         return Scene(s.attackers, moved, s.passer)
 
 
-def test_anticipation_probe_flags_a_model_that_reacts_more_to_the_played_pass(event):
+def test_anticipation_response_is_zero_for_constant_velocity_and_measures_only_the_ball_path(event):
     assert g.anticipation_gaps(event, g.static_factory) == (0.0, 0.0)
-    # The centred variant cancels what both options share; the PRD statistic keeps the frame velocities.
-    prd_cv, centred_cv = g.anticipation_gaps(event, g.constant_velocity_factory)
-    assert centred_cv == 0.0 and prd_cv != 0.0
-    assert g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 1.0, 1.0))[1] == pytest.approx(0.0, abs=1e-12)
-    prd, centred = g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 2.0, 0.5))
-    assert prd - prd_cv > 0.3 and centred > 0.3
+    # Both runs share the release velocities: constant velocity has no ball-path response, though its old gap has.
+    response_cv, old_gap_cv = g.anticipation_gaps(event, g.constant_velocity_factory)
+    assert response_cv == 0.0 and old_gap_cv != 0.0
+    # On top of the same velocities, a pull toward each run's destination: the response is linear in the pulls,
+    # 0.3 * |u_real - u_mirror|^2 * (played + unplayed) / 2 per defender over 0.6 s.
+    even, _ = g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 1.0, 1.0))
+    half, _ = g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 0.5, 0.5))
+    skew, _ = g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 2.0, 0.5))
+    assert even > 0.0
+    assert half == pytest.approx(even / 2, rel=1e-9) and skew == pytest.approx(1.25 * even, rel=1e-9)
+
+
+def test_anticipation_passes_only_when_the_upper_end_of_the_ci_is_below_five_centimetres():
     rng = np.random.default_rng(8)
     groups = np.arange(400) % 4
-    state, numbers, _ = g.decide_anticipation(rng.normal(0, 0.3, 400), groups, rng.normal(0.3, 0.3, 400))
-    assert state == "pass" and numbers["exploratory_centred_gap_m"].low > 0  # the variant never decides
+    state, numbers, _ = g.decide_anticipation(rng.normal(0, 0.05, 400), groups, rng.normal(0.3, 0.3, 400))
+    assert state == "pass" and numbers["exploratory_old_gap_m"].low > 0  # the old gap never decides
     assert set(numbers["by_match"]) == {"0", "1", "2", "3"}
-    assert g.decide_anticipation(rng.normal(0.3, 0.3, 400), groups)[0] == "fail"
+    assert g.decide_anticipation(np.full(400, 0.049), groups)[0] == "pass"
+    assert g.decide_anticipation(np.full(400, 0.051), groups)[0] == "fail"
+    assert g.decide_anticipation(np.full(400, -0.3), groups)[0] == "pass"
+    spread = 0.04 + 0.1 * (groups - 1.5)  # mean 0.04, matches far apart: the CI reaches past 0.05
+    assert g.decide_anticipation(spread, groups)[0] == "fail"
 
 
 def test_errors_and_anticipation_are_in_physical_metres(event, monkeypatch):
@@ -368,9 +379,11 @@ def test_errors_and_anticipation_are_in_physical_metres(event, monkeypatch):
     monkeypatch.setattr(td, "skillcorner_pitch", lambda match_id: (106.0, 70.0))
     stretched = g.player_errors(0, event, g.static_factory)
     assert {round(r.fde, 6) for r in stretched} == {round(2.0 * 106.0 / PITCH_X, 6)}
-    prd, _ = g.anticipation_gaps(event, g.constant_velocity_factory)
+    _, old_gap = g.anticipation_gaps(event, g.constant_velocity_factory)
+    response, _ = g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 1.0, 1.0))
     monkeypatch.setattr(td, "skillcorner_pitch", lambda match_id: (PITCH_X, PITCH_Y))
-    assert prd != pytest.approx(g.anticipation_gaps(event, g.constant_velocity_factory)[0], abs=1e-9)
+    assert old_gap != pytest.approx(g.anticipation_gaps(event, g.constant_velocity_factory)[1], abs=1e-9)
+    assert response != pytest.approx(g.anticipation_gaps(event, lambda q: _ReactingFuture(q, 1.0, 1.0))[0], abs=1e-9)
     np.testing.assert_allclose(g.metres_per_unit(g.build_query(event).track), [1.0, 1.0])
 
 
@@ -472,15 +485,15 @@ def test_decision_options_are_eight_generated_passes_far_from_goal(event):
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def _row(fde, coverage=None, realism=None, gap=(0.0, -0.1, 0.1)):
+def _row(fde, coverage=None, realism=None, gap=(0.0, -0.02, 0.02)):
     return {
         "fde_1_3s": fde,
         "ade_1_3s": fde / 2,
         "fde_by_band": {"0-1s": fde / 3, "1-2s": fde},
         "coverage_2_sigma": coverage,
         "realism_auc": realism,
-        "anticipation_gap_m": list(gap),
-        "exploratory_centred_gap_m": [0.0, -0.1, 0.1],
+        "anticipation_response_m": list(gap),
+        "exploratory_old_gap_m": [0.3, 0.2, 0.4],
     }
 
 
