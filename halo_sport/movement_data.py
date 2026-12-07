@@ -381,12 +381,18 @@ def check_match_lists(train, val) -> None:
         raise ValueError(f"matches {sorted(banned)} are development or held-out matches; use calibration matches")
 
 
-def fit_kinematics(train=TRAIN_MATCHES) -> dict:
+def fit_kinematics(train=TRAIN_MATCHES, val=VAL_MATCHES) -> dict:
     """Position-group kinematic priors from the IDSSE matches of the training list ``train`` only, written to
-    ``KINEMATICS``."""
+    ``KINEMATICS`` with the split they were fitted for."""
+    check_match_lists(train, val)
     matches = [m for m in td.IDSSE_MATCHES if m in train]
     means, report = gate1a.group_kinematics(matches)
-    fit = {"matches": matches, "group_kinematics": {g: list(v) for g, v in means.items()}, "groups": report}
+    fit = {
+        "matches": matches,
+        "val": list(val),
+        "group_kinematics": {g: list(v) for g, v in means.items()},
+        "groups": report,
+    }
     KINEMATICS.write_text(json.dumps(fit, indent=1) + "\n")
     return fit
 
@@ -409,10 +415,10 @@ def check_priors(prior_matches, train, val) -> None:
 
 
 def group_kinematics() -> dict[str, tuple[float, float, float]]:
-    """The movement model's kinematic priors (``fit_kinematics``); refuses a file fitted on a default validation
-    match."""
+    """The movement model's kinematic priors (``fit_kinematics``); refuses a file fitted on a match of the
+    validation list of its own split (training checks the actual split with ``check_priors``)."""
     fit = json.loads(KINEMATICS.read_text())
-    check_match_lists(fit["matches"], VAL_MATCHES)
+    check_match_lists(fit["matches"], fit["val"])
     return {k: tuple(v) for k, v in fit["group_kinematics"].items()}
 
 

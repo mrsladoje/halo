@@ -119,3 +119,19 @@ def test_physics_fit_leaves_out_horizons_with_no_detected_player_of_a_team(tmp_p
     monkeypatch.setattr(md, "OUT_DIR", tmp_path)
     fit = md.fit_physics(["gaps"])
     np.testing.assert_allclose(fit["gain"][0], [1.0, 1.0], atol=1e-3)
+
+
+def test_a_swapped_split_builds_with_priors_from_its_own_training_list(tmp_path, monkeypatch):
+    """J03WR9 trains and J03WMX validates: the priors come from J03WR9 and never J03WMX, and the builder accepts them."""
+    train = [m for m in md.TRAIN_MATCHES if m != "J03WMX"] + [md.IDSSE_VAL]
+    val = ["J03WMX", md.SC_VAL]
+    monkeypatch.setattr(md, "KINEMATICS", tmp_path / "kinematics.json")
+    monkeypatch.setattr(md.gate1a, "group_kinematics", lambda matches: ({"": (8.0, 4.0, 6.0)}, {"matches": matches}))
+    fit = md.fit_kinematics(train, val)
+    assert md.IDSSE_VAL in fit["matches"] and "J03WMX" not in fit["matches"]
+    assert md.group_kinematics() == {"": (8.0, 4.0, 6.0)}
+    md.check_priors(fit["matches"], train, val)
+    with pytest.raises(ValueError, match="both"):
+        md.check_priors(fit["matches"], md.TRAIN_MATCHES, md.VAL_MATCHES)
+    with pytest.raises(ValueError, match="both"):
+        md.fit_kinematics(train, val + [md.IDSSE_VAL])
