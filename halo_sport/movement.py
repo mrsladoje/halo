@@ -1522,7 +1522,10 @@ class PlannedFuture:
         att, dfn = self.scene.attackers, self.scene.defenders
         n = len(att)
         self._cache[t] = Scene(
-            replace(att, pos=p[:n], vel=v[:n]), replace(dfn, pos=p[n:], vel=v[n:]), self.scene.passer
+            Team(p[:n], v[:n], att.top_speed, att.max_acc, att.max_dec, att.is_gk),
+            Team(p[n:], v[n:], dfn.top_speed, dfn.max_acc, dfn.max_dec, dfn.is_gk),
+            self.scene.passer,
+            self.scene.offside_line,
         )
 
 
@@ -1731,39 +1734,25 @@ def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, react
         u_t = t_late[u_arr]
         u_p = pos_late[u_arr]
         anchor = _drift_point(team, u_w, u_t, reaction)
-        if n_u <= 16:
-            res = np.empty((n_u, 2), float)
-            for k in range(n_u):
-                w = int(u_w[k])
-                hx, hy = float(p_here[w, 0]), float(p_here[w, 1])
-                vx, vy = float(p_vel[w, 0]), float(p_vel[w, 1])
-                vm, a, d = float(p_vmax[w]), float(p_acc[w]), float(p_dec[w])
-                ax, ay = float(anchor[k, 0]), float(anchor[k, 1])
-                dx, dy = float(u_p[k, 0]) - ax, float(u_p[k, 1]) - ay
-                lim = float(u_t[k]) + _REACH_SLACK
-                lo, hi = 0.0, 1.0
-                for _ in range(_BISECT_ROUNDS):
-                    mid = 0.5 * (lo + hi)
-                    if _reach_one_capped(hx, hy, vx, vy, vm, a, d, ax + mid * dx, ay + mid * dy, reaction, lim):
-                        lo = mid
-                    else:
-                        hi = mid
-                res[k, 0] = ax + lo * dx
-                res[k, 1] = ay + lo * dy
-            pos[idx] = res[inv_u]
-        else:
-            u_lim = u_t + _REACH_SLACK
-            span = u_p - anchor
-            lo_a = np.zeros(n_u, float)
-            hi_a = np.ones(n_u, float)
+        res = np.empty((n_u, 2), float)
+        for k in range(n_u):
+            w = int(u_w[k])
+            hx, hy = float(p_here[w, 0]), float(p_here[w, 1])
+            vx, vy = float(p_vel[w, 0]), float(p_vel[w, 1])
+            vm, a, d = float(p_vmax[w]), float(p_acc[w]), float(p_dec[w])
+            ax, ay = float(anchor[k, 0]), float(anchor[k, 1])
+            dx, dy = float(u_p[k, 0]) - ax, float(u_p[k, 1]) - ay
+            lim = float(u_t[k]) + _REACH_SLACK
+            lo, hi = 0.0, 1.0
             for _ in range(_BISECT_ROUNDS):
-                mid_a = 0.5 * (lo_a + hi_a)
-                cand = anchor + mid_a[:, None] * span
-                ok = reach_time_pairs(team, u_w, cand, reaction, t_cap=u_lim) <= u_lim
-                lo_a = np.where(ok, mid_a, lo_a)
-                hi_a = np.where(ok, hi_a, mid_a)
-            res = anchor + lo_a[:, None] * span
-            pos[idx] = res[inv_u]
+                mid = 0.5 * (lo + hi)
+                if _reach_one_capped(hx, hy, vx, vy, vm, a, d, ax + mid * dx, ay + mid * dy, reaction, lim):
+                    lo = mid
+                else:
+                    hi = mid
+            res[k, 0] = ax + lo * dx
+            res[k, 1] = ay + lo * dy
+        pos[idx] = res[inv_u]
     return pos
 
 
@@ -2365,7 +2354,6 @@ class PassFutures:
             )
         else:
             futures = self.source.futures(scene, paths, self.context, contests, self.consts, t_max)
-        prefetch(futures, [_query_times(p, t) for p, t in zip(plans, arrivals, strict=True)])
         return futures
 
 

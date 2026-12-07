@@ -78,7 +78,8 @@ def tree_grid_bracket(t) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _blend(a: Team, b: Team, w: float) -> Team:
-    return replace(a, pos=(1 - w) * a.pos + w * b.pos, vel=(1 - w) * a.vel + w * b.vel)
+    omw = 1.0 - w
+    return Team(omw * a.pos + w * b.pos, omw * a.vel + w * b.vel, a.top_speed, a.max_acc, a.max_dec, a.is_gk)
 
 
 @dataclass(frozen=True, eq=False)
@@ -101,7 +102,7 @@ class GridFuture:
         if hit is None:
             a = self.future.at(lo)
             b = self.future.at((k + 1) / TREE_TIMES_PER_S)
-            hit = replace(a, attackers=_blend(a.attackers, b.attackers, w), defenders=_blend(a.defenders, b.defenders, w))
+            hit = Scene(_blend(a.attackers, b.attackers, w), _blend(a.defenders, b.defenders, w), a.passer, a.offside_line)
             self.blends[key] = hit
         return hit
 
@@ -144,4 +145,4 @@ def _moved(team: Team, t: float) -> Team:
     """The team at ``t``: a player held at the pitch margin on an axis has no velocity along it."""
     free = team.pos + team.vel * t
     pos = clip_to_pitch(free)
-    return replace(team, pos=pos, vel=np.where(pos == free, team.vel, 0.0))
+    return Team(pos, np.where(pos == free, team.vel, 0.0), team.top_speed, team.max_acc, team.max_dec, team.is_gk)

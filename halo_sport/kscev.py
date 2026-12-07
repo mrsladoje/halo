@@ -949,53 +949,47 @@ def _reach_one_capped(
             t += _SIM_DT
         if not handed_off:
             return False
-    # Closed-form turning slices + straight run
-    for _ in range(_TURN_ROUNDS):
-        dx = gx - hx
-        dy = gy - hy
-        dist = sqrt(dx * dx + dy * dy)
-        inv = 1.0 / (dist if dist > 1e-9 else 1e-9)
-        ux = dx * inv
-        uy = dy * inv
-        good = vx * ux + vy * uy
-        if good < 0.0:
-            good = 0.0
-        bx = vx - good * ux
-        by = vy - good * uy
-        bad2 = bx * bx + by * by
-        if bad2 <= 1e-12:
-            break
-        bs = sqrt(bad2)
-        full = bs / d
-        if (good + 0.5 * bs) * full <= _FAR_DRIFT * dist:
-            t_brake = full
-        else:
-            t_brake = full if full < _TURN_SLICE else _TURN_SLICE
-        kept = 1.0 - t_brake * d / bs
-        side = 0.5 * (1.0 + kept) * t_brake
-        ahead = good * t_brake
-        hx += bx * side + ahead * ux
-        hy += by * side + ahead * uy
-        vx = good * ux + bx * kept
-        vy = good * uy + by * kept
-        el += t_brake
-        if el > t_limit:
-            return False
-        if kept <= 1e-12 and good <= 1e-12:
-            break
+    # 3-scalar rotationally-invariant closed-form turning slices + straight run
     dx = gx - hx
     dy = gy - hy
-    rem = sqrt(dx * dx + dy * dy)
-    inv = 1.0 / (rem if rem > 1e-9 else 1e-9)
-    s0 = vx * (dx * inv) + vy * (dy * inv)
-    if s0 < 0.0:
-        s0 = 0.0
-    elif s0 > vm:
-        s0 = vm
+    dist = sqrt(dx * dx + dy * dy)
+    inv = 1.0 / (dist if dist > 1e-9 else 1e-9)
+    ux = dx * inv
+    uy = dy * inv
+    v_par = vx * ux + vy * uy
+    v_perp = abs(vx * uy - vy * ux)
+    good = v_par if v_par > 0.0 else 0.0
+    b_par = v_par if v_par < 0.0 else 0.0
+    bad = sqrt(b_par * b_par + v_perp * v_perp)
+    for _ in range(_TURN_ROUNDS):
+        if bad <= 1e-6:
+            break
+        full = bad / d
+        if (good + 0.5 * bad) * full <= _FAR_DRIFT * dist:
+            tb = full
+        else:
+            tb = full if full < _TURN_SLICE else _TURN_SLICE
+        kept = 1.0 - tb * d / bad
+        side = 0.5 * (1.0 + kept) * tb
+        d_par = dist - (good * tb + side * b_par)
+        d_perp = -side * v_perp
+        dist = sqrt(d_par * d_par + d_perp * d_perp)
+        inv_n = 1.0 / (dist if dist > 1e-9 else 1e-9)
+        nvp = good + kept * b_par
+        nvq = kept * v_perp
+        v_par = (nvp * d_par + nvq * d_perp) * inv_n
+        v_perp = abs(nvq * d_par - nvp * d_perp) * inv_n
+        el += tb
+        if el > t_limit:
+            return False
+        good = v_par if v_par > 0.0 else 0.0
+        b_par = v_par if v_par < 0.0 else 0.0
+        bad = sqrt(b_par * b_par + v_perp * v_perp)
+    s0 = good if good < vm else vm
     d_acc = (vm * vm - s0 * s0) / (2.0 * a)
-    if rem <= d_acc:
-        return (el + (-s0 + sqrt(s0 * s0 + 2.0 * a * rem)) / a) <= t_limit
-    return (el + (vm - s0) / a + (rem - d_acc) / vm) <= t_limit
+    if dist <= d_acc:
+        return (el + (-s0 + sqrt(s0 * s0 + 2.0 * a * dist)) / a) <= t_limit
+    return (el + ((vm - s0) / a + (dist - d_acc) / vm)) <= t_limit
 
 
 def reach_time_pairs(
@@ -2174,6 +2168,11 @@ def pass_values_batch(
     m = len(pts)
     if m == 0:
         return np.zeros(0, float)
+    f_live = [f for f in futures if f is not None]
+    if f_live:
+        from halo_sport.scene_future import prefetch_each
+
+        prefetch_each(f_live, [[float(t)] for f, t in zip(futures, times, strict=True) if f is not None])
     shapes = [scene if f is None else f.at(float(t)) for f, t in zip(futures, times, strict=True)]
     budgets = np.array([float(t) if f is None else consts.touch_time for f, t in zip(futures, times, strict=True)])
     n_att = len(shapes[0].attackers)
