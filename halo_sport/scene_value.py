@@ -40,7 +40,6 @@ from halo_sport.kscev import (
     point_features,
     reach_time,
     scene_features,
-    spread_launches,
     xt_at,
     xt_opp_at,
 )
@@ -144,7 +143,7 @@ def release_path(
         raise ValueError("the intended receiver stands on the ball")
     best: tuple[float, PlacedPaths | None, float] = (-math.inf, None, 0.0)
     for name in RELEASE_TYPES:
-        idx = spread_launches(candidate_launches(name, dist, consts))
+        idx = candidate_launches(name, dist, consts)
         if len(idx) == 0:
             continue
         control = BALL_TYPES[name].control

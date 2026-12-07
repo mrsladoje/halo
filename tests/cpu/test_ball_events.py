@@ -151,3 +151,43 @@ def test_match_labels_gives_signed_offsets_within_the_window():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_turn_on_a_missing_frame_is_no_kick_or_contact():
+    # The ball turns at frame 25; frame 24 is untracked, so no window sees the ball on every row around the turn.
+    fps = 25.0
+    ball = _path(fps, [(1.0, (10.0, 0.0)), (1.0, (0.0, 10.0))])
+    hit = ball[25]
+    track = _track(ball, _players(len(ball), (hit[0], hit[1] + 0.8), (60.0, 10.0)), fps)
+    assert len(detect(track)) == 1
+    track.ball[24] = np.nan
+    assert detect(track) == []
+
+
+@pytest.mark.parametrize("fps", [25.0, 10.0])
+def test_one_turn_is_one_contact_on_its_own_frame(fps):
+    # A sharp reversal: at 25 fps the jump stays over the threshold for more frames than one window.
+    ball = _path(fps, [(1.0, (15.0, 0.0)), (1.0, (-15.0, 0.0))])
+    turn = round(fps)
+    track = _track(ball, _players(len(ball), (ball[turn][0], ball[turn][1] + 0.8), (60.0, 10.0)), fps)
+    (contact,) = detect_contacts(track)
+    assert contact.frame == turn
+
+
+def test_the_end_of_a_kick_is_no_touch():
+    # The search starts two frames after the kick: its incoming window still holds the ball at rest.
+    fps = 25.0
+    ball = _path(fps, [(1.0, (0.0, 0.0)), (1.0, (15.0, 0.0))])
+    kick = round(fps)
+    players = _players(len(ball), (30.0, 34.6), (31.2, 34.9))
+    track = _track(ball, players, fps)
+    assert [c.player for c in detect_contacts(track)] == [0]
+    assert detect_contacts(track, np.arange(kick + 2, kick + 15)) == []
+
+
+def test_a_deflection_at_10_hz_is_on_its_turn_frame():
+    fps = 10.0
+    ball = _path(fps, [(1.0, (10.0, 0.0)), (1.0, (7.0, 7.0))])
+    turn = round(fps)
+    track = _track(ball, _players(len(ball), (ball[turn][0], ball[turn][1] + 0.8), (60.0, 10.0)), fps)
+    assert [c.frame for c in detect_contacts(track)] == [turn]
