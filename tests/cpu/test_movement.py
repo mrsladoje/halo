@@ -27,6 +27,7 @@ from halo_sport.kscev import (
 from halo_sport.movement import (
     DEFAULT_CONFIG,
     DT,
+    OBS_NOISE,
     WEIGHTS,
     BallPath,
     CalibratedPhysics,
@@ -273,7 +274,7 @@ def test_covariance_is_a_valid_covariance_that_covers_the_mode_spread(model):
         cov = future.covariance(t)
         assert cov.shape == (22, 2, 2)
         np.testing.assert_allclose(cov, cov.transpose(0, 2, 1), atol=1e-12)
-        assert np.linalg.eigvalsh(cov).min() >= 0.1**2 - 1e-9  # every mode's spread is at least 0.1 m
+        assert np.linalg.eigvalsh(cov).min() >= OBS_NOISE**2 - 1e-9  # the tracking noise is the floor
     with pytest.raises(ValueError):
         model.future(scene, path).covariance(1.0)
 
@@ -347,7 +348,8 @@ def test_pytorch_twin_matches_the_numpy_network(history):
                 feats, np.ones(22, bool), ball_features(scene, context), path_features(path),
                 np.concatenate([scene.attackers.pos, scene.defenders.pos]),
                 np.concatenate([scene.attackers.vel, scene.defenders.vel]),
-                np.ones((22, 3)), np.zeros((22, 40, 2)), np.ones((22, 40), bool), hist, np.zeros((), int),
+                np.ones((22, 3)), np.zeros((22, 40, 2)), np.ones((22, 40), bool), hist, np.ones(22, bool),
+                np.zeros(22, bool), np.zeros((), bool), np.zeros((), int),
             )
         )
     )  # fmt: skip

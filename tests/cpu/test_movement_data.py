@@ -61,3 +61,18 @@ def test_physics_fit_splits_the_teams_by_the_stored_side_with_fewer_than_eleven_
     monkeypatch.setattr(md, "OUT_DIR", tmp_path)
     fit = md.fit_physics(["planted"])
     np.testing.assert_allclose(fit["gain"], [[1.0, 1.0], [0.0, 0.0]], atol=1e-3)
+
+
+def test_arrival_frames_floor_the_oracle_rows_to_10hz_and_skip_other_matches(tmp_path, monkeypatch):
+    samples = [
+        {"match_id": td.IDSSE_MATCHES[0], "end_row": 249},
+        {"match_id": td.IDSSE_MATCHES[0], "end_row": 250},
+        {"match_id": td.SC_CALIBRATION[0], "end_row": 77},
+        {"match_id": td.IDSSE_MATCHES[1], "end_row": 10},
+    ]
+    path = tmp_path / "samples.json"
+    path.write_text(json.dumps(samples))
+    monkeypatch.setattr(md, "ORACLE_SAMPLES", path)
+    np.testing.assert_array_equal(md.arrival_frames(td.IDSSE_MATCHES[0]), [99, 100])
+    np.testing.assert_array_equal(md.arrival_frames(td.SC_CALIBRATION[0]), [77])
+    assert len(md.arrival_frames(td.SC_DEVELOPMENT[0])) == 0

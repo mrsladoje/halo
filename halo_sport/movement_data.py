@@ -58,6 +58,7 @@ SC2019_GROUP = {
 }  # fmt: skip
 VAL_MATCHES = [IDSSE_VAL, SC_VAL]
 KINEMATICS = FITTED / "movement_kinematics.json"
+ORACLE_SAMPLES = td.CACHE / "oracle" / "samples.json"  # session C's completed passes and clean interceptions
 
 HZ = 10.0
 ANCHOR_STEP = 2  # frames at 10 Hz: an anchor every 0.2 s
@@ -73,6 +74,7 @@ OWN_RADIUS = 1.5
 SPEED_CLAMP = 11.5
 PITCH_SLACK = 1.0
 MIN_HORIZON = 0.2
+INVOLVED_M = 5.0  # a player whose real track comes this close to the ball within the horizon is involved
 
 
 def _say(text: str) -> None:
@@ -413,12 +415,14 @@ class MatchState:
     slots: np.ndarray
     signs: dict
     present: np.ndarray
+    arrivals: np.ndarray
 
     @classmethod
     def build(cls, m: Match10) -> MatchState:
         lpt, clock = last_owner(m.owner)
         slots, _ = slot_offsets(m, lpt)
-        return cls(m, group_kinematics(), lpt, clock, slots, attack_signs(m), ~np.isnan(m.pos[..., 0]))
+        present = ~np.isnan(m.pos[..., 0])
+        return cls(m, group_kinematics(), lpt, clock, slots, attack_signs(m), present, arrival_frames(m.match_id))
 
 
 @dataclass(frozen=True)
@@ -437,6 +441,8 @@ class Window:
     target: np.ndarray  # (N_FUTURE, players, 2) displacement from the anchor
     tmask: np.ndarray  # (N_FUTURE, players) detected and present
     history: np.ndarray  # (players, 2) history features
+    det0: np.ndarray  # (players,) detected at the anchor
+    involved: np.ndarray  # (players,) his real track comes within INVOLVED_M of the ball within the horizon
 
 
 def anchor_window(ms: MatchState, a: int) -> Window | None:
@@ -475,15 +481,29 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     path = BallPath(np.arange(N_PATH) * PATH_DT, xyz, backward_velocity(xyz, PATH_DT), poss.astype(np.int64))
     tgt = (m.pos[a + 1 : a + N_FUTURE + 1, cols] - centre) * sign + centre
     tmask = m.detected[a + 1 : a + N_FUTURE + 1, cols] & ~np.isnan(tgt[..., 0])
+    gap = np.linalg.norm(tgt - fut_xy[1:, None], axis=-1)
+    involved = (np.where(tmask & np.isfinite(gap), gap, np.inf) <= INVOLVED_M).any(axis=0)
     return Window(
         scene, context, path, on_ball, cols, k, feats, b, np.nan_to_num(tgt - xy[None]), tmask,
-        history_features(scene, context),
+        history_features(scene, context), m.detected[a, cols].copy(), involved,
     )  # fmt: skip
 
 
+def arrival_frames(match: str) -> np.ndarray:
+    """The 10 Hz frames (the latest at or before the touch) of the real arrivals and clean interceptions of a
+    calibration match, from the oracle samples; none for other matches."""
+    if match not in td.IDSSE_MATCHES and match not in td.SC_CALIBRATION:
+        return np.zeros(0, int)
+    if not ORACLE_SAMPLES.exists():
+        raise FileNotFoundError(f"{ORACLE_SAMPLES} is missing: run python -m halo_sport.oracle to write the samples")
+    rows = [d["end_row"] for d in json.loads(ORACLE_SAMPLES.read_text()) if d["match_id"] == match]
+    factor = (25.0 if match in td.IDSSE_MATCHES else 10.0) / HZ
+    return np.unique(np.floor(np.asarray(rows, float) / factor + 1e-9).astype(int))
+
+
 def anchors(ms: MatchState) -> tuple[np.ndarray, np.ndarray]:
-    """The anchor frames (every 0.2 s plus kicks) whose window keeps the ball in play and in one period from 0.3 s
-    before to 4.0 s after, and whether each is a kick."""
+    """The anchor frames (every 0.2 s, kicks, real arrivals and interceptions) whose window keeps the ball in play and
+    in one period from 0.3 s before to 4.0 s after, and whether each is a kick."""
     m = ms.m
     n = len(m.pos)
     ok_frame = m.live & (m.period > 0) & ~np.isnan(m.ball[:, 0])
@@ -494,7 +514,7 @@ def anchors(ms: MatchState) -> tuple[np.ndarray, np.ndarray]:
     clean &= ms.lpt[f] >= 0
     regular = (f % ANCHOR_STEP) == 0
     kick = np.isin(f, m.kicks)
-    found = f[clean & (regular | kick)]
+    found = f[clean & (regular | kick | np.isin(f, ms.arrivals))]
     return found, np.isin(found, m.kicks)
 
 
@@ -502,7 +522,8 @@ def build_windows(m: Match10) -> dict[str, np.ndarray]:
     """Every training window of one match, in the frame where the team in possession attacks towards x = 105."""
     ms = MatchState.build(m)
     out: dict[str, list] = {k: [] for k in ("feats", "mask", "ball", "path", "pos", "vel", "kin", "target", "tmask",
-                                             "is_kick", "frame", "is_gk", "hist")}  # fmt: skip
+                                             "is_kick", "is_arrival", "frame", "is_gk", "hist", "det0",
+                                             "involved")}  # fmt: skip
     for a, kicked in zip(*anchors(ms), strict=True):
         w = anchor_window(ms, int(a))
         if w is None:
@@ -519,9 +540,12 @@ def build_windows(m: Match10) -> dict[str, np.ndarray]:
         out["target"].append(padded(w.target.swapaxes(0, 1).astype(np.float16)))
         out["tmask"].append(padded(w.tmask.T.copy(), fill=False))
         out["is_kick"].append(bool(kicked))
+        out["is_arrival"].append(bool(a in ms.arrivals))
         out["frame"].append(int(a))
         out["is_gk"].append(padded(ms.m.is_gk[w.cols].copy(), fill=False))
         out["hist"].append(padded(w.history.astype(np.float32)))
+        out["det0"].append(padded(w.det0, fill=False))
+        out["involved"].append(padded(w.involved, fill=False))
     return {k: np.stack(v) if v else np.zeros(0) for k, v in out.items()}
 
 
@@ -534,7 +558,8 @@ def _build_one(job) -> None:
     tmp = path.with_suffix(".tmp.npz")
     np.savez(tmp, **w)
     tmp.replace(path)
-    _say(f"{match}: {len(w['frame'])} windows, {int(w['is_kick'].sum())} at kicks")
+    _say(f"{match}: {len(w['frame'])} windows, {int(w['is_kick'].sum())} at kicks, {int(w['is_arrival'].sum())} at "
+         "arrivals and interceptions")  # fmt: skip
 
 
 def build_all(matches, rebuild: bool = False, workers: int = 4) -> None:
