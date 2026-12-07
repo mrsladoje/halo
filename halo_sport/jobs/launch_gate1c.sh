@@ -51,7 +51,7 @@ COMMON=(--secrets HF_TOKEN -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -
 
 case "$STAGE" in
   sft)
-    "$HF" jobs run "$MODE" --name "g1c-sft-$CAND" --flavor h200 --timeout 1h30m "${COMMON[@]}" \
+    "$HF" jobs run "$MODE" --name "g1c-sft-$CAND" --flavor h200 --timeout 90m "${COMMON[@]}" \
       -v ./halo_sport:/workspace/halo_sport:ro -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         halo launch sft halo_sport/jobs/sft_smoke_$CAND.yaml
@@ -68,11 +68,11 @@ case "$STAGE" in
     ;;
   grpo)
     GROUP="g1c-grpo-$CAND"
-    "$HF" jobs run "$MODE" --name "g1c-vllm-$CAND" --flavor h200 --timeout 1h30m \
+    "$HF" jobs run "$MODE" --name "g1c-vllm-$CAND" --flavor h200 --timeout 90m \
       --network-group "$GROUP" --network-alias vllm -e VLLM_SERVER_DEV_MODE=1 --secrets HF_TOKEN \
       -v ./jinja-templates:/jinja-templates:ro \
       "$VLLM_IMAGE" -- vllm serve "$MODEL" "${RL_FLAGS[@]}" "${SERVE[@]}"
-    "$HF" jobs run "$MODE" --name "g1c-grpo-$CAND" --flavor h200 --timeout 1h30m --network-group "$GROUP" \
+    "$HF" jobs run "$MODE" --name "g1c-grpo-$CAND" --flavor h200 --timeout 90m --network-group "$GROUP" \
       "${COMMON[@]}" -e DIST_NCCL_TIMEOUT_MINUTES=60 \
       -v ./halo_sport:/workspace/halo_sport:ro -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc 'torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py \
