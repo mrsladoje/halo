@@ -202,8 +202,18 @@ def oracle_exclusions(matches: Sequence[str]) -> dict[str, int]:
     return out
 
 
+def kicker_on_pitch(event: MovementEvent) -> bool:
+    """The kicker has a tracked position at the kick frame, so ``build_query`` can place him."""
+    return not np.isnan(track(event.rp.match_id).pos[event.rp.frame, event.rp.passer, 0])
+
+
 def load_events(matches: Sequence[str]) -> list[MovementEvent]:
-    return [e for m in matches for e in movement_events(m)]
+    """``movement_events`` of every match, without the events whose kicker is off the pitch at the kick frame."""
+    found = [e for m in matches for e in movement_events(m)]
+    kept = [e for e in found if kicker_on_pitch(e)]
+    if len(kept) < len(found):
+        _say(f"skipped {len(found) - len(kept)} of {len(found)} events: the kicker is off the pitch at the kick frame")
+    return kept
 
 
 def load_passes(matches: Sequence[str]) -> list[MovementEvent]:
@@ -551,19 +561,21 @@ def pressure_held(engine: Engine, scene: Scene) -> Engine:
     return with_constants(engine, pressure_radius=radius)
 
 
-def same_delay_pass_ps(
+def movement_pass_ps(
     engine: Engine, query: MovementQuery, future: SceneFuture, rp, delay: float
 ) -> tuple[float, float, bool]:
-    """Pass ``P`` and movement ``P`` (PRD check 3), both with every player's reaction set to ``delay``: the first
-    from the release scene, the second with each defender chasing from his predicted state at ``delay``. Only the
-    defender states differ: the passer's pressure and the offside line stay at their release values. The flag (a
-    diagnostic only) says whether some attacker's offside position would change if the chase moved the line."""
+    """Pass ``P`` and movement ``P`` (PRD check 3) of the release-time aim ``rp.aim``. The pass ``P`` is the deployed
+    engine's from the release scene (its fitted reaction); the movement ``P`` has every defender chase, after
+    ``delay``, from his predicted state at ``delay``, with the passer's pressure and the offside line at their release
+    values. The flag (a diagnostic only) says whether some attacker's offside position would change if the chase
+    moved the line."""
+    rp = replace(rp, played_aim=rp.aim)
     delayed = with_constants(engine, reaction=delay)
     chase = chase_scene(query.scene, future.at(delay), delay, delayed.consts.speed_clamp)
     tolerance = delayed.consts.offside_tolerance
     unfrozen = replace(chase, offside_line=None)
     moved = bool(not np.array_equal(offside_mask(query.scene, tolerance), offside_mask(unfrozen, tolerance)))
-    p_pass = scene_pass_p(delayed, query.scene, rp)
+    p_pass = scene_pass_p(engine, query.scene, rp)
     return p_pass, scene_pass_p(pressure_held(delayed, query.scene), chase, rp), moved
 
 
@@ -575,7 +587,7 @@ def fitted_movement_delay() -> float:
 def _movement_p_job(args) -> tuple[float, float, bool]:
     event, factory_spec, delay = args
     q = build_query(event)
-    return same_delay_pass_ps(fitted_engine(), q, resolve(factory_spec)(q), event.rp, delay)
+    return movement_pass_ps(fitted_engine(), q, resolve(factory_spec)(q), event.rp, delay)
 
 
 def run_movement_p(events, model: str | None, delay: float | None, workers: int) -> CheckResult:
