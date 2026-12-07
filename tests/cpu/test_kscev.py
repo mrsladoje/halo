@@ -387,9 +387,9 @@ def test_the_keeper_meets_the_ball_where_and_when_it_crosses_his_line(engine):
     assert out.saved[0] == pytest.approx(expected * (1 - out.blocked[0]))
 
 
-def test_keeper_dives_perpendicular_to_angled_shot_axis(engine):
-    """On an angled shot, the keeper meets the ball on the plane perpendicular to the shooter-keeper axis rather than
-    inflating dive distance onto x = gk_x."""
+def test_keeper_saves_on_the_goal_parallel_plane_through_his_position_on_an_angled_shot(engine):
+    """PRD §6.1: on an angled shot the keeper meets the ball where it crosses the line parallel to the goal line
+    through his tracked position, not on a plane perpendicular to the shooter-keeper axis."""
     t = SAMPLE_TIMES[:N_SAMPLES]
     origin = np.array([100.0, 44.0])
     target = np.array([PITCH_X, GOAL_Y - 2.0])
@@ -401,15 +401,17 @@ def test_keeper_dives_perpendicular_to_angled_shot_axis(engine):
     gk = np.array([103.5, 36.5])
     scene = Scene(Team.build([origin]), Team.build([(20.0, 60.0), gk], gk=1), 0)
     out = evaluate_shots(scene, path, engine.consts)
-    axis = gk - origin
-    # Crossing lies on the perpendicular plane through gk: (save_at[:2] - gk) . axis == 0.
-    assert float((out.save_at[0, :2] - gk) @ axis) == pytest.approx(0.0, abs=1e-6)
-    assert out.saved[0] > 0.5
+    assert out.save_at[0, 0] == pytest.approx(gk[0], abs=1e-9)
+    # The crossing point is on the ball path at the time the shot reaches x = gk_x.
+    t_cross = (gk[0] - origin[0]) / (20.0 * u_shot[0])
+    assert out.save_t[0] == pytest.approx(t_cross, abs=1e-6)
+    np.testing.assert_allclose(out.save_at[0, :2], origin + 20.0 * t_cross * u_shot, atol=1e-6)
+    assert out.saved[0] > 0.0
 
 
-def test_off_line_keeper_retreats_to_goal_line_for_dipping_lob():
-    """A slow dipping shot that passes over an off-line keeper's reach height before dropping under the bar can still
-    be saved by retreating to the goal line."""
+def test_a_chip_over_an_off_line_keepers_reach_is_not_saved():
+    """PRD §6.1: a ball above the keeper's reach where it crosses his plane, such as a chip, is not saved; he does not
+    retreat to the goal line."""
     t = SAMPLE_TIMES[:N_SAMPLES]
     # 25 m shot travelling at 16 m/s: crosses x = 101 at z = 3.0 (> 2.6 m) and drops to z = 1.6 at x = 105 (t ~ 1.56 s).
     x = 80.0 + 16.0 * t
@@ -417,9 +419,9 @@ def test_off_line_keeper_retreats_to_goal_line_for_dipping_lob():
     path = np.stack([x, np.full(N_SAMPLES, GOAL_Y + 1.0), z], axis=-1)[None]
     scene = Scene(Team.build([(80.0, GOAL_Y)]), Team.build([(20.0, 60.0), (101.0, GOAL_Y)], gk=1), 0)
     out = evaluate_shots(scene, path, load_fitted_constants())
-    assert out.saved[0] > 0.5
-    assert out.save_at[0, 0] == pytest.approx(PITCH_X)
-    assert out.save_k[0] >= 0
+    assert out.saved[0] == 0.0
+    assert out.save_at[0, 0] == pytest.approx(101.0)
+    assert out.save_at[0, 2] > load_fitted_constants().keeper_reach_height
 
 
 @pytest.mark.parametrize("aim_z", [0.5, 1.8, 3.5, 6.0])

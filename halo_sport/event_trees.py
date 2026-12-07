@@ -150,13 +150,17 @@ class KeeperState:
     ends, on the ground, the get-up delay ``T_up``, then normal kinematics.
 
     ``lateral`` is the signed distance along the goal line from his position to where the ball crosses his line. A
-    ball within one side step needs no dive, and he stays on his feet.
+    ball within one side step needs no dive, and he stays on his feet. ``save_point`` ``(x, y)`` and ``save_time``
+    are where and when he touched the ball (the crossing of his goal-parallel save plane): he is still in his dive at
+    the touch, and he lands on that plane.
     """
 
     position: tuple[float, float]
     lateral: float
     consts: EngineConstants
     t_up: float
+    save_point: tuple[float, float] | None = None
+    save_time: float | None = None
 
     @property
     def dives(self) -> bool:
@@ -165,8 +169,10 @@ class KeeperState:
     @property
     def dive_end(self) -> float:
         if not self.dives:
-            return float(keeper_need_time(np.array(self.lateral), self.consts))
-        return float(max(self.consts.keeper_dive_time, keeper_need_time(np.array(self.lateral), self.consts)))
+            end = float(keeper_need_time(np.array(self.lateral), self.consts))
+        else:
+            end = float(max(self.consts.keeper_dive_time, keeper_need_time(np.array(self.lateral), self.consts)))
+        return end if self.save_time is None else max(end, float(self.save_time))
 
     @property
     def free_time(self) -> float:
@@ -177,7 +183,8 @@ class KeeperState:
     def landing(self) -> np.ndarray:
         """Where he is when the dive ends."""
         reach = min(abs(self.lateral), self.consts.keeper_dive_reach)
-        return np.array([self.position[0], self.position[1] + math.copysign(reach, self.lateral)])
+        x = self.position[0] if self.save_point is None else self.save_point[0]
+        return np.array([x, self.position[1] + math.copysign(reach, self.lateral)])
 
     def phase(self, t: float) -> str:
         c = self.consts
@@ -1324,7 +1331,17 @@ class EventTrees:
             v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
             dive = np.stack([np.zeros(n), np.where(lateral >= 0, 1.0, -1.0)], -1)
             v_out = parry_deflection(v_in, dive, tc.contacts)
-            keepers = [KeeperState((float(gk[0]), float(gk[1])), float(lat), consts, tc.t_up) for lat in lateral]
+            keepers = [
+                KeeperState(
+                    (float(gk[0]), float(gk[1])),
+                    float(lat),
+                    consts,
+                    tc.t_up,
+                    (float(at[0]), float(at[1])),
+                    float(t_save),
+                )
+                for lat, at, t_save in zip(lateral, ball, out.save_t[pick], strict=True)
+            ]
             mass = float(parried.sum())
             b = LooseBalls.from_deflection(
                 deflected_paths(ball, v_out, consts, tc.contacts),

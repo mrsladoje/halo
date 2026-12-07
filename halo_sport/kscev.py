@@ -2148,26 +2148,8 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     save_t = np.zeros(n)
     if dfn.is_gk.any():
         gk = dfn.pos[np.argmax(dfn.is_gk)]
-        # The keeper dives perpendicular to the shooter-keeper axis (reduces to x = gk[0] for central shots).
-        ax0 = float(gk[0] - xy[0, 0, 0])
-        ay0 = float(gk[1] - xy[0, 0, 1])
-        if n == 1 or (xy[:, 0, 0] == xy[0, 0, 0]).all() and (xy[:, 0, 1] == xy[0, 0, 1]).all():
-            alen0 = math.hypot(ax0, ay0)
-            if alen0 > 1e-6 and ax0 > 0.0:
-                ux0, uy0 = ax0 / alen0, ay0 / alen0
-            else:
-                ux0, uy0 = 1.0, 0.0
-            if uy0 == 0.0:
-                d_gk = gk[0] - xy[..., 0]
-            else:
-                d_gk = (gk[0] - xy[..., 0]) * ux0 + (gk[1] - xy[..., 1]) * uy0
-        else:
-            axis = gk[None] - xy[:, 0]
-            alen = np.hypot(axis[:, 0], axis[:, 1])
-            valid_axis = (alen > 1e-6) & (axis[:, 0] > 0.0)
-            ux = np.where(valid_axis, axis[:, 0] / np.where(valid_axis, alen, 1.0), 1.0)
-            uy = np.where(valid_axis, axis[:, 1] / np.where(valid_axis, alen, 1.0), 0.0)
-            d_gk = (gk[0] - xy[..., 0]) * ux[:, None] + (gk[1] - xy[..., 1]) * uy[:, None]
+        # PRD §6.1: the keeper's save plane is parallel to the goal line through his tracked position.
+        d_gk = gk[0] - xy[..., 0]
         g = np.argmax(d_gk <= 0, axis=1)
         reaches = (d_gk <= 0).any(axis=1) & (d_gk[:, 0] > 0)
         # The crossing of the keeper's plane, between the last sample before it and the first past it.
@@ -2185,24 +2167,7 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
             0.0,
         )
         save_k = np.where(reaches, g, -1)
-        # An off-line keeper can retreat to the goal line to catch a dipping shot that flies over his head.
-        if gk[0] < PITCH_X:
-            ret_ok = crosses & (z_goal <= consts.keeper_reach_height)
-            if ret_ok.any():
-                t_goal = SAMPLE_TIMES[k0] + frac_goal * (SAMPLE_TIMES[k1] - SAMPLE_TIMES[k0])
-                need_ret = (
-                    keeper_need_time(y_goal - gk[1], consts)
-                    + (PITCH_X - gk[0]) / consts.keeper_beyond_speed
-                    + keeper_delay
-                )
-                save_ret = np.where(ret_ok, _logistic(t_goal - need_ret, consts.keeper_timing_scale), 0.0)
-                use_ret = save_ret > save
-                if use_ret.any():
-                    save = np.where(use_ret, save_ret, save)
-                    save_t = np.where(use_ret, t_goal, save_t)
-                    save_k = np.where(use_ret, cross, save_k)
-                    goal_at = np.column_stack([np.full(n, PITCH_X), y_goal, z_goal])
-                    save_at = np.where(use_ret[:, None], goal_at, save_at)
+        # A ball above his reach where it crosses his plane, such as a chip over an off-line keeper, is not saved.
     # A shot going wide meets the same blockers and the same keeper: a touch deflects it, on target or not.
     p = on_target * (1 - block) * (1 - save)
     return ShotOutcome(

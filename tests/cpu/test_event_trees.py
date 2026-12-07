@@ -831,3 +831,31 @@ def test_a_fitted_race_splits_each_claim_by_its_margin_and_the_ball_speed():
     assert arrival.p_us.sum() > 0.95
     assert fitted.p_us.sum() == pytest.approx(1 / (1 + np.exp(3.0)), abs=1e-6)
     assert fitted.p_us.sum() + fitted.p_them.sum() == pytest.approx(arrival.p_us.sum() + arrival.p_them.sum())
+
+
+def test_a_save_on_the_plane_carries_its_point_and_time_into_the_keepers_state():
+    consts = EngineConstants()
+    # Touched 1.0 m to his side at 1.2 s, later than his dive alone would end: he is still diving at the touch.
+    keeper = KeeperState((101.0, GOAL_Y), 1.0, consts, 0.9, (101.0, GOAL_Y + 1.0), 1.2)
+    assert keeper.dive_end == pytest.approx(1.2)
+    assert keeper.free_time == pytest.approx(1.2 + 0.9)
+    assert keeper.landing[0] == pytest.approx(101.0)
+
+
+def test_a_parried_shot_puts_the_keeper_where_and_when_he_saved_it(monkeypatch):
+    # A placed shot from 24 m at an off-line keeper, 1 m to his side: the ball reaches his plane after his dive.
+    seen = []
+    original = event_trees.loose_ball_race
+
+    def record(future, balls, consts, race):
+        seen.append(balls)
+        return original(future, balls, consts, race)
+
+    monkeypatch.setattr(event_trees, "loose_ball_race", record)
+    scene = _keeper_scene((PITCH_X - 24.0, GOAL_Y), keeper=(101.0, GOAL_Y))
+    _shot_tree(scene, Option("shot:placed", (GOAL_Y + 1.0, 0.5)))
+    keepers = [(k, t) for balls in seen for k, t in zip(balls.keeper, balls.start, strict=True) if k is not None]
+    assert keepers
+    for keeper, t_touch in keepers:
+        assert keeper.dive_end >= t_touch - 1e-9
+        assert keeper.landing[0] == pytest.approx(101.0)
