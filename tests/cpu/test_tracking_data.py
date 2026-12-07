@@ -55,3 +55,18 @@ def test_a_save_that_dies_midway_leaves_the_old_cache_readable(monkeypatch, tmp_
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_idsse_signs_come_from_the_kick_off_not_later_frames():
+    n = 100
+    pos = np.full((n, 4, 2), 34.0, np.float32)
+    pos[:, :, 0] = (5.0, 40.0, 100.0, 60.0)
+    pos[n // 2 :, :, 0] = PITCH_X - pos[n // 2 :, :, 0]
+    tr = td.Tracking("idsse", "synthetic", 25.0, np.repeat([1, 2], n // 2).astype(np.int8), np.zeros((n, 3)), pos,
+                     np.ones((n, 4), bool), np.arange(4).astype(str), np.array([0, 0, 1, 1]),
+                     np.array([True, False, True, False]), np.full(4, "forward"))  # fmt: skip
+    want = {(1, 0): 1, (1, 1): -1, (2, 0): -1, (2, 1): 1}
+    assert td.idsse_signs(tr) == want
+    later = pos.copy()
+    later[1 : n // 2, 0, 0], later[1 : n // 2, 2, 0] = 100.0, 5.0  # keepers swap for the rest of the half
+    assert td.idsse_signs(td.Tracking(**{**tr.__dict__, "pos": later})) == want

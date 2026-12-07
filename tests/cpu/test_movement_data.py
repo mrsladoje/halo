@@ -135,3 +135,30 @@ def test_a_swapped_split_builds_with_priors_from_its_own_training_list(tmp_path,
         md.check_priors(fit["matches"], md.TRAIN_MATCHES, md.VAL_MATCHES)
     with pytest.raises(ValueError, match="both"):
         md.fit_kinematics(train, val + [md.IDSSE_VAL])
+
+
+def _orientation_match(n: int = 200) -> md.Match10:
+    """Two teams of two: team 0's goalkeeper (col 0) at x = 5, team 1's (col 2) at x = 100; halves of n/2 frames."""
+    pos = np.full((n, 4, 2), 34.0)
+    pos[:, 0, 0], pos[:, 1, 0], pos[:, 2, 0], pos[:, 3, 0] = 5.0, 40.0, 100.0, 60.0
+    pos[n // 2 :, :, 0] = PITCH_X - pos[n // 2 :, :, 0]  # the teams change ends at half time
+    return md.Match10(
+        "synthetic", "skillcorner", pos, np.ones((n, 4), bool), np.ones((n, 3)), np.repeat([1, 2], n // 2),
+        np.ones(n, bool), np.zeros(n, int), np.array([0, 0, 1, 1]), np.array([True, False, True, False]),
+        np.full(4, ""), np.array([], int),
+    )  # fmt: skip
+
+
+def test_attack_signs_never_read_a_later_goalkeeper_position():
+    m = _orientation_match()
+    signs = md.attack_signs(m)
+    assert (signs[0, :100] == 1).all() and (signs[0, 100:] == -1).all()
+    assert (signs[1] == -signs[0]).all()
+    anchor = 15
+    moved = m.pos.copy()
+    moved[anchor + 1 : 100, 0, 0], moved[anchor + 1 : 100, 2, 0] = 100.0, 5.0  # the keepers swap after the anchor
+    later = md.attack_signs(md.Match10(**{**m.__dict__, "pos": moved}))
+    np.testing.assert_array_equal(later[:, : anchor + 1], signs[:, : anchor + 1])  # no earlier sign changes
+    unseen = m.pos.copy()
+    unseen[:10, 0] = np.nan  # team 0's keeper unseen at first: the opponents' keeper decides
+    assert (md.attack_signs(md.Match10(**{**m.__dict__, "pos": unseen}))[0, :10] == 1).all()

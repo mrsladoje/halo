@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+import warnings
 import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -312,18 +313,41 @@ def load_match(match: str) -> Match10:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def attack_signs(m: Match10) -> dict[tuple[int, int], int]:
-    """(team, period) -> +1 when the team attacks towards x = 105 (its goalkeeper stands in the other half)."""
-    out = {}
-    for period in (1, 2):
-        rows = m.period == period
-        for team in (0, 1):
-            gk = np.flatnonzero(m.is_gk & (m.team == team))
-            x = np.nanmean(m.pos[rows][:, gk, 0]) if len(gk) else np.nan
-            out[(team, period)] = 1 if (np.isnan(x) or x < PITCH_X / 2) else -1
+def _running_mean(x: np.ndarray) -> np.ndarray:
+    """Mean of the finite values of ``x`` up to and including each index (NaN before the first one)."""
+    ok = np.isfinite(x)
+    total, count = np.cumsum(np.where(ok, x, 0.0)), np.cumsum(ok)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(count > 0, total / np.maximum(count, 1), np.nan)
+
+
+def attack_signs(m: Match10) -> np.ndarray:
+    """``(team, frame) -> +1`` when the team attacks towards x = 105, from the past only: the mean x of its
+    goalkeeper over the period up to that frame (he stands in his own half); before he is seen, the opponents'
+    goalkeeper read the same way, then the team's first-period side reversed (teams change ends at half time), then
+    +1. No later frame changes an earlier frame's sign."""
+    n = len(m.period)
+    out = np.ones((2, n), np.int8)
+    gk_x = np.full((2, n), np.nan)
     for team in (0, 1):
-        if out[(team, 1)] == out[(team, 2)]:
-            out[(team, 2)] = -out[(team, 1)]
+        gk = np.flatnonzero(m.is_gk & (m.team == team))
+        if len(gk):
+            with np.errstate(invalid="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                gk_x[team] = np.nanmean(m.pos[:, gk, 0], axis=1)
+    first_half_end: dict[int, int] = {}
+    for period in np.unique(m.period):
+        rows = np.flatnonzero(m.period == period)
+        own = np.array([_running_mean(gk_x[team, rows]) for team in (0, 1)])
+        for team in (0, 1):
+            sign = np.where(own[team] < PITCH_X / 2, 1, np.where(own[team] >= PITCH_X / 2, -1, 0))
+            other = own[1 - team]
+            sign = np.where(sign == 0, np.where(other >= PITCH_X / 2, 1, np.where(other < PITCH_X / 2, -1, 0)), sign)
+            if period == 2 and team in first_half_end:
+                sign = np.where(sign == 0, -first_half_end[team], sign)
+            out[team, rows] = np.where(sign == 0, 1, sign)
+            if period == 1 and len(rows):
+                first_half_end[team] = int(out[team, rows[-1]])
     return out
 
 
@@ -443,7 +467,7 @@ class MatchState:
     lpt: np.ndarray
     clock: np.ndarray
     slots: np.ndarray
-    signs: dict
+    signs: np.ndarray  # (team, frame) attack sign from the past only (``attack_signs``)
     present: np.ndarray
     arrivals: np.ndarray
 
@@ -479,7 +503,7 @@ def anchor_window(ms: MatchState, a: int) -> Window | None:
     m = ms.m
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
     team = int(ms.lpt[a])
-    sign = ms.signs[(team, int(m.period[a]))]
+    sign = int(ms.signs[team, a])
     att = np.flatnonzero(ms.present[a] & (m.team == team) & ms.present[a - VEL_FRAMES])
     dfn = np.flatnonzero(ms.present[a] & (m.team != team) & ms.present[a - VEL_FRAMES])
     lo = MIN_TEAM_SC2019 if m.source == "skillcorner2019" else MIN_TEAM
