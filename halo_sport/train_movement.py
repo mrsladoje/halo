@@ -496,6 +496,13 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
     return out
 
 
+def epoch_order(n_windows: int, stride: int, epoch: int, device) -> torch.Tensor:
+    """The shuffled windows of one epoch: every ``stride``-th window (frame order within a match) from offset
+    ``epoch % stride``, so ``stride`` epochs together use each window once."""
+    sweep = torch.arange(epoch % stride, n_windows, stride, device=device)
+    return sweep[torch.randperm(len(sweep), device=device)]
+
+
 def train(args) -> None:
     device = torch.device(args.device)
     torch.manual_seed(args.seed)
@@ -524,14 +531,14 @@ def train(args) -> None:
     net = net.to(device)
     n_params = sum(p.numel() for p in net.parameters())
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
-    steps_per_epoch = max(1, min(len(tr), args.epoch_size) // args.batch)
+    steps_per_epoch = max(1, min(-(-len(tr) // args.stride), args.epoch_size) // args.batch)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs * steps_per_epoch)
     rollout = compiled_step() if args.compile in ("step", "all") else None
     fwd = torch.compile(net, dynamic=False) if args.compile == "all" else net
     best, best_state, bad_epochs, history = float("inf"), None, 0, []
     start = time.time()
     for epoch in range(args.epochs):
-        perm = torch.randperm(len(tr), device=device)[: steps_per_epoch * args.batch]
+        perm = epoch_order(len(tr), args.stride, epoch, device)[: steps_per_epoch * args.batch]
         loss_sum = torch.zeros((), device=device)
         for s in range(steps_per_epoch):
             idx = perm[s * args.batch : (s + 1) * args.batch]
@@ -607,6 +614,7 @@ def train(args) -> None:
                 "patience",
                 "seed",
                 "tau_obs",
+                "stride",
                 "compile",
             )
         },  # fmt: skip
@@ -657,6 +665,7 @@ def main() -> None:
         "--compile", choices=("none", "step", "all"), default="none",
         help="compile the rollout step (the same numbers) or also the network (fp32 rounding differs)",
     )  # fmt: skip
+    t.add_argument("--stride", type=int, default=1, help="epoch e trains on every stride-th window from e % stride")
     t.add_argument("--val-limit", type=int, default=0)
     t.add_argument("--train", nargs="*")
     t.add_argument("--val", nargs="*")

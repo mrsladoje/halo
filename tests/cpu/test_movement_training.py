@@ -32,6 +32,7 @@ from halo_sport.train_movement import (
     EVENT_WEIGHT,
     TorchNet,
     Windows,
+    epoch_order,
     horizon_loss,
     rollout_gaussian,
     torch_rollout,
@@ -109,6 +110,21 @@ def test_the_rollout_read_at_each_window_step_is_the_full_rollout_there(run_thro
     got = torch.autograd.grad((got_p * weights).sum() + got_v.sum(), (goals, effort))
     for a, c in zip(got, want, strict=True):
         torch.testing.assert_close(a, c, rtol=1e-12, atol=1e-12)
+
+
+def test_stride_epochs_split_the_windows_into_spaced_sweeps():
+    """``stride`` consecutive epochs use every window once, each epoch windows ``stride`` apart; stride 1 is the plain
+    shuffle."""
+    seen = []
+    for epoch in range(4):
+        order = epoch_order(103, 4, epoch, "cpu")
+        assert set(np.diff(np.sort(order.numpy()))) == {4}
+        seen.append(order)
+    assert sorted(torch.cat(seen).tolist()) == list(range(103))
+    torch.manual_seed(7)
+    plain = torch.randperm(103)
+    torch.manual_seed(7)
+    torch.testing.assert_close(epoch_order(103, 1, 5, "cpu"), plain)
 
 
 @pytest.mark.parametrize("wta", [True, False])
