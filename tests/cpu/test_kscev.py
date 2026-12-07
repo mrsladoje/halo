@@ -614,3 +614,18 @@ def test_an_integer_reaction_gives_the_same_reach_times():
     team = Team.build([(0.0, 0.0), (10.0, 5.0)], [(4.0, 0.0), (0.0, 0.0)])
     points = np.array([(3.0, 0.5), (20.0, 0.0)])
     assert np.allclose(reach_time(team, points, 0), reach_time(team, points, 0.0))
+
+
+def test_a_very_short_pass_finds_its_receiver_and_never_the_passer():
+    # The coarse choice grid holds no playable point near a teammate 1.15 m away; the final grid does.
+    scene = _open_play([(50.0, 34.0), (51.15, 34.0)], [(70.0, 20.0)])
+    label = Engine().label_option(scene, Option("driven", (51.15, 34.0)))
+    assert label.receiver == 1
+    assert label.p > 0.05  # 0.0697 before the receiver was fixed on the coarse grid: a fast ball, hard to control
+
+
+def test_the_passer_is_no_receiver_where_no_teammate_can_play_the_ball():
+    scene = _open_play([(50.0, 34.0), (10.0, 60.0)], [(70.0, 20.0)])
+    placed = place_paths("driven", np.array([0]), scene.ball.astype(float), np.array([80.0, 34.0]), EngineConstants())
+    out = evaluate_passes(scene, placed, np.array([BALL_TYPES["driven"].control]), EngineConstants(), CHOICE_SAMPLES)
+    assert out.receiver[0] != scene.passer

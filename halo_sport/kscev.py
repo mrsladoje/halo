@@ -1118,7 +1118,10 @@ def evaluate_passes(
     score = clear_before[None] * first
     rows = np.arange(n)
     if receivers is None:
-        flat = score.transpose(1, 0, 2).reshape(n, -1)
+        # The passer is never his own receiver, even where no teammate can play the ball (every score 0).
+        choice = score.copy()
+        choice[scene.passer] = -1.0
+        flat = choice.transpose(1, 0, 2).reshape(n, -1)
         best = np.argmax(flat, axis=1)
         receiver, arrival = best // s, best % s
     else:
@@ -1748,13 +1751,15 @@ class Engine:
             q_bases.append(np.full(len(QUAD_WEIGHTS), ball.control))
             picks.append((pick, launch))
         q_placed = _concat_paths(q_parts)
-        # Every execution node keeps the nominal receiver, so P, V, C and the offside call are about one player.
-        q_receivers = np.repeat([int(nominal.receiver[pick]) for pick, _ in picks], len(QUAD_WEIGHTS))
-        quad = evaluate_passes(scene, q_placed, np.concatenate(q_bases), consts, PASS_SAMPLES, q_receivers)
-        q_p = quad.p.reshape(len(live), len(QUAD_WEIGHTS)) @ QUAD_WEIGHTS
-
-        # The centre quadrature node is the nominal path: its arrival and loss points give V and C.
+        q_base = np.concatenate(q_bases)
+        # The centre quadrature node is the nominal path: its arrival and loss points give V and C. Its receiver comes
+        # from the final sample grid (the coarse choice grid can miss every playable point of a short pass), and
+        # every execution node keeps him, so P, V, C and the offside call are about one player.
         centre = np.arange(len(live)) * len(QUAD_WEIGHTS) + _QUAD_CENTRE
+        centre_paths = PlacedPaths(q_placed.pos[centre], q_placed.speed[centre], q_placed.bouncing[centre])
+        receivers = evaluate_passes(scene, centre_paths, q_base[centre], consts, PASS_SAMPLES).receiver
+        quad = evaluate_passes(scene, q_placed, q_base, consts, PASS_SAMPLES, np.repeat(receivers, len(QUAD_WEIGHTS)))
+        q_p = quad.p.reshape(len(live), len(QUAD_WEIGHTS)) @ QUAD_WEIGHTS
         futures = [future] * len(live)
         if future is None and self.futures is not None:
             plans = [
