@@ -62,6 +62,23 @@ def test_the_first_player_to_reach_a_rebound_wins_it():
     assert es._recovery(tr, np.ones(100, bool), 0, 2, 1, 1, EngineConstants()) == 1
 
 
+def test_an_official_on_the_ball_line_wins_no_rebound_and_is_no_opponent():
+    # The official (team -1) stands first on the ball's line; the attacker at x = 60 wins the rebound.
+    n = 100
+    t = np.arange(n) / FPS
+    ball = np.stack([50.0 + 5.0 * t, np.full(n, 34.0), np.zeros(n)], -1)
+    pos = np.zeros((n, 4, 2))
+    pos[:, 0] = (60.0, 34.0)
+    pos[:, 1] = (90.0, 34.0)
+    pos[:, 2] = (50.0, 34.0)
+    pos[:, 3] = (55.0, 34.0)
+    tr = _track(ball, pos, team=(0, 1, 1, -1))
+    assert not td.reaching(tr, 25, 1, 1, EngineConstants())[3]
+    assert es._recovery(tr, np.ones(n, bool), 0, 2, 1, 1, EngineConstants()) == 0
+    # Measured from the attackers' side at frame 25 (ball at x = 55), the official is not the nearest opponent.
+    assert es.measured_contact(tr, 25, 0, 1) == es.measured_contact(_track(ball, pos[:, :3]), 25, 0, 1)
+
+
 def test_the_blocker_counts_only_after_his_own_contact_and_a_dead_ball_ends_the_race():
     tr = _rebound_track(attacker_at=90.0, defender_at=90.0)
     # The ball starts at the blocker: his reach in the first CONTACT_ACTION_S is his contact, not a recovery.

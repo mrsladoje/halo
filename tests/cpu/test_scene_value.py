@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from halo_sport import tracking_data as td
 from halo_sport.kscev import (
     GOAL_CENTRE,
     PITCH_X,
@@ -16,7 +17,18 @@ from halo_sport.kscev import (
     scene_features,
     space_ahead,
 )
-from halo_sport.scene_value import held_out_scores
+from halo_sport.movement_data import TRAIN_MATCHES, VAL_MATCHES
+from halo_sport.oracle import Sample, end_point
+from halo_sport.scene_value import (
+    MOVEMENT_UNSEEN,
+    TABLE_VERSION,
+    held_out_scores,
+    load_tables,
+    past_ball,
+    recovery,
+    release_estimate,
+    unseen_gain,
+)
 
 CONSTS = EngineConstants()
 
@@ -109,5 +121,134 @@ def test_handed_over_swaps_teams_and_turns_the_pitch():
     assert turned.passer == 0 and turned.attackers.is_gk[1]
 
 
+def test_recovery_is_undefined_when_the_oracle_gains_nothing():
+    rng = np.random.default_rng(3)
+    n = 1800
+    groups = np.repeat(np.arange(18), n // 18).astype(str)
+    y = rng.random(n) < 0.1
+    frame = rng.random(n)
+    # frame+true is the frame itself: no oracle gain on the whole set or on any resample.
+    got = recovery({"frame": frame, "frame+true": frame, "frame+learned": rng.random(n)}, y, groups, 50)
+    assert got["share"] is None and got["ci"] is None and got["draws_with_oracle_gain"] == 0
+
+
+def test_load_tables_refuses_a_cache_of_another_version(tmp_path):
+    for kind in ("pass", "turnover"):
+        np.savez(tmp_path / f"scene_value_{kind}.npz", match=np.array(["a"]), x=np.array([1.0]))
+    with pytest.raises(ValueError, match="version 1"):
+        load_tables(tmp_path)
+    for kind in ("pass", "turnover"):
+        np.savez(tmp_path / f"scene_value_{kind}.npz", match=np.array(["a"]), version=TABLE_VERSION,
+                 **{"x@all": np.array([1.0]), "x@J03WR9": np.array([2.0])})  # fmt: skip
+    tables, groups = load_tables(tmp_path)
+    assert tables["pass"] == {"all": {"x": [1.0]}, "J03WR9": {"x": [2.0]}} and groups["pass"].tolist() == ["a"]
+
+
+def test_held_out_scores_fit_each_fold_on_its_own_design():
+    rng = np.random.default_rng(5)
+    n = 1800
+    groups = np.repeat(np.arange(18), n // 18).astype(str)
+    signal = rng.normal(size=n)
+    y = rng.random(n) < 1 / (1 + np.exp(-(signal - 2)))
+    noise = rng.normal(size=(n, 1))
+    # Fold "0" reads the signal on every row; the others read noise. Only fold "0" may rank its rows by the signal.
+    x = {g: (signal[:, None] if g == "0" else noise) for g in np.unique(groups)}
+    got = held_out_scores(x, np.zeros(n), y, groups, "logistic")
+    test = groups == "0"
+    assert np.corrcoef(got[test], signal[test])[0, 1] > 0.99
+    assert abs(np.corrcoef(got[~test], signal[~test])[0, 1]) < 0.2
+
+
+def test_matches_used_to_select_the_movement_checkpoint_are_not_unseen():
+    assert not set(MOVEMENT_UNSEEN) & set(TRAIN_MATCHES + VAL_MATCHES)
+
+
+def test_unseen_gain_scores_only_unseen_matches_and_reports_each():
+    rng = np.random.default_rng(4)
+    n = 1800
+    groups = np.repeat(np.arange(18), n // 18).astype(str)
+    y = rng.random(n) < 0.15
+    frame = rng.random(n)
+    scores = {"frame": frame, "frame+true": frame + y, "frame+learned": frame + 0.5 * y,
+              "frame+constant_velocity": frame}  # fmt: skip
+    got = unseen_gain(scores, y, groups, 50, unseen=("3", "7"))
+    assert got["events"] == 200 and set(got["by_match"]) == {"3", "7"}
+    assert got["by_match"]["3"]["frame+true"] > got["by_match"]["3"]["frame"]
+    empty = unseen_gain(scores, y, groups, 50, unseen=())
+    assert empty["events"] == 0 and "undefined" in empty and "learned_recovery" not in empty
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+KICK, END = 50, 75
+
+
+def _track(ball_after_kick: tuple[float, float]) -> td.Tracking:
+    """Six still players at 25 fps: passer 0 and receiver 1 attack, 3 to 5 defend (5 the keeper); the ball sits at
+    the passer until ``KICK`` and is at ``ball_after_kick`` on every row after it."""
+    frames = 120
+    at = np.array([[40.0, 34.0], [60.0, 30.0], [50.0, 50.0], [55.0, 40.0], [80.0, 20.0], [104.0, 34.0]])
+    ball = np.zeros((frames, 3))
+    ball[: KICK + 1, :2] = at[0]
+    ball[KICK + 1 :, :2] = ball_after_kick
+    return td.Tracking(
+        source="skillcorner",
+        match_id="m",
+        fps=25.0,
+        period=np.ones(frames, int),
+        ball=ball,
+        pos=np.repeat(at[None], frames, axis=0),
+        detected=np.ones((frames, len(at)), bool),
+        player_ids=np.arange(len(at)),
+        team=np.array([0, 0, 0, 1, 1, 1]),
+        is_gk=np.array([False, False, False, False, False, True]),
+        group=np.array(["", "", "", "", "", ""]),
+    )
+
+
+def _sample(kind: str = "pass", target: int = 1) -> Sample:
+    return Sample("skillcorner", "m", kind, KICK, END, 0, 1, 1, False, target)
+
+
+@pytest.mark.parametrize("kind", ["pass", "turnover"])
+def test_the_release_estimate_reads_nothing_after_the_release(kind):
+    estimates = []
+    for after in [(48.0, 32.0), (44.0, 40.0)]:
+        track = _track(after)
+        scene = td.scene_at(track, KICK, 0, 1, CONSTS).scene
+        point, time, who = release_estimate(_sample(kind), track, scene, CONSTS)
+        estimates.append((tuple(point), time, who))
+    assert estimates[0] == estimates[1]
+    if kind == "pass":  # the lead aim at the still receiver is the receiver's spot
+        assert np.hypot(*(np.array(estimates[0][0]) - (60.0, 30.0))) < 2.0
+
+
+def test_a_release_without_an_intended_receiver_has_no_estimate():
+    track = _track((48.0, 32.0))
+    scene = td.scene_at(track, KICK, 0, 1, CONSTS).scene
+    with pytest.raises(ValueError, match="no intended receiver"):
+        release_estimate(_sample(target=-1), track, scene, CONSTS)
+
+
+def test_the_end_point_is_read_before_the_contact():
+    track = _track((60.0, 30.0))
+    track.ball[END, :2] = (70.0, 10.0)
+    assert np.allclose(end_point(track, _sample()), (60.0, 30.0))
+    track.ball[END - 1] = np.nan
+    assert np.allclose(end_point(track, _sample()), (60.0, 30.0))  # the receiver's position at the same row
+
+
+def test_the_past_ball_fills_gaps_from_earlier_rows_and_stops_at_the_scene_row():
+    track = _track((48.0, 32.0))
+    track.ball[KICK + 3 : KICK + 6] = np.nan
+    track.ball[KICK + 6 :, :2] = (52.0, 31.0)
+    track.ball[END - 1 :, :2] = (90.0, 5.0)  # the scene row and after
+    track.ball[END:, :2] = (99.0, 1.0)  # after the scene row: never read
+    ball = past_ball(track, _sample())
+    assert len(ball) == END - KICK
+    assert np.allclose(ball[3:6, :2], (48.0, 32.0))
+    assert np.allclose(ball[-1, :2], (90.0, 5.0))
+    track.ball[KICK] = np.nan
+    assert np.allclose(past_ball(track, _sample())[0], (40.0, 34.0, 0.0))

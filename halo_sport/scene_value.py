@@ -23,7 +23,7 @@ from halo_sport import tracking_data as td
 from halo_sport.fit_value_shape import engine_constants, scene_context
 from halo_sport.kscev import (
     BALL_TYPES,
-    DT_SAMPLE,
+    CHOICE_SAMPLES,
     PITCH_X,
     PITCH_Y,
     POINT_FEATURES,
@@ -32,13 +32,15 @@ from halo_sport.kscev import (
     EngineConstants,
     PlacedPaths,
     Scene,
+    candidate_launches,
     evaluate_passes,
     handed_over,
-    launch_table,
+    pick_launch,
     place_paths,
     point_features,
     reach_time,
     scene_features,
+    spread_launches,
     xt_at,
     xt_opp_at,
 )
@@ -51,7 +53,7 @@ from halo_sport.movement import (
     Contest,
     MovementModel,
 )
-from halo_sport.movement_data import TRAIN_MATCHES
+from halo_sport.movement_data import TRAIN_MATCHES, VAL_MATCHES
 from halo_sport.scene_future import ConstantVelocityFuture
 
 # Feature sets fitted on top of xT: the point alone, then each scene and the frame plus an end scene. ``learned`` is
@@ -70,9 +72,12 @@ VARIANTS = {
 }
 # Launch types a release is matched against: one per height and speed band.
 RELEASE_TYPES = ("ground", "driven", "lofted:long", "lofted:chip")
-# The calibration matches the movement model was not trained on: its future is out of sample only there.
-MOVEMENT_UNSEEN = tuple(m for m in td.IDSSE_MATCHES + td.SC_CALIBRATION if m not in TRAIN_MATCHES)
+# The calibration matches the movement model never saw, in training or in checkpoint selection: its future is out
+# of sample only there.
+MOVEMENT_UNSEEN = tuple(m for m in td.IDSSE_MATCHES + td.SC_CALIBRATION if m not in TRAIN_MATCHES + VAL_MATCHES)
 RIDGE = 10.0
+# The layout of the saved feature tables: raise it whenever a feature is added, removed or computed differently.
+TABLE_VERSION = 3
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -81,6 +86,19 @@ RIDGE = 10.0
 
 
 _MOVEMENT: list[MovementModel] = []
+
+
+def past_ball(track: td.Tracking, s: oracle.Sample) -> np.ndarray:
+    """The tracked ball ``(x, y, z)`` on every row from the kick to ``oracle.scene_row``, each gap filled from the
+    last earlier sample only; the passer's feet stand in for an untracked ball at the kick. Raises ``ValueError``
+    when the passer is untracked there too."""
+    seg = track.ball[s.kick_row : oracle.scene_row(s) + 1].astype(float)
+    if not np.isfinite(seg[0]).all():
+        seg[0] = (*track.pos[s.kick_row, s.passer], 0.0)
+        if not np.isfinite(seg[0]).all():
+            raise ValueError("neither the ball nor the passer is tracked at the kick")
+    seen = np.isfinite(seg).all(axis=1)
+    return seg[np.maximum.accumulate(np.where(seen, np.arange(len(seg)), 0))]
 
 
 def learned_scene(
@@ -92,13 +110,9 @@ def learned_scene(
         _MOVEMENT.append(MovementModel.load(consts=engine_constants()[0]))
     sm = td.scene_at(track, s.kick_row, s.passer, s.sign, consts, kin)
     t_end = (s.end_row - s.kick_row) / track.fps
+    ball = past_ball(track, s)
     times = np.arange(N_PATH) * PATH_DT
-    rows = np.minimum(s.kick_row + np.round(np.minimum(times, t_end) * track.fps).astype(int), len(track.ball) - 1)
-    ball = track.ball[rows].astype(float)
-    seen = np.isfinite(ball).all(axis=1)
-    if not seen.any():
-        raise ValueError("no ball sample after the kick")
-    ball = np.column_stack([np.interp(times, times[seen], ball[seen, k]) for k in range(3)])
+    ball = ball[np.minimum(np.floor(times * track.fps + 1e-9).astype(int), len(ball) - 1)]
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
     xyz = np.column_stack([(ball[:, :2] - centre) * s.sign + centre, ball[:, 2]])
     owner = POSSESSION_OURS if s.kind == "pass" else POSSESSION_THEIRS
@@ -115,32 +129,33 @@ def learned_scene(
 
 
 def release_path(
-    s: oracle.Sample, track: td.Tracking, origin: np.ndarray, consts: EngineConstants
+    s: oracle.Sample, track: td.Tracking, scene: Scene, consts: EngineConstants
 ) -> tuple[PlacedPaths, float]:
-    """The engine's ball path from the release: the launch of ``RELEASE_TYPES`` whose position after
-    ``td.PLAYED_WINDOW_S`` is nearest the tracked ball's (distance, and height where tracked), placed from ``origin``
-    along the direction the ball left in. Returns the path and its control base."""
-    later = min(s.kick_row + round(td.PLAYED_WINDOW_S * track.fps), len(track.ball) - 1)
-    start, end = track.ball[s.kick_row].astype(float), track.ball[later].astype(float)
-    move = (end[:2] - start[:2]) * s.sign
-    dist = float(np.hypot(*move))
-    if not np.isfinite(dist) or dist < 1.0 or track.period[later] != track.period[s.kick_row]:
-        raise ValueError("the ball barely moved or is untracked after the release")
-    k = min(round((later - s.kick_row) / track.fps / DT_SAMPLE), len(SAMPLE_TIMES) - 1)
-    best = (math.inf, "", -1)
+    """The option the engine proposes at the release, from the frame at the kick only: the lead aim at the intended
+    receiver (``td.lead_aim``), played with the ``RELEASE_TYPES`` ball whose engine launch (``pick_launch``) has the
+    highest nominal ``P``. Returns the path and its control base. Raises ``ValueError`` when the event names no
+    receiver or the aim is under 1 m away."""
+    if s.target < 0:
+        raise ValueError("the event names no intended receiver")
+    origin = scene.ball.astype(float)
+    aim = np.array(td.lead_aim(track, s.kick_row, s.passer, s.target, s.sign))
+    dist = float(np.hypot(*(aim - origin)))
+    if dist < 1.0:
+        raise ValueError("the intended receiver stands on the ball")
+    best: tuple[float, PlacedPaths | None, float] = (-math.inf, None, 0.0)
     for name in RELEASE_TYPES:
-        _, traj = launch_table(name, consts)
-        err = (traj.pos[:, k, 0] - dist) ** 2
-        if np.isfinite(end[2]):
-            err = err + (traj.pos[:, k, 2] - end[2]) ** 2
-        i = int(np.argmin(err))
-        if err[i] < best[0]:
-            best = (float(err[i]), name, i)
-    _, name, i = best
-    ball = BALL_TYPES[name]
-    reach = float(launch_table(name, consts)[1].landing[i]) if ball.aim_is_landing else 10.0
-    aim = origin + move / dist * reach
-    return place_paths(name, np.array([i]), origin, aim, consts), ball.control
+        idx = spread_launches(candidate_launches(name, dist, consts))
+        if len(idx) == 0:
+            continue
+        control = BALL_TYPES[name].control
+        placed = place_paths(name, idx, origin, aim, consts)
+        p = evaluate_passes(scene, placed, np.full(len(idx), control), consts, CHOICE_SAMPLES).p
+        k = pick_launch(placed.pos, p, origin, dist)
+        if p[k] > best[0]:
+            best = (float(p[k]), place_paths(name, idx[k : k + 1], origin, aim, consts), control)
+    if best[1] is None:
+        raise ValueError("no launch of any release type reaches the aim")
+    return best[1], best[2]
 
 
 def release_estimate(
@@ -148,7 +163,7 @@ def release_estimate(
 ) -> tuple[np.ndarray, float, int]:
     """What the engine predicts at the release, in the passing team's frame: the arrival point, its time and the
     receiver (pass), or the most likely interception point, its time and the defender first to it (turnover)."""
-    placed, control = release_path(s, track, scene.ball.astype(float), consts)
+    placed, control = release_path(s, track, scene, consts)
     out = evaluate_passes(scene, placed, np.array([control]), consts)
     k = int(out.arrival[0])
     if s.kind == "turnover" and out.intercept[0].sum() > 1e-9:
@@ -249,9 +264,16 @@ def design(table: dict[str, np.ndarray], scenes: tuple[str, ...], point: str = "
 
 
 def per_fold(make, groups: np.ndarray) -> dict[str, np.ndarray]:
-    """``{match: make(grid fitted without that match)}``: an offset or a target for every row, per fold."""
+    """``{match: make(grid fitted without that match, match)}``: an offset or a target for every row, per fold."""
     grids = xt_fit.leave_one_out_grids()
-    return {g: make(grids[g]) for g in np.unique(groups)}
+    return {g: make(grids[g], g) for g in np.unique(groups)}
+
+
+def fold_design(
+    tables: dict[str, dict[str, np.ndarray]], groups: np.ndarray, scenes: tuple[str, ...], point: str = ""
+) -> dict[str, np.ndarray]:
+    """``{match: design of every row read with that fold's kinematic prior}`` (``oracle.fold_table``)."""
+    return {g: design(oracle.fold_table(tables, g), scenes, point) for g in np.unique(groups)}
 
 
 def held_out(values: dict[str, np.ndarray], groups: np.ndarray) -> np.ndarray:
@@ -277,14 +299,16 @@ def fit_ridge(x: np.ndarray, y: np.ndarray, l2: float) -> np.ndarray:
 
 def held_out_scores(x: np.ndarray, offset, target, groups: np.ndarray, kind: str, l2: float = RIDGE) -> np.ndarray:
     """Leave-one-match-out scores: ``offset`` plus the fit on the other matches. ``kind`` is ``"logistic"`` (a
-    binary target) or ``"ridge"`` (a continuous target measured from the offset). ``offset`` and ``target`` are
-    arrays, or ``{match: array}`` per fold (``per_fold``) when they come from an xT grid."""
+    binary target) or ``"ridge"`` (a continuous target measured from the offset). ``x``, ``offset`` and ``target``
+    are arrays, or ``{match: array}`` per fold: from an xT grid (``per_fold``) or a kinematic prior
+    (``fold_design``)."""
     out = np.empty(len(groups))
     for g in np.unique(groups):
         test = groups == g
+        xx = x[g] if isinstance(x, dict) else x
         off = offset[g] if isinstance(offset, dict) else offset
         tgt = target[g] if isinstance(target, dict) else target
-        tr, te = _standardize(x[~test], x[test])
+        tr, te = _standardize(xx[~test], xx[test])
         if kind == "logistic":
             w = oracle.fit_offset_logistic(tr, off[~test], tgt[~test].astype(float), l2=l2)
         else:
@@ -344,60 +368,90 @@ def recovery(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndar
     got = np.array(got)
     got = got[np.isfinite(got)]
     lo_q, hi_q = (1 - oracle.CONFIDENCE) / 2, 1 - (1 - oracle.CONFIDENCE) / 2
-    return {"share": share(np.arange(len(outcome))), "ci": [float(np.quantile(got, lo_q)), float(np.quantile(got, hi_q))],
+    whole = share(np.arange(len(outcome)))
+    # Without an oracle gain the share has no denominator: it is reported as undefined, not as a number.
+    return {"share": whole if math.isfinite(whole) else None,
+            "ci": [float(np.quantile(got, lo_q)), float(np.quantile(got, hi_q))] if len(got) else None,
             "draws_with_oracle_gain": int(len(got))}  # fmt: skip
 
 
-def unseen_gain(scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndarray, draws: int) -> dict:
-    """``scene_gain`` and ``recovery`` on the matches the movement model never saw. Two matches give no
-    match-cluster interval, so each event is its own cluster here."""
-    rows = np.isin(groups, MOVEMENT_UNSEEN)
+def unseen_gain(
+    scores: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndarray, draws: int, unseen=MOVEMENT_UNSEEN
+) -> dict:
+    """``scene_gain`` and ``recovery`` on the matches the movement model never saw (``unseen``), and per match the
+    concordance of ``frame``, ``frame+learned`` and ``frame+true``. With fewer than two such matches there is no
+    match-cluster interval, so each event is its own cluster; with none, nothing is scored."""
+    rows = np.isin(groups, unseen)
+    out: dict = {"matches": list(unseen), "events": int(rows.sum())}
+    if not rows.any():
+        out["undefined"] = "no calibration match is unseen by the movement model (training or checkpoint selection)"
+        return out
+    by_match = {}
+    for m in unseen:
+        r = groups == m
+        if np.unique(outcome[r]).size > 1:
+            by_match[m] = {"events": int(r.sum()),
+                           **{n: oracle.concordance(scores[n][r], outcome[r]) for n in ("frame", "frame+learned", "frame+true")}}  # fmt: skip
     sub = {n: sc[rows] for n, sc in scores.items()}
-    events = np.arange(int(rows.sum())).astype(str)
-    return {"matches": list(MOVEMENT_UNSEEN), "events": int(rows.sum()), "bootstrap": "events (two matches)",
-            "end_scene": scene_gain(sub, outcome[rows], events, draws),
-            "learned_recovery": recovery(sub, outcome[rows], events, draws)}  # fmt: skip
+    clusters = groups[rows] if len(unseen) > 1 else np.arange(int(rows.sum())).astype(str)
+    out |= {"bootstrap": "matches" if len(unseen) > 1 else "events (one match)", "by_match": by_match,
+            "end_scene": scene_gain(sub, outcome[rows], clusters, draws),
+            "learned_recovery": recovery(sub, outcome[rows], clusters, draws)}  # fmt: skip
+    return out
 
 
 def release_report(
-    v: dict[str, np.ndarray], g: np.ndarray, y: np.ndarray, sc: dict[str, np.ndarray], draws: int
+    v: dict[str, dict[str, np.ndarray]], g: np.ndarray, y: np.ndarray, sc: dict[str, np.ndarray], draws: int
 ) -> dict:
     """The decision-time ``V``: the frame read at the engine's predicted point, time and receiver, on top of xT at the
-    predicted point; against xT there alone, and against the frame model at the observed point (same rows)."""
-    rows = np.isfinite(v["release:db"])
-    t = {k: col[rows] for k, col in v.items()}
+    predicted point; against xT there alone, and against the frame model at the observed point (same rows). ``v``
+    holds a table per kinematic prior; the predicted point depends on it."""
+    rows = np.logical_and.reduce([np.isfinite(t["release:db"]) for t in v.values()])
+    t = {key: {k: col[rows] for k, col in table.items()} for key, table in v.items()}
     gr, yr = g[rows], y[rows]
-    offset = per_fold(lambda xt: np.log(np.maximum(xt_at(xt, t["release:x"], t["release:y"]), 1e-9)), gr)
+
+    def log_xt(xt: np.ndarray, m: str) -> np.ndarray:
+        fold = oracle.fold_table(t, m)
+        return np.log(np.maximum(xt_at(xt, fold["release:x"], fold["release:y"]), 1e-9))
+
+    offset = per_fold(log_xt, gr)
     base = held_out(offset, gr)
-    got = {"release": held_out_scores(design(t, ("release",), "release:"), offset, yr, gr, "logistic"),
-           "release_point_only": held_out_scores(design(t, (), "release:"), offset, yr, gr, "logistic")}  # fmt: skip
+    got = {"release": held_out_scores(fold_design(t, gr, ("release",), "release:"), offset, yr, gr, "logistic"),
+           "release_point_only": held_out_scores(fold_design(t, gr, (), "release:"), offset, yr, gr, "logistic")}  # fmt: skip
     out = {"events": int(rows.sum()), "over_xt_at_predicted_point": evaluate(got, base, yr, gr, draws)}
     out["release_vs_frame_at_observed_point"] = evaluate({"release": got["release"]}, sc["frame"][rows], yr, gr, draws)
     return out
 
 
-def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarray], draws: int) -> dict:
-    """Every score is leave-one-match-out, with the xT grid (offsets and the C target) fitted without the scored
-    match."""
+def report(tables: dict[str, dict[str, dict[str, np.ndarray]]], groups: dict[str, np.ndarray], draws: int) -> dict:
+    """Every score is leave-one-match-out, with the xT grid (offsets and the C target) and the kinematic prior (the
+    scene features of the training and the scored rows) fitted without the scored match. ``tables`` is
+    ``{kind: {prior key: table}}``."""
     out = {}
-    # Every variant is scored on the events where the movement model gave a future.
-    keep = {k: np.isfinite(t["learned:db"]) for k, t in tables.items()}
+    # Every variant is scored on the events where the movement model gave a future under every prior.
+    keep = {kind: np.logical_and.reduce([np.isfinite(t["learned:db"]) for t in by_prior.values()])
+            for kind, by_prior in tables.items()}  # fmt: skip
     out["dropped_without_learned"] = {k: int((~m).sum()) for k, m in keep.items()}
-    tables = {k: {f: col[keep[k]] for f, col in t.items()} for k, t in tables.items()}
+    tables = {kind: {key: {f: col[keep[kind]] for f, col in t.items()} for key, t in by_prior.items()}
+              for kind, by_prior in tables.items()}  # fmt: skip
     groups = {k: g[keep[k]] for k, g in groups.items()}
 
     v, g = tables["pass"], groups["pass"]
-    y = v["shot"].astype(bool)
-    offset = per_fold(lambda xt: np.log(np.maximum(xt_at(xt, v["x"], v["y"]), 1e-9)), g)
+    # The outcome, the observed point and the cells the ball visits do not depend on the prior.
+    common = v[oracle.ALL_PRIOR]
+    y = common["shot"].astype(bool)
+    offset = per_fold(lambda xt, _: np.log(np.maximum(xt_at(xt, common["x"], common["y"]), 1e-9)), g)
     base = held_out(offset, g)
-    sc = {n: held_out_scores(design(v, s), offset, y, g, "logistic") for n, s in VARIANTS.items()}
+    sc = {n: held_out_scores(fold_design(v, g, s), offset, y, g, "logistic") for n, s in VARIANTS.items()}
     out["V"] = {"events": int(len(y)), "shots": int(y.sum()), "own_shot": evaluate(sc, base, y, g, draws),
                 "end_scene": scene_gain(sc, y, g, draws), "learned_recovery": recovery(sc, y, g, draws),
-                "movement_unseen": unseen_gain(sc, y, g, draws), "release": release_report(v, g, y, sc, draws)}  # fmt: skip
+                "movement_unseen": unseen_gain(sc, y, g, draws), "release": release_report(v, g, y, sc, draws),
+                "learned_scored_on_matches_the_movement_model_saw": sorted(set(g.tolist()) - set(MOVEMENT_UNSEEN))}  # fmt: skip
 
     c, g = tables["turnover"], groups["turnover"]
-    gain = per_fold(lambda xt: oracle.opponent_xt_gain(xt, c["x"], c["y"], c["cells"]), g)
-    log_opp = per_fold(lambda xt: np.log(np.maximum(xt_opp_at(xt, c["x"], c["y"]), 1e-9)), g)
+    common = c[oracle.ALL_PRIOR]
+    gain = per_fold(lambda xt, _: oracle.opponent_xt_gain(xt, common["x"], common["y"], common["cells"]), g)
+    log_opp = per_fold(lambda xt, _: np.log(np.maximum(xt_opp_at(xt, common["x"], common["y"]), 1e-9)), g)
     outcome = held_out(gain, g)
     zero = np.zeros(len(g))
 
@@ -406,14 +460,17 @@ def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarra
     def gain_scores(scenes: tuple[str, ...] | None) -> np.ndarray:
         res = np.empty(len(g))
         for m in np.unique(g):
-            cols = log_opp[m][:, None] if scenes is None else np.column_stack([log_opp[m], design(c, scenes)])
+            if scenes is None:
+                cols = log_opp[m][:, None]
+            else:
+                cols = np.column_stack([log_opp[m], design(oracle.fold_table(c, m), scenes)])
             res[g == m] = held_out_scores(cols, zero, gain[m], np.where(g == m, m, "train"), "ridge")[g == m]
         return res
 
     gain_base = gain_scores(None)
     gain_sc = {n: gain_scores(s) for n, s in VARIANTS.items()}
-    y = c["shot"].astype(bool)
-    shot_sc = {n: held_out_scores(design(c, s), log_opp, y, g, "logistic") for n, s in VARIANTS.items()}
+    y = common["shot"].astype(bool)
+    shot_sc = {n: held_out_scores(fold_design(c, g, s), log_opp, y, g, "logistic") for n, s in VARIANTS.items()}
     out["C"] = {
         "events": int(len(y)),
         "shots": int(y.sum()),
@@ -432,24 +489,39 @@ def report(tables: dict[str, dict[str, np.ndarray]], groups: dict[str, np.ndarra
 
 
 def build_tables(out_dir: Path, workers: int) -> None:
-    """Features of every oracle sample, saved per kind as ``scene_value_<kind>.npz``."""
+    """Features of every oracle sample under every kinematic prior (``oracle.prior_kinematics``), saved per kind as
+    ``scene_value_<kind>.npz`` with one column ``<feature>@<prior key>`` each."""
     samples = [oracle.Sample(**d) for d in json.loads((out_dir / "samples.json").read_text())]
     consts, _ = oracle.fitted_engine()
-    kin = oracle.fold_kinematics()
     with ProcessPoolExecutor(workers) as ex:
-        feats = list(ex.map(_job, [(s, consts, kin[s.match_id]) for s in samples], chunksize=64))
+        feats = {key: list(ex.map(_job, [(s, consts, kin) for s in samples], chunksize=64))
+                 for key, kin in oracle.prior_kinematics().items()}  # fmt: skip
     for kind in ("pass", "turnover"):
-        rows = [i for i, f in enumerate(feats) if f is not None and samples[i].kind == kind]
-        table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}
+        rows = [i for i, s in enumerate(samples) if s.kind == kind and all(f[i] is not None for f in feats.values())]
+        cols = {f"{k}@{key}": np.array([f[i][k] for i in rows]) for key, f in feats.items() for k in f[rows[0]]}
         np.savez_compressed(out_dir / f"scene_value_{kind}.npz", match=np.array([samples[i].match_id for i in rows]),
-                            **table)  # fmt: skip
+                            version=TABLE_VERSION, **cols)  # fmt: skip
 
 
-def load_tables(out_dir: Path) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, np.ndarray]]:
+def load_tables(out_dir: Path) -> tuple[dict[str, dict[str, dict[str, np.ndarray]]], dict[str, np.ndarray]]:
+    """The saved feature tables, ``{kind: {prior key: table}}``, and the match of each row; raises when they were
+    built with another ``TABLE_VERSION``."""
     tables, groups = {}, {}
     for kind in ("pass", "turnover"):
-        with np.load(out_dir / f"scene_value_{kind}.npz") as z:
-            tables[kind] = {k: z[k] for k in z.files if k != "match"}
+        path = out_dir / f"scene_value_{kind}.npz"
+        with np.load(path) as z:
+            version = int(z["version"]) if "version" in z.files else 1
+            if version != TABLE_VERSION:
+                raise ValueError(
+                    f"{path} holds feature tables of version {version}, this code reads version {TABLE_VERSION}: "
+                    "run scene_value without --fit-only to rebuild them"
+                )
+            by_prior: dict[str, dict[str, np.ndarray]] = {}
+            for col in z.files:
+                if col not in ("match", "version"):
+                    k, key = col.split("@")
+                    by_prior.setdefault(key, {})[k] = z[col]
+            tables[kind] = by_prior
             groups[kind] = z["match"]
     return tables, groups
 
