@@ -562,18 +562,23 @@ def test_chase_scene_starts_each_defender_from_his_predicted_state():
     np.testing.assert_allclose(moved.attackers.pos, frame.attackers.pos)
 
 
-def test_same_delay_pass_ps_differ_only_by_the_defender_states(event):
+def test_movement_pass_ps_score_the_release_aim_against_the_deployed_engine(event):
     q = g.build_query(event)
-    engine = Engine(EngineConstants())
-    # Constant velocity is what the reach model's reaction drift already assumes: both P must be equal.
-    p_pass, p_move, moved = g.same_delay_pass_ps(engine, q, g.constant_velocity_factory(q), event.rp, 0.2)
-    assert p_pass == pytest.approx(p_move, abs=1e-12) and not moved
-    # The baseline uses the same delay, not the engine's own reaction.
+    engine = Engine(EngineConstants())  # reaction 0, as deployed
+    released = event.rp
+    # A played aim 25 m off the release-time aim: neither arm may read it.
+    rp = replace(released, played_aim=(released.aim[0] - 25.0, released.aim[1]))
+    assert g.scene_pass_p(engine, q.scene, rp) != pytest.approx(g.scene_pass_p(engine, q.scene, released), abs=1e-6)
+    p_pass, p_move, moved = g.movement_pass_ps(engine, q, g.constant_velocity_factory(q), rp, 0.2)
+    # The baseline is the deployed engine (its own reaction) at the release aim, not the delayed one.
     delayed = with_constants(engine, reaction=0.2)
-    assert p_pass == pytest.approx(g.scene_pass_p(delayed, q.scene, event.rp), abs=1e-12)
+    assert p_pass == pytest.approx(g.scene_pass_p(engine, q.scene, released), abs=1e-12)
+    assert p_pass != pytest.approx(g.scene_pass_p(delayed, q.scene, released), abs=1e-6)
+    # Constant velocity is what the reach model's reaction drift assumes: the chase arm is the delayed engine's P.
+    assert p_move == pytest.approx(g.scene_pass_p(delayed, q.scene, released), abs=1e-12) and not moved
 
 
-def test_same_delay_pass_ps_freezes_the_line_and_flags_where_it_would_move(event):
+def test_movement_pass_ps_freezes_the_line_and_flags_where_it_would_move(event):
     q = g.build_query(event)
 
     class Dropped:
@@ -587,8 +592,20 @@ def test_same_delay_pass_ps_freezes_the_line_and_flags_where_it_would_move(event
     # The scored chase keeps the release line; without the freeze, more attackers would be offside.
     np.testing.assert_array_equal(g.offside_mask(chase), g.offside_mask(q.scene))
     assert g.offside_mask(replace(chase, offside_line=None)).sum() > g.offside_mask(q.scene).sum()
-    *_, moved = g.same_delay_pass_ps(Engine(EngineConstants()), q, Dropped(), event.rp, 0.2)
+    *_, moved = g.movement_pass_ps(Engine(EngineConstants()), q, Dropped(), event.rp, 0.2)
     assert moved
+
+
+def test_load_events_skips_a_kicker_off_the_pitch(event, monkeypatch):
+    off = replace(event, rp=replace(event.rp, frame=event.rp.frame + 1))
+    tr = g.track("synthetic")
+    pos = tr.pos.copy()
+    pos[off.rp.frame, off.rp.passer] = np.nan
+    monkeypatch.setitem(g._TRACKS, "synthetic", replace(tr, pos=pos))
+    monkeypatch.setattr(g, "movement_events", lambda m: [event, off])
+    assert g.load_events(["synthetic"]) == [event]
+    with pytest.raises(ValueError, match="off the pitch"):
+        g.build_query(off)
 
 
 def test_pressure_held_keeps_the_release_pressure():

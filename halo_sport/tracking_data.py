@@ -571,5 +571,7 @@ def scene_at(
                     team.top_speed[i], team.max_acc[i], team.max_dec[i] = k
         return team
 
+    if not here[passer]:
+        raise ValueError(f"player column {passer} has no position at frame {frame}: the passer is off the pitch")
     attackers, defenders = build(att_cols), build(def_cols)
     return SceneMap(Scene(attackers, defenders, int(np.flatnonzero(att_cols == passer)[0])), att_cols, def_cols)
