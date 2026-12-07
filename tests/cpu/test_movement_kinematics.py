@@ -8,12 +8,14 @@ from halo_sport import movement as mv
 from halo_sport.kscev import (
     BALL_TYPES,
     PITCH_X,
+    SAMPLE_TIMES,
     EngineConstants,
     Scene,
     Team,
     evaluate_passes,
     in_own_box,
     place_paths,
+    reach_time,
 )
 from halo_sport.movement import (
     DT,
@@ -74,8 +76,8 @@ def test_only_a_keeper_in_his_box_contests_a_ball_above_outfield_height():
 
 
 def test_a_reach_corrected_player_moves_at_the_velocity_of_his_corrected_positions():
-    """A goal far out of reach is pulled back by the reach check; the stored velocity is the backward difference of
-    the checked positions, not the rollout's."""
+    """A goal far out of reach is pulled back by the reach check; the stored velocity is the displacement of the
+    checked positions over ``VEL_HALF_S`` either side of ``t``, not the rollout's."""
     consts = EngineConstants(reaction=0.0)
     att = Team.build([(40.0, 34.0)], [(0.0, 0.0)], consts=consts)
     dfn = Team.build([(70.0, 34.0)], [(0.0, 0.0)], consts=consts)
@@ -84,15 +86,15 @@ def test_a_reach_corrected_player_moves_at_the_velocity_of_his_corrected_positio
     goal[..., 0, :] = (40.0, 34.0)
     goal[..., 1, :] = (70.0, 34.0)
     future = plan_futures(scene, goal, np.ones((1, len(KNOTS), 2)), np.zeros((1, 2), bool), consts)[0]
-    t = 1.0
+    t, h = 1.0, mv.VEL_HALF_S
     future.track_pos[:, 0] += np.linspace(0.0, 1.0, len(future.track_pos))[:, None] * (60.0, 0.0)
     future.track_vel[:, 0] = (3.0, 0.0)
-    prefetch([future], [[t - DT, t]])
+    prefetch([future], [[t - h, t, t + h]])
     moved = future.at(t).attackers
-    before = future.at(t - DT).attackers
     assert moved.pos[0, 0] < future.raw(t)[0][0, 0] - 1.0  # the reach check pulled him back
     assert abs(moved.vel[0, 0] - 3.0) > 0.5
-    np.testing.assert_allclose(moved.vel[0], (moved.pos[0] - before.pos[0]) / DT, atol=1e-6)
+    span = future.at(t + h).attackers.pos[0] - future.at(t - h).attackers.pos[0]
+    np.testing.assert_allclose(moved.vel[0], span / (2 * h), atol=1e-6)
 
 
 def _contest(defenders, ball_name: str, weights: str = "intercept"):
@@ -111,39 +113,62 @@ def _contest(defenders, ball_name: str, weights: str = "intercept"):
 
 def test_contest_players_split_the_interception_mass_not_the_loose_ball_mass():
     """A defender in the lane takes the interceptions; one 8 m behind the receiver only collects the loose-ball and
-    miscontrol mass at the arrival, which the normalized failure weights would hand him."""
-    lane_and_far = [(43.0, 42.0), (63.0, 36.0), (100.0, 34.0)]
+    miscontrol mass at the arrival, which the normalized failure weights would hand him. He reaches no path point
+    before the ball, so he does not chase under either weights."""
+    lane_and_far = [(43.0, 38.0), (63.0, 36.0), (100.0, 34.0)]
     found, _ = _contest(lane_and_far, "driven")
     assert (1, 0) in found and (1, 1) not in found
-    assert (1, 1) in _contest(lane_and_far, "driven", "fail_weights")[0]
+    assert (1, 1) not in _contest(lane_and_far, "driven", "fail_weights")[0]
 
 
-def test_a_lone_interceptor_is_chased_however_small_the_interception_chance():
+def test_a_lone_late_defender_does_not_chase():
+    """A lone defender holds the whole (small) interception share but reaches no path point before the ball."""
     found, out = _contest([(66.0, 36.0), (100.0, 34.0)], "ground")
     assert out.intercept[0].sum() < 0.1
-    assert (1, 0) in found
+    assert (1, 0) not in found
 
 
-def test_a_player_leaving_a_reach_correction_moves_at_the_velocity_of_his_checked_positions():
-    """The rollout puts the attacker far out of reach at t - DT only; at t he is back in reach. His velocity at t is
-    the difference of the checked positions, so it reflects the correction one step before."""
+def test_no_defender_targets_a_point_the_ball_has_passed():
+    """Every chasing defender reaches his point before the ball does, and stops chasing when the ball gets there."""
+    rng = np.random.default_rng(4)
     consts = EngineConstants(reaction=0.0)
-    att = Team.build([(40.0, 34.0)], [(0.0, 0.0)], consts=consts)
-    dfn = Team.build([(70.0, 34.0)], [(0.0, 0.0)], consts=consts)
-    scene = Scene(att, dfn, 0)
+    chased = 0
+    for _ in range(40):
+        att = Team.build(rng.uniform((20, 10), (85, 58), (4, 2)), rng.normal(0, 2, (4, 2)), consts=consts)
+        dfn = Team.build(rng.uniform((20, 10), (85, 58), (5, 2)), rng.normal(0, 2, (5, 2)), consts=consts)
+        scene = Scene(att, dfn, 0)
+        ball = BALL_TYPES[("ground", "driven", "lofted:chip", "lofted:long")[int(rng.integers(4))]]
+        aim = att.pos[1 + int(rng.integers(3))]
+        placed = place_paths(ball.name, np.array([4]), scene.ball, aim, consts)
+        out = evaluate_passes(scene, placed, np.array([ball.control]), consts)
+        if out.receiver[0] < 0:
+            continue
+        contest = contest_players(
+            scene, placed.pos[0], out.samples, out.intercept[0], int(out.receiver[0]), int(out.arrival[0]), consts
+        )
+        t_arrival = float(SAMPLE_TIMES[out.arrival[0]])
+        for c in contest:
+            assert c.until <= t_arrival + 1e-9
+            if c.side == 1:
+                chased += 1
+                t_reach = reach_time(dfn, np.array([c.point]), consts.reaction)[c.index, 0]
+                assert t_reach <= c.until + 1e-9
+    assert chased >= 5
+
+
+def test_a_chaser_follows_his_own_intent_once_the_ball_has_passed_his_point():
+    consts = EngineConstants(reaction=0.0)
+    scene = Scene(_team([[40.0, 34.0]], [[0.0, 0.0]]), _team([[50.0, 40.0]], [[0.0, 0.0]]), 0)
     goal = np.zeros((1, len(KNOTS), 2, 2))
     goal[..., 0, :] = (40.0, 34.0)
-    goal[..., 1, :] = (70.0, 34.0)
-    future = plan_futures(scene, goal, np.ones((1, len(KNOTS), 2)), np.zeros((1, 2), bool), consts)[0]
-    t = 1.0
-    step = int(round((t - DT) / DT))
-    future.track_pos[step, 0] += (30.0, 0.0)
-    prefetch([future], [[t - DT, t]])
-    now, before = future.at(t).attackers, future.at(t - DT).attackers
-    assert before.pos[0, 0] > 40.0 + 1e-6  # corrected, not the raw 70 m
-    assert now.pos[0, 0] == 40.0
-    np.testing.assert_allclose(now.vel[0], (now.pos[0] - before.pos[0]) / DT, atol=1e-6)
-    assert now.vel[0, 0] < -1e-3
+    goal[..., 1, :] = (50.0, 60.0)  # his own intent: 20 m away from the chase point's side
+    args = (scene, goal, np.ones((1, len(KNOTS), 2)), np.array([[False, True]]), consts, 4.0)
+    point = np.array([[[0.0, 0.0], [50.0, 36.0]]])
+    stays = plan_futures(*args, point, np.array([[0.0, np.inf]]))[0]
+    leaves = plan_futures(*args, point, np.array([[0.0, 1.0]]))[0]
+    np.testing.assert_allclose(stays.raw(3.0)[0][1], (50.0, 36.0), atol=1e-6)  # without an end he parks on it
+    np.testing.assert_allclose(leaves.raw(0.9)[0][1], stays.raw(0.9)[0][1])  # the same chase up to the end
+    assert leaves.raw(3.0)[0][1, 1] > 40.0  # then he heads for his own goal
 
 
 def test_the_covariance_holds_the_sigma_points_at_the_pitch_limit():
@@ -211,9 +236,33 @@ def test_a_future_extends_its_rollout_from_its_last_state(monkeypatch):
     short = plan_futures(*args, t_max=1.0)[0]
     full = plan_futures(*args, t_max=3.5)[0]
     starts = []
-    real = mv.rollout
-    monkeypatch.setattr(mv, "rollout", lambda *a, **k: starts.append(k.get("start", 0)) or real(*a, **k))
+    real = mv.closed_rollout
+    monkeypatch.setattr(mv, "closed_rollout", lambda *a, **k: starts.append(k.get("start", 0)) or real(*a, **k))
     for t in (1.7, 2.4, 3.5):
         np.testing.assert_array_equal(short.raw(t)[0], full.raw(t)[0])
         np.testing.assert_array_equal(short.raw(t)[1], full.raw(t)[1])
     assert starts == [21, 35, 49]  # a 1.0 s plan holds 21 steps; each call extends from the last one
+
+
+def test_the_reported_velocity_spans_a_brief_stop_in_the_track():
+    """A jogger whose rolled-out track pauses for 0.2 s (as the kinematics brake at a knot goal): Ŝ(t) reports his
+    displacement over ``VEL_HALF_S`` either side of ``t``, so the pause does not show as a stop."""
+    consts = EngineConstants(reaction=0.0)
+    scene = Scene(_team([[40.0, 34.0]], [[2.0, 0.0]]), _team([[80.0, 20.0]], [[0.0, 0.0]]), 0)
+    goal = np.zeros((1, len(KNOTS), 2, 2))
+    goal[0, :, 0] = (48.0, 34.0)
+    goal[0, :, 1] = (80.0, 20.0)
+    future = plan_futures(scene, goal, np.ones((1, len(KNOTS), 2)), np.zeros((1, 2), bool), consts, 4.0)[0]
+    t_track = np.arange(len(future.track_pos)) * DT
+    x = 40.0 + 2.0 * (t_track - np.clip(t_track - 1.0, 0.0, 0.2))  # 2 m/s, paused from 1.0 s to 1.2 s
+    future.track_pos[:, 0] = np.column_stack([x, np.full(len(x), 34.0)])
+    future.track_vel[:, 0] = np.column_stack([np.gradient(x, DT), np.zeros(len(x))])
+    future.track_vel[(t_track > 1.0 + 1e-9) & (t_track < 1.2 - 1e-9), 0] = 0.0
+    h = mv.VEL_HALF_S
+    for t in (0.8, 1.05, 1.1, 1.15, 1.4):
+        got = future.at(t).attackers
+        np.testing.assert_allclose(got.pos[0], future.raw(t)[0][0])  # the reach check leaves him alone
+        want = (future.raw(t + h)[0][0] - future.raw(t - h)[0][0]) / (2 * h)
+        np.testing.assert_allclose(got.vel[0], want, atol=1e-9)
+    assert np.linalg.norm(future.raw(1.1)[1][0]) == 0.0
+    np.testing.assert_allclose(future.at(1.1).attackers.vel[0], (1.2, 0.0), atol=1e-9)  # 0.6 m in 0.5 s

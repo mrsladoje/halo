@@ -28,6 +28,9 @@ from halo_sport.kscev import (
 from halo_sport.movement import (
     DEFAULT_CONFIG,
     DT,
+    HORIZON_END,
+    KNOT_ENDS,
+    KNOTS,
     OBS_NOISE,
     WEIGHTS,
     BallPath,
@@ -39,6 +42,7 @@ from halo_sport.movement import (
     PassFutures,
     SceneContext,
     ball_features,
+    closed_rollout,
     contest_players,
     history_features,
     knot_visibility,
@@ -175,7 +179,8 @@ def test_players_outside_the_contest_sets_ignore_the_option_up_to_0_3_s(model):
             assert np.abs(later).max() > 1e-3, "the trained model should react to the ball after the reveal"
 
 
-def test_pytorch_twin_matches_the_numpy_kinematics():
+@pytest.mark.parametrize("run_through", [False, True])
+def test_pytorch_twin_matches_the_numpy_kinematics(run_through):
     torch = pytest.importorskip("torch")
     from halo_sport.train_movement import torch_rollout  # noqa: PLC0415 - torch is optional in this environment
 
@@ -189,14 +194,44 @@ def test_pytorch_twin_matches_the_numpy_kinematics():
     acc = rng.uniform(4.0, 7.0, n)
     dec = rng.uniform(5.0, 8.0, n)
     chase = rng.uniform(size=n) < 0.3
-    p_np, v_np = rollout(pos, vel, goals, effort, vmax, acc, dec, chase, 80, reaction=0.1)
+    p_np, v_np = rollout(pos, vel, goals, effort, vmax, acc, dec, chase, 80, reaction=0.1, run_through=run_through)
     arrays = {"pos": pos, "vel": vel, "goals": goals, "effort": effort, "vmax": vmax, "acc": acc, "dec": dec}
     t = {k: torch.tensor(x, dtype=torch.float64) for k, x in arrays.items()}
     p_t, v_t = torch_rollout(
-        t["pos"], t["vel"], t["goals"], t["effort"], t["vmax"], t["acc"], t["dec"], torch.tensor(chase), 80, 0.1
-    )
+        t["pos"], t["vel"], t["goals"], t["effort"], t["vmax"], t["acc"], t["dec"], torch.tensor(chase), 80, 0.1,
+        run_through,
+    )  # fmt: skip
     assert np.abs(p_t.numpy() - p_np).max() <= 1e-4
     assert np.abs(v_t.numpy() - v_np).max() <= 1e-4
+
+
+def test_a_run_through_player_never_overshoots_an_early_knot_goal():
+    """Goals he could reach early: a run-through player paces to reach each one at its knot's end and never passes
+    it (an overshoot turns him back, and the turn's 1/distance term blew the training gradients up to inf)."""
+    pos = np.array([[30.0, 34.0]])
+    goals = np.array([[[30.0 + 3.0 * end, 34.0]] for end in KNOT_ENDS])  # 3 m/s of progress, cap 0.8 * 8 m/s
+    args = (pos, np.zeros((1, 2)), goals, np.full((len(KNOTS), 1), 0.8), 8.0, 5.0, 6.0, np.zeros(1, bool), 80)
+    x = rollout(*args, run_through=True)[0][:, 0, 0]
+    for k in range(len(KNOTS) - 1):
+        inside = slice(int(round(KNOTS[k] / DT)) + 1, int(round(KNOT_ENDS[k] / DT)) + 1)
+        assert x[inside].max() <= goals[k, 0, 0] + 1e-9
+    assert x[int(round(KNOT_ENDS[3] / DT))] > goals[3, 0, 0] - 1.0  # he keeps up with them
+
+
+def test_a_run_through_player_keeps_his_pace_through_an_early_knot_goal():
+    """With ``run_through`` a player brakes only for the last knot's goal: at an earlier knot's end he is still at
+    his wanted speed, where the stopping kinematics have slowed him towards that goal."""
+    n_steps = 80
+    pos = np.array([[30.0, 34.0]])
+    goals = np.array([[[30.0 + 4.0 * end, 34.0]] for end in KNOT_ENDS])  # 4 m/s of progress per knot
+    args = (pos, np.zeros((1, 2)), goals, np.full((len(KNOTS), 1), 0.7), 8.0, 5.0, 6.0, np.zeros(1, bool), n_steps)
+    stopping = np.linalg.norm(rollout(*args)[1][:, 0], axis=1)
+    through = np.linalg.norm(rollout(*args, run_through=True)[1][:, 0], axis=1)
+    step = int(round(KNOTS[5] / DT))  # the start of the last knot, 2.5 s
+    assert stopping[step] < 4.0
+    assert through[step] == pytest.approx(0.7 * 8.0)
+    last = int(round(HORIZON_END / DT))
+    assert through[last] == 0.0  # he still stops for the last goal
 
 
 @pytest.mark.parametrize("model", MODELS)
@@ -212,8 +247,9 @@ def test_contest_players_sit_on_their_chase_paths(model):
         at = future.at(t_reach + 0.25)
         got = (at.attackers if side == 0 else at.defenders).pos[i]
         np.testing.assert_allclose(got, point, atol=1e-6)
-        # On the way he follows the full-effort chase rollout wherever the reach-time model can reach it in time.
-        alone = rollout(
+        # On the way he follows the full-effort chase rollout (the default closed form) wherever the reach-time model
+        # can reach it in time.
+        alone = closed_rollout(
             team.pos[i], team.vel[i], np.broadcast_to(point, (6, 2)), np.ones(6), team.top_speed[i],
             team.max_acc[i], team.max_dec[i], True, 60,
         )[0]  # fmt: skip
@@ -244,8 +280,6 @@ def test_contest_set_holds_the_receiver_and_the_defender_in_the_lane():
     assert SAMPLE_TIMES[out.arrival[0]] > 0
 
 
-
-
 @pytest.mark.parametrize("model", MODELS)
 def test_mode_probabilities_replay_bit_for_bit_however_the_scenes_are_encoded(model):
     """A draw picks its mode against the cumulative probabilities: they must not move by a rounding difference."""
@@ -254,6 +288,7 @@ def test_mode_probabilities_replay_bit_for_bit_however_the_scenes_are_encoded(mo
     own, mirrored = model.encode(scene, context)
     np.testing.assert_array_equal(own.prob, model.network.encode(scene, context).prob)
     np.testing.assert_array_equal(mirrored.prob, model.network.encode(mirror_scene(scene), context.mirrored()).prob)
+
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
@@ -312,7 +347,8 @@ def test_covariance_is_a_valid_covariance_that_covers_the_mode_spread(model):
         cov = future.covariance(t)
         assert cov.shape == (22, 2, 2)
         np.testing.assert_allclose(cov, cov.transpose(0, 2, 1), atol=1e-12)
-        assert np.linalg.eigvalsh(cov).min() >= OBS_NOISE**2 - 1e-9  # the tracking noise is the floor
+        floor = OBS_NOISE**2 * (model.covariance_scale.at(t) if model.covariance_scale else 1.0)
+        assert np.linalg.eigvalsh(cov).min() >= floor - 1e-9  # the (scaled) tracking noise is the floor
     with pytest.raises(ValueError):
         model.future(scene, path).covariance(1.0)
 
@@ -392,7 +428,7 @@ def test_pytorch_twin_matches_the_numpy_network(history):
         )
     )  # fmt: skip
     with torch.no_grad():
-        logp, *_ = tm.predict(net_t, w, torch.as_tensor(vis), 1, 0.0)
+        logp, *_ = tm.predict(net_t, w, torch.as_tensor(vis), torch.ones(1, dtype=torch.long), 0.0)
         feats_t = torch.cat([w.feats, w.hist], -1) if history else w.feats
         _, out = net_t(feats_t, w.mask, w.ball, w.path, torch.as_tensor(vis))
     scale = config["goal_scale"]

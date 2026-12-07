@@ -29,6 +29,7 @@ from halo_sport.movement import (
     DT,
     FITTED,
     GOAL_LEAD,
+    KINEMATICS_DEFAULT,
     KNOT_ENDS,
     KNOTS,
     MIN_EFFORT,
@@ -42,7 +43,10 @@ from halo_sport.movement import (
     PLAYER_MIRROR,
     SIGMA_POINTS,
     WEIGHTS,
+    ArrayOps,
+    closed_form,
     knot_visibility,
+    uses_closed_kinematics,
     weight_shapes,
 )
 from halo_sport.movement_data import (
@@ -65,6 +69,7 @@ from halo_sport.movement_data import (
 CARD = FITTED / "movement_model_card.json"
 EVENT_WEIGHT = 3.0  # loss weight of a window anchored at a real kick, arrival or interception (DEFAULT)
 INVOLVED_WEIGHT = 3.0  # loss weight of a player whose real track comes near the ball (DEFAULT)
+ROLLOUT_SHAPES = 8  # row counts a compiled rollout step is built for; each costs one compile
 
 
 def _say(text: str) -> None:
@@ -120,10 +125,9 @@ class TorchNet(torch.nn.Module):
         q = split(q_in @ self.p(f"{name}.wq") + self.p(f"{name}.bq"))
         k = split(kv_in @ self.p(f"{name}.wk") + self.p(f"{name}.bk"))
         v = split(kv_in @ self.p(f"{name}.wv") + self.p(f"{name}.bv"))
-        scores = q @ k.transpose(-1, -2) / math.sqrt(dh)
-        if mask is not None:
-            scores = scores.masked_fill(~mask.unsqueeze(-3), -1e30)
-        out = (torch.softmax(scores, dim=-1) @ v).transpose(-2, -3)
+        out = torch.nn.functional.scaled_dot_product_attention(
+            q, k, v, attn_mask=None if mask is None else mask.unsqueeze(-3)
+        ).transpose(-2, -3)
         return out.reshape(out.shape[:-2] + (width,)) @ self.p(f"{name}.wo") + self.p(f"{name}.bo")
 
     def _ff(self, x, name):
@@ -181,7 +185,7 @@ class TorchNet(torch.nn.Module):
         return {name: self.p(name).detach().cpu().numpy().astype(np.float32) for name in weight_shapes(self.config)}
 
 
-def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT):
+def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, time_left: float | None = None):
     """``movement.kinematic_step`` in PyTorch, operation for operation."""
     d = goal - p
     dist = torch.sqrt(d[..., 0] ** 2 + d[..., 1] ** 2 + 1e-24)
@@ -192,7 +196,8 @@ def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT):
     cut = torch.minimum(bad_speed, dec * dt)
     bad = bad * (1.0 - cut / torch.clamp(bad_speed, min=1e-9))[..., None]
     cap = effort * vmax
-    wanted = torch.where(chase, cap, torch.minimum(cap, torch.sqrt(2.0 * dec * dist + 1e-12)))
+    own = torch.sqrt(2.0 * dec * dist + 1e-12) if time_left is None else dist / time_left
+    wanted = torch.where(chase, cap, torch.minimum(cap, own))
     new_good = torch.maximum(torch.minimum(wanted, good + effort * acc * dt), good - dec * dt)
     new_good = torch.clamp(new_good, min=0.0)
     passes = new_good * dt >= dist
@@ -202,20 +207,108 @@ def torch_step(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT):
     return p_new, v_new
 
 
-def torch_rollout(pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0):
-    """``movement.rollout`` in PyTorch: positions and velocities ``(n_steps + 1, ...)``."""
+def rollout_schedule(n_steps: int, reaction: float, run_through: bool) -> list[tuple[int | None, float | None]]:
+    """Per step: the knot whose goal the step drives to (``None`` while the player still drifts in the reaction time)
+    and the time left to that knot's end for a paced run-through step."""
     knot = np.searchsorted(np.asarray(KNOTS), np.arange(n_steps) * DT + 1e-9, side="right") - 1
+    out = []
+    for s in range(n_steps):
+        k = int(knot[s])
+        paced = run_through and k < len(KNOTS) - 1
+        out.append((None, None) if s * DT < reaction - 1e-9 else (k, KNOT_ENDS[k] - s * DT if paced else None))
+    return out
+
+
+def torch_rollout(
+    pos, vel, goals, effort, vmax, acc, dec, chase, n_steps: int, reaction: float = 0.0, run_through: bool = False
+):
+    """``movement.rollout`` in PyTorch: positions and velocities ``(n_steps + 1, ...)``."""
     p, v = pos, vel
     ps, vs = [p], [v]
-    for s in range(n_steps):
-        if s * DT < reaction - 1e-9:
+    for k, time_left in rollout_schedule(n_steps, reaction, run_through):
+        if k is None:
             p = p + v * DT
         else:
-            k = int(knot[s])
-            p, v = torch_step(p, v, goals[k], effort[k], vmax, acc, dec, chase)
+            p, v = torch_step(p, v, goals[k], effort[k], vmax, acc, dec, chase, time_left=time_left)
         ps.append(p)
         vs.append(v)
     return torch.stack(ps), torch.stack(vs)
+
+
+def torch_rollout_at(
+    pos, vel, goals, effort, vmax, acc, dec, chase, steps: torch.Tensor, reaction: float = 0.0, run_through=False,
+    step_fn=torch_step, shapes: int = 0,
+):  # fmt: skip
+    """``torch_rollout`` read at one step per window: positions and velocities ``(B, ...)`` at ``steps (B,)``.
+    Window ``b`` is the leading axis of ``pos``, ``vel``, ``vmax``, ``acc``, ``dec`` and ``chase`` and the second of
+    ``goals`` and ``effort`` ``(K, B, ...)``. A window leaves the loop at its own step, so each is rolled only as far
+    as it is read. ``shapes > 0`` rounds the rolled row count up to one of ``shapes`` sizes, for a compiled
+    ``step_fn``; the rows rolled past their step are not read."""
+    order = torch.argsort(steps, descending=True)
+    sorted_steps = steps[order].cpu().numpy()
+    p, v, vmax, acc, dec, chase = (x[order] for x in (pos, vel, vmax, acc, dec, chase))
+    goals, effort = goals[:, order], effort[:, order]
+    n_steps = int(sorted_steps[0]) if len(sorted_steps) else 0
+    active = [int((sorted_steps > s).sum()) for s in range(n_steps + 1)]
+    quantum = max(1, -(-len(steps) // shapes)) if shapes else 1
+    pieces_p, pieces_v = [p[active[0] :]], [v[active[0] :]]
+    for s, (k, time_left) in enumerate(rollout_schedule(n_steps, reaction, run_through)):
+        n = min(len(steps), -(-active[s] // quantum) * quantum)
+        p, v = p[:n], v[:n]
+        if k is None:
+            p = p + v * DT
+        else:
+            p, v = step_fn(
+                p, v, goals[k, :n], effort[k, :n], vmax[:n], acc[:n], dec[:n], chase[:n], time_left=time_left
+            )
+        pieces_p.append(p[active[s + 1] : active[s]])
+        pieces_v.append(v[active[s + 1] : active[s]])
+    back = torch.argsort(order)
+    return torch.cat(pieces_p[::-1])[back], torch.cat(pieces_v[::-1])[back]
+
+
+def _binary(fn, py):
+    """A torch elementwise function that also takes Python numbers."""
+
+    def run(a, b):
+        if isinstance(a, torch.Tensor):
+            return fn(a, b if isinstance(b, torch.Tensor) else torch.as_tensor(b, dtype=a.dtype, device=a.device))
+        if isinstance(b, torch.Tensor):
+            return fn(torch.as_tensor(a, dtype=b.dtype, device=b.device), b)
+        return py(a, b)
+
+    return run
+
+
+TORCH_OPS = ArrayOps(
+    torch.sqrt, torch.where, _binary(torch.minimum, min), _binary(torch.maximum, max),
+    lambda xs: torch.stack(xs, dim=-1),
+)  # fmt: skip
+
+
+def torch_closed_at(pos, vel, goals, effort, vmax, acc, dec, steps: torch.Tensor, reaction: float = 0.0,
+                    run_through=False):  # fmt: skip
+    """``movement.closed_form`` in PyTorch at one step per window: positions and velocities ``(B, ...)`` at
+    ``steps (B,)``, argument layout of ``torch_rollout_at`` (no chase: training never chases)."""
+    times = (steps.to(pos.dtype) * DT).reshape((-1,) + (1,) * (pos.dim() - 2))
+    return closed_form(pos, vel, goals, effort, vmax, acc, dec, times, reaction, None, None, None, run_through,
+                       TORCH_OPS)  # fmt: skip
+
+
+def compiled_step(shapes: int = ROLLOUT_SHAPES):
+    """``torch_step`` compiled for fixed shapes, with ``time_left`` passed as a tensor so its value does not
+    recompile; the arguments of ``torch_rollout_at`` that use it."""
+    # one graph per row count, batch size and pacing; the default limit of 8 falls back to eager mid-run
+    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 128)
+    step = torch.compile(torch_step, dynamic=False)
+
+    def run(p, v, goal, effort, vmax, acc, dec, chase, dt: float = DT, time_left: float | None = None):
+        tl = None if time_left is None else torch.tensor(time_left, dtype=p.dtype, device=p.device)
+        return step(p, v, goal, effort, vmax, acc, dec, chase, dt, tl)
+
+    # small fused kernels: one kernel of the whole closed form needs more Metal buffers than MPS allows (31)
+    closed_fn = torch.compile(torch_closed_at, dynamic=False, options={"max_fusion_size": 8})
+    return {"step_fn": run, "shapes": shapes, "closed_fn": closed_fn}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -303,10 +396,11 @@ def mirror_batch(w: Windows, flip: torch.Tensor) -> Windows:
     )  # fmt: skip
 
 
-def predict(net: TorchNet, w: Windows, vis: torch.Tensor, n_steps: int, reaction: float):
-    """Mode log-probabilities ``(B, M)``, rolled-out positions and velocities ``(n_steps + 1, B, M, P, N, 2)`` with
-    the intent noise at each of the ``P`` sigma points (``SIGMA_POINTS``; the first is no noise), and the intent
-    spreads ``(B, M, K, N, 2)``."""
+def predict(net: TorchNet, w: Windows, vis: torch.Tensor, steps: torch.Tensor, reaction: float, rollout=None):
+    """Mode log-probabilities ``(B, M)``, rolled-out positions and velocities ``(B, M, P, N, 2)`` at each window's
+    ``steps (B,)`` with the intent noise at each of the ``P`` sigma points (``SIGMA_POINTS``; the first is no noise),
+    and the intent spreads ``(B, M, K, N, 2)``. ``rollout`` holds extra arguments of ``torch_rollout_at``
+    (``compiled_step``)."""
     feats = torch.cat([w.feats, w.hist], dim=-1) if net.config.get("history") else w.feats
     logits, out = net(feats, w.mask, w.ball, w.path, vis)
     scale = float(net.config["goal_scale"])
@@ -323,10 +417,17 @@ def predict(net: TorchNet, w: Windows, vis: torch.Tensor, n_steps: int, reaction
     kin = w.kin[:, None, None]
     pos_p = pos[:, :, None].expand(-1, -1, n_pts, -1, -1)
     vel_p = vel[:, :, None].expand(-1, -1, n_pts, -1, -1)
+    if uses_closed_kinematics(net.config):
+        ps, vs = (rollout or {}).get("closed_fn", torch_closed_at)(
+            pos_p, vel_p, goals.permute(3, 0, 1, 2, 4, 5), efforts.permute(3, 0, 1, 2, 4),
+            kin[..., 0], kin[..., 1], kin[..., 2], steps, reaction, bool(net.config.get("run_through", 0)),
+        )  # fmt: skip
+        return torch.log_softmax(logits, dim=-1), ps, vs, spread
     chase = torch.zeros(pos_p.shape[:-1], dtype=torch.bool, device=pos.device)
-    ps, vs = torch_rollout(
+    ps, vs = torch_rollout_at(
         pos_p, vel_p, goals.permute(3, 0, 1, 2, 4, 5), efforts.permute(3, 0, 1, 2, 4),
-        kin[..., 0], kin[..., 1], kin[..., 2], chase, n_steps, reaction,
+        kin[..., 0], kin[..., 1], kin[..., 2], chase, steps, reaction, bool(net.config.get("run_through", 0)),
+        **{k: x for k, x in (rollout or {}).items() if k != "closed_fn"},
     )  # fmt: skip
     return torch.log_softmax(logits, dim=-1), ps, vs, spread
 
@@ -353,6 +454,7 @@ def horizon_loss(
     vel_weight: float,
     mean_weight: float = 0.0,
     weighted: bool = True,
+    rollout=None,
 ):
     """Mixture NLL per player at horizon ``(h_idx + 1) * 0.1`` s under each mode's rolled-out Gaussian (the intent
     noise carried through the kinematics), plus the L1 velocity term and the distance of the probability-weighted
@@ -361,12 +463,10 @@ def horizon_loss(
     applies ``EVENT_WEIGHT`` to event windows and ``INVOLVED_WEIGHT`` to involved players."""
     b = len(h_idx)
     rows = torch.arange(b, device=h_idx.device)
-    h = (h_idx + 1).float() / HZ
-    n_steps = int(round(float(h.max()) / DT))
-    logp, ps, vs, _ = predict(net, w, vis, n_steps, reaction)
-    step = torch.round(h / DT).long()
-    mu, (ca, cb, cc) = rollout_gaussian(ps[step, rows])  # (B, M, N, 2), (B, M, N) each
-    v_pred = vs[step, rows][:, :, 0]
+    step = torch.round((h_idx + 1).float() / HZ / DT).long()
+    logp, ps, vs, _ = predict(net, w, vis, step, reaction, rollout)
+    mu, (ca, cb, cc) = rollout_gaussian(ps)  # (B, M, N, 2), (B, M, N) each
+    v_pred = vs[:, :, 0]
     real = w.pos + w.target[rows, :, h_idx]
     prev_h = torch.clamp(h_idx - 1, min=0)
     prev = torch.where((h_idx > 0)[:, None, None], w.pos + w.target[rows, :, prev_h], w.pos)
@@ -398,7 +498,7 @@ def horizon_loss(
     return total, nll.detach() * has, mu.detach(), logp.detach(), real, valid
 
 
-def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int = 0) -> dict:
+def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int = 0, rollout=None) -> dict:
     """Inner-validation scores at horizons 1, 2, 3 and 4 s: mixture NLL per player, and the displacement error of
     the most likely mode against static and constant-velocity baselines (detected players only)."""
     net.eval()
@@ -411,7 +511,7 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
                 part = w.take(slice(lo, lo + batch))
                 h_idx = torch.full((len(part),), idx, device=part.pos.device)
                 _, nll, mu, logp, real, valid = horizon_loss(
-                    net, part, h_idx, vis, reaction, False, 0.0, weighted=False
+                    net, part, h_idx, vis, reaction, False, 0.0, weighted=False, rollout=rollout
                 )
                 top = mu[torch.arange(len(part)), logp.argmax(-1)]
                 err = torch.linalg.norm(top - real, dim=-1)
@@ -436,10 +536,32 @@ def evaluate(net, w: Windows, vis, reaction: float, batch: int = 1024, seed: int
     return out
 
 
+def clipped_step(opt: torch.optim.Optimizer, params, max_norm: float = 1.0) -> bool:
+    """Clip the gradients to total norm ``max_norm`` and step, unless the norm is not finite: then the step is
+    skipped (clipping by an infinite norm would zero every gradient, and a NaN would reach the weights). Whether it
+    stepped; reading the norm waits for the device."""
+    params = list(params)
+    norm = torch.nn.utils.clip_grad_norm_(params, max_norm)
+    if not torch.isfinite(norm):
+        return False
+    opt.step()
+    return True
+
+
+def epoch_order(n_windows: int, stride: int, epoch: int, device) -> torch.Tensor:
+    """The shuffled windows of one epoch: every ``stride``-th window (frame order within a match) from offset
+    ``epoch % stride``, so ``stride`` epochs together use each window once."""
+    sweep = torch.arange(epoch % stride, n_windows, stride, device=device)
+    return sweep[torch.randperm(len(sweep), device=device)]
+
+
 def train(args) -> None:
     device = torch.device(args.device)
     torch.manual_seed(args.seed)
-    config = dict(DEFAULT_CONFIG, tau_obs=args.tau_obs, history=args.history, width=args.width, ff=4 * args.width)
+    config = dict(
+        DEFAULT_CONFIG, tau_obs=args.tau_obs, history=args.history, width=args.width, ff=4 * args.width,
+        run_through=args.run_through, kinematics=args.kinematics,
+    )  # fmt: skip
     vis_np = knot_visibility(np.arange(N_PATH) * PATH_DT, args.tau_obs)
     n_path = int(np.flatnonzero(vis_np.any(axis=0)).max()) + 1
     vis = torch.from_numpy(vis_np[:, :n_path]).to(device)
@@ -461,35 +583,38 @@ def train(args) -> None:
     net = net.to(device)
     n_params = sum(p.numel() for p in net.parameters())
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
-    steps_per_epoch = max(1, min(len(tr), args.epoch_size) // args.batch)
+    steps_per_epoch = max(1, min(-(-len(tr) // args.stride), args.epoch_size) // args.batch)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs * steps_per_epoch)
+    rollout = compiled_step() if args.compile in ("step", "all") else None
+    fwd = torch.compile(net, dynamic=False) if args.compile == "all" else net
     best, best_state, bad_epochs, history = float("inf"), None, 0, []
     start = time.time()
     for epoch in range(args.epochs):
-        perm = torch.randperm(len(tr), device=device)[: steps_per_epoch * args.batch]
-        losses = []
+        perm = epoch_order(len(tr), args.stride, epoch, device)[: steps_per_epoch * args.batch]
+        loss_sum, skipped = torch.zeros((), device=device), 0
         for s in range(steps_per_epoch):
             idx = perm[s * args.batch : (s + 1) * args.batch]
             batch = mirror_batch(tr.take(idx), torch.rand(len(idx), device=device) < 0.5)
             h_idx = torch.randint(1, N_FUTURE, (len(idx),), device=device)
             loss, *_ = horizon_loss(
-                net, batch, h_idx, vis, args.reaction, epoch < args.wta_epochs, args.vel_weight, args.mean_weight
-            )
+                fwd, batch, h_idx, vis, args.reaction, epoch < args.wta_epochs, args.vel_weight, args.mean_weight,
+                rollout=rollout,
+            )  # fmt: skip
             opt.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
-            opt.step()
+            skipped += not clipped_step(opt, net.parameters())
             sched.step()
-            losses.append(float(loss.detach()))
-        scores = evaluate(net, va, vis, args.reaction)
-        events = evaluate(net, va_event, vis, args.reaction)
+            loss_sum += loss.detach()
+        scores = evaluate(net, va, vis, args.reaction, rollout=rollout)
+        events = evaluate(net, va_event, vis, args.reaction, rollout=rollout)
         nll = float(np.mean([v["nll_per_player"] for v in scores.values()]))
         fde13 = float(np.mean([scores[h]["fde_model_mean"] for h in ("1s", "2s", "3s")]))
         event13 = float(np.mean([events[h]["fde_model"] for h in ("1s", "2s", "3s")]))
         val = {"nll": nll, "fde": fde13, "event": event13}[args.select]
         history.append({
-            "epoch": epoch, "train_loss": float(np.mean(losses)), "val_nll": nll, "fde_2s": scores["2s"]["fde_model"],
-            "fde_mean_1_3s": fde13, "event_fde_mode_1_3s": event13, "minutes": (time.time() - start) / 60,
+            "epoch": epoch, "train_loss": float(loss_sum) / steps_per_epoch, "val_nll": nll, "fde_2s": scores["2s"]["fde_model"],
+            "fde_mean_1_3s": fde13, "event_fde_mode_1_3s": event13, "skipped_steps": skipped,
+            "minutes": (time.time() - start) / 60,
         })  # fmt: skip
         _say(json.dumps(history[-1]))
         if val < best - 1e-4 and epoch >= args.wta_epochs:
@@ -541,6 +666,8 @@ def train(args) -> None:
                 "patience",
                 "seed",
                 "tau_obs",
+                "stride",
+                "compile",
             )
         },  # fmt: skip
         "minutes": (time.time() - start) / 60,
@@ -564,6 +691,15 @@ def main() -> None:
     t.add_argument("--tau-obs", type=float, default=DEFAULT_CONFIG["tau_obs"])
     t.add_argument("--history", type=int, choices=(0, 1), default=1, help="add each player's last-second displacement")
     t.add_argument("--width", type=int, default=DEFAULT_CONFIG["width"])
+    t.add_argument(
+        "--run-through", type=int, choices=(0, 1), default=0, help="run through the knot goals before the last one"
+    )
+    t.add_argument(
+        "--kinematics",
+        choices=("euler", "closed"),
+        default=KINEMATICS_DEFAULT,
+        help="the stepped law or its closed form (movement.closed_form, no 80-step loop)",
+    )
     t.add_argument("--with-2019", action="store_true", help="train on the SkillCorner 2019/20 matches too")
     t.add_argument("--reaction", type=float, default=0.0)
     t.add_argument("--lr", type=float, default=3e-4)
@@ -583,6 +719,11 @@ def main() -> None:
     )
     t.add_argument("--patience", type=int, default=3)
     t.add_argument("--seed", type=int, default=0)
+    t.add_argument(
+        "--compile", choices=("none", "step", "all"), default="none",
+        help="compile the rollout step (the same numbers) or also the network (fp32 rounding differs)",
+    )  # fmt: skip
+    t.add_argument("--stride", type=int, default=1, help="epoch e trains on every stride-th window from e % stride")
     t.add_argument("--val-limit", type=int, default=0)
     t.add_argument("--train", nargs="*")
     t.add_argument("--val", nargs="*")

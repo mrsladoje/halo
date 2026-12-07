@@ -1,11 +1,15 @@
 """The movement model's training loss and its covariance: an empty horizon and an undetected velocity end add
 nothing, event windows and involved players weigh more, and the predicted covariance is the intent noise carried
-through the kinematics (after the chase overrides at inference), not the intent spread itself."""
+through the kinematics (after the chase overrides at inference), not the intent spread itself, times the fitted
+per-horizon scale."""
+
+import json
 
 import numpy as np
 import pytest
 import torch
 
+from halo_sport.fit_movement_spread import fit_scale
 from halo_sport.kscev import EngineConstants, Scene, Team
 from halo_sport.movement import (
     DEFAULT_CONFIG,
@@ -16,13 +20,25 @@ from halo_sport.movement import (
     PLAYER_FEATURES,
     BallPath,
     Contest,
+    CovarianceScale,
     MovementModel,
     Network,
+    file_sha256,
     knot_visibility,
     random_weights,
 )
 from halo_sport.movement_data import N_FUTURE, N_TOKENS
-from halo_sport.train_movement import EVENT_WEIGHT, TorchNet, Windows, horizon_loss, rollout_gaussian
+from halo_sport.train_movement import (
+    EVENT_WEIGHT,
+    TorchNet,
+    Windows,
+    clipped_step,
+    epoch_order,
+    horizon_loss,
+    rollout_gaussian,
+    torch_rollout,
+    torch_rollout_at,
+)
 from halo_sport.validate_movement import COVERAGE_NOMINAL, inside_two_sigma, simulated_covariance
 
 CONSTS = EngineConstants(reaction=0.0)
@@ -68,6 +84,62 @@ def _loss(net, w, vis, h: int, wta: bool = True, vel: float = 0.1, **kw) -> floa
     with torch.no_grad():
         total, *_ = horizon_loss(net, w, torch.full((len(w),), h), vis, 0.0, wta, vel, **kw)
     return float(total)
+
+
+@pytest.mark.parametrize(("run_through", "reaction", "shapes"), [(False, 0.0, 0), (True, 0.0, 0), (True, 0.3, 3)])
+def test_the_rollout_read_at_each_window_step_is_the_full_rollout_there(run_through, reaction, shapes):
+    """Each window's positions, velocities and gradients equal the full rollout's at that window's own step, in any
+    batch order, also with the row count rounded to a few sizes."""
+    g = torch.Generator().manual_seed(3)
+    b, n_knots = 7, 6
+    steps = torch.tensor([5, 0, 80, 23, 5, 61, 1])
+    pos = torch.rand(b, 3, 4, 2, generator=g, dtype=torch.float64) * 50
+    vel = torch.randn(b, 3, 4, 2, generator=g, dtype=torch.float64) * 3
+    goals = (pos + torch.randn(n_knots, b, 3, 4, 2, generator=g, dtype=torch.float64) * 8).requires_grad_()
+    effort = (0.3 + 0.7 * torch.rand(n_knots, b, 3, 4, generator=g, dtype=torch.float64)).requires_grad_()
+    kin = 3.0 + 5.0 * torch.rand(b, 1, 4, 3, generator=g, dtype=torch.float64)
+    chase = torch.rand(b, 3, 4, generator=g) < 0.2
+    args = (pos, vel, goals, effort, kin[..., 0], kin[..., 1], kin[..., 2], chase)
+    ps, vs = torch_rollout(*args, 80, reaction, run_through)
+    rows = torch.arange(b)
+    want_p, want_v = ps[steps, rows], vs[steps, rows]
+    got_p, got_v = torch_rollout_at(*args, steps, reaction, run_through, shapes=shapes)
+    torch.testing.assert_close(got_p, want_p, rtol=0, atol=0)
+    torch.testing.assert_close(got_v, want_v, rtol=0, atol=0)
+    weights = torch.randn(want_p.shape, generator=g, dtype=torch.float64)
+    want = torch.autograd.grad((want_p * weights).sum() + want_v.sum(), (goals, effort))
+    got = torch.autograd.grad((got_p * weights).sum() + got_v.sum(), (goals, effort))
+    for a, c in zip(got, want, strict=True):
+        torch.testing.assert_close(a, c, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan")])
+def test_a_step_with_a_non_finite_gradient_norm_is_skipped(bad):
+    """A non-finite gradient leaves the weights and the optimizer state as they were; a finite one is clipped to norm
+    1 and applied."""
+    w = torch.nn.Parameter(torch.tensor([1.0, 2.0]))
+    opt = torch.optim.SGD([w], lr=1.0)
+    w.grad = torch.tensor([bad, 0.5])
+    assert not clipped_step(opt, [w])
+    torch.testing.assert_close(w.detach(), torch.tensor([1.0, 2.0]))
+    w.grad = torch.tensor([3.0, 4.0])
+    assert clipped_step(opt, [w])
+    torch.testing.assert_close(w.detach(), torch.tensor([1.0 - 0.6, 2.0 - 0.8]))
+
+
+def test_stride_epochs_split_the_windows_into_spaced_sweeps():
+    """``stride`` consecutive epochs use every window once, each epoch windows ``stride`` apart; stride 1 is the plain
+    shuffle."""
+    seen = []
+    for epoch in range(4):
+        order = epoch_order(103, 4, epoch, "cpu")
+        assert set(np.diff(np.sort(order.numpy()))) == {4}
+        seen.append(order)
+    assert sorted(torch.cat(seen).tolist()) == list(range(103))
+    torch.manual_seed(7)
+    plain = torch.randperm(103)
+    torch.manual_seed(7)
+    torch.testing.assert_close(epoch_order(103, 1, 5, "cpu"), plain)
 
 
 @pytest.mark.parametrize("wta", [True, False])
@@ -190,3 +262,39 @@ def test_two_sigma_coverage_of_gaussian_samples_is_nominal():
     mean, sim = simulated_covariance(draws)
     np.testing.assert_allclose(sim, np.broadcast_to(cov + OBS_NOISE**2 * np.eye(2), sim.shape), atol=0.15)
     np.testing.assert_allclose(mean, 0.0, atol=0.1)
+
+
+def test_the_covariance_scale_multiplies_the_covariance_and_leaves_the_positions():
+    net = Network(random_weights(DEFAULT_CONFIG, seed=3), DEFAULT_CONFIG)
+    scale = CovarianceScale(np.array([1.0, 3.0]), np.array([0.5, 2.0]))
+    scene = _scene(9)
+    plain = MovementModel(net, CONSTS).futures(scene, [_path(scene)], covariance=True)[0]
+    scaled = MovementModel(net, CONSTS, scale).futures(scene, [_path(scene)], covariance=True)[0]
+    for t, factor in ((0.5, 0.5), (2.0, 1.25), (4.0, 2.0)):  # constant outside the knots, linear between them
+        np.testing.assert_allclose(scaled.covariance(t), factor * plain.covariance(t), rtol=1e-12)
+        np.testing.assert_array_equal(scaled.at(t).attackers.pos, plain.at(t).attackers.pos)
+        np.testing.assert_array_equal(scaled.at(t).defenders.pos, plain.at(t).defenders.pos)
+
+
+def test_a_spread_fitted_for_other_weights_is_refused(tmp_path):
+    weights = tmp_path / "w.npz"
+    np.savez(weights, config=json.dumps(DEFAULT_CONFIG), **random_weights(DEFAULT_CONFIG, seed=3))
+    spread = tmp_path / "spread.json"
+    spread.write_text(json.dumps({"weights_sha256": file_sha256(weights), "times": [1.0, 2.0], "scale": [0.8, 1.1]}))
+    model = MovementModel.load(weights, CONSTS, spread)
+    assert model.covariance_scale.at(1.5) == pytest.approx(0.95)
+    assert MovementModel.load(weights, CONSTS, None).covariance_scale is None
+    spread.write_text(json.dumps({"weights_sha256": "0" * 64, "times": [1.0], "scale": [1.0]}))
+    with pytest.raises(ValueError, match="fitted for weights"):
+        MovementModel.load(weights, CONSTS, spread)
+
+
+def test_the_fitted_scale_puts_the_nominal_share_inside_two_sigma():
+    rng = np.random.default_rng(0)
+    a = np.array([[2.0, 0.0], [1.0, 0.5]])
+    cov = a @ a.T
+    real = rng.normal(size=(40000, 2)) @ a.T * np.sqrt(3.0)  # the real spread is 3 times the reported covariance
+    m2 = np.einsum("ni,ij,nj->n", real, np.linalg.inv(cov), real)
+    c = fit_scale(m2)
+    assert c == pytest.approx(3.0, rel=0.03)
+    assert np.mean(m2 / c <= 4.0) == pytest.approx(COVERAGE_NOMINAL, abs=1e-3)

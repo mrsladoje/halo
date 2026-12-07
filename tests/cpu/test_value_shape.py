@@ -8,7 +8,20 @@ import pytest
 
 from halo_sport import oracle
 from halo_sport import tracking_data as td
-from halo_sport.fit_value_shape import SAMPLES, engine_constants, fit_shape, load_samples, real_scene, sample_event
+from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES
+from halo_sport.decision import movement_draw
+from halo_sport.fit_value_shape import (
+    SAMPLES,
+    engine_constants,
+    event_seed,
+    fit_shape,
+    label_future,
+    load_samples,
+    real_scene,
+    sample_event,
+)
+from halo_sport.kscev import SAMPLE_TIMES, Engine, Option
+from halo_sport.movement import WEIGHTS, MovementModel, PassFutures
 
 
 def test_planted_shape_is_recovered():
@@ -79,5 +92,40 @@ def test_contest_players_are_picked_live_not_from_the_real_taker():
         moved = real_scene(replace(ev, taker=int(other)), consts, kin)
         assert moved.contest == rs.contest
         assert moved.taker != rs.taker
+        checked += 1
+    assert checked >= 3
+
+
+@pytest.mark.skipif(not SAMPLES.exists() or not WEIGHTS.exists(), reason="oracle samples or movement weights missing")
+def test_the_value_shape_futures_are_the_ones_label_generation_builds():
+    """The engine labelling the real pass with a drawn learned future sees the same players at the arrival as the
+    value-shape fit, and another seed draws another future."""
+    consts, kin = engine_constants()
+    samples = load_samples()
+    checked = 0
+    for s in samples[::700][:6]:
+        ev = sample_event(s)
+        rs = real_scene(ev, consts, kin)
+        if rs is None:
+            continue
+        seed = event_seed(ev)
+        mine = label_future("learned", rs, consts, seed)
+        model = MovementModel.load(consts=consts)
+        draw = movement_draw(rs.scene, np.random.default_rng(seed))
+        seen = []
+        futures = PassFutures(model, consts, rs.context, draw)
+
+        def keep(scene, plans, futures=futures, seen=seen):
+            out = futures(scene, plans)
+            seen.extend(zip(plans, out, strict=True))
+            return out
+
+        Engine(consts, futures=keep).label(rs.scene, [Option(t, tuple(rs.point)) for t in GROUND_TYPES + HIGH_TYPES])
+        twin = next(f for p, f in seen if p.receiver == rs.plan.receiver and p.arrival == rs.plan.arrival
+                    and np.allclose(p.path, rs.plan.path))  # fmt: skip
+        t = float(SAMPLE_TIMES[rs.plan.arrival])
+        np.testing.assert_allclose(mine.at(t).defenders.pos, twin.at(t).defenders.pos, atol=1e-9)
+        other = label_future("learned", rs, consts, seed + 1)
+        assert not np.allclose(other.at(t).defenders.pos, mine.at(t).defenders.pos)
         checked += 1
     assert checked >= 3

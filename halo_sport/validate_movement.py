@@ -4,11 +4,11 @@ matches only.
 
 ``model`` is the most likely mode (what ``at(t)`` returns); ``model_mean`` the probability-weighted mean of the modes.
 FDE averages the error at every 0.1 s horizon inside a band; ADE at ``H`` averages it over 0.1 s to ``H``.
-Coverage at 1-4 s is the share of detected players whose real position lies inside the 2-sigma ellipse (nominal
+Coverage at 1-4 s (after the fitted ``CovarianceScale`` unless ``--spread none``) is the share of detected players whose real position lies inside the 2-sigma ellipse (nominal
 ``COVERAGE_NOMINAL``), for the reported covariance and for the covariance of ``N_DRAWS`` simulated draws plus the
 tracking noise.
 
-    python -m halo_sport.validate_movement [--workers 6] [--step 1.0] [--out cache/movement/inner_validation.json]
+    python -m halo_sport.validate_movement [--workers 6] [--step 1.0] [--spread none] [--out ...]
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from halo_sport.kscev import EngineConstants
-from halo_sport.movement import DT, OBS_NOISE, WEIGHTS, CalibratedPhysics, Draw, MovementModel, prefetch
+from halo_sport.movement import DT, OBS_NOISE, SPREAD, WEIGHTS, CalibratedPhysics, Draw, MovementModel, prefetch
 from halo_sport.movement_data import HZ, N_FUTURE, OUT_DIR, VAL_MATCHES, MatchState, anchor_window, anchors, load_match
 
 TIMES = np.arange(1, N_FUTURE + 1) / HZ
@@ -39,10 +39,15 @@ def _stack(scene) -> np.ndarray:
     return np.concatenate([scene.attackers.pos, scene.defenders.pos])
 
 
+def mahalanobis_sq(real: np.ndarray, centre: np.ndarray, cov: np.ndarray) -> np.ndarray:
+    """Squared Mahalanobis distance of each ``real (n, 2)`` from ``centre`` under ``cov (n, 2, 2)``."""
+    r = real - centre
+    return np.einsum("ni,nij,nj->n", r, np.linalg.inv(cov), r)
+
+
 def inside_two_sigma(real: np.ndarray, centre: np.ndarray, cov: np.ndarray) -> np.ndarray:
     """Whether each ``real (n, 2)`` lies within Mahalanobis distance 2 of ``centre`` under ``cov (n, 2, 2)``."""
-    r = real - centre
-    return np.einsum("ni,nij,nj->n", r, np.linalg.inv(cov), r) <= 4.0
+    return mahalanobis_sq(real, centre, cov) <= 4.0
 
 
 def simulated_covariance(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -54,9 +59,9 @@ def simulated_covariance(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def _errors(job) -> dict:
     """Summed error ``(sources, roles, steps)`` and count ``(roles, steps)`` over the detected players of the anchors."""
-    match, frames, weights, reaction = job
+    match, frames, weights, reaction, spread = job
     consts = EngineConstants(reaction=reaction)
-    model = MovementModel.load(Path(weights), consts=consts)
+    model = MovementModel.load(Path(weights), consts=consts, spread=spread and Path(spread))
     physics = CalibratedPhysics.load()
     ms = MatchState.build(load_match(match))
     sums = np.zeros((len(SOURCES), len(ROLES), N_FUTURE))
@@ -86,7 +91,7 @@ def _errors(job) -> dict:
         for c, t in enumerate(COVERAGE_TIMES):
             j = int(round(t * HZ)) - 1
             m = w.tmask[j]
-            inside_rep = inside_two_sigma(real[j], fut_m.raw(t)[0], fut_m.covariance(t))
+            inside_rep = inside_two_sigma(real[j], _stack(fut_m.at(t)), fut_m.covariance(t))
             mean, cov = simulated_covariance(np.stack([f.raw(t)[0] for f in sampled]))
             inside_sim = inside_two_sigma(real[j], mean, cov)
             covered[0, c] += inside_rep[m].sum()
@@ -123,25 +128,35 @@ def _scores(sums: np.ndarray, count: np.ndarray) -> dict:
     return out
 
 
+def inner_anchor_chunks(step: float, n_chunks: int) -> list[tuple[str, str, np.ndarray]]:
+    """``(match, kind, frames)`` chunks of the inner-validation anchors: every kick, and every ``step`` s otherwise."""
+    out = []
+    for match in VAL_MATCHES:
+        frames, is_kick = anchors(MatchState.build(load_match(match)))
+        every = frames % int(round(step * HZ)) == 0
+        for kind, sel in (("kick", is_kick), ("regular", every & ~is_kick)):
+            out += [(match, kind, chunk) for chunk in np.array_split(frames[sel], max(1, n_chunks))]
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--step", type=float, default=1.0, help="s between regular anchors (kicks are always used)")
     ap.add_argument("--weights", default=str(WEIGHTS))
     ap.add_argument("--reaction", type=float, default=0.0)
+    ap.add_argument(
+        "--spread", default=str(SPREAD), help="the fitted covariance scale, or none for the raw covariance"
+    )
     ap.add_argument("--out", default=str(OUT_DIR / "inner_validation.json"))
     args = ap.parse_args()
-    jobs, kinds = [], []
-    for match in VAL_MATCHES:
-        frames, is_kick = anchors(MatchState.build(load_match(match)))
-        every = frames % int(round(args.step * HZ)) == 0
-        for kind, sel in (("kick", is_kick), ("regular", every & ~is_kick)):
-            for chunk in np.array_split(frames[sel], max(1, 2 * args.workers)):
-                jobs.append((match, chunk, args.weights, args.reaction))
-                kinds.append(kind)
+    spread = None if args.spread == "none" else args.spread
+    chunks = inner_anchor_chunks(args.step, 2 * args.workers)
+    jobs = [(match, chunk, args.weights, args.reaction, spread) for match, _, chunk in chunks]
+    kinds = [kind for _, kind, _ in chunks]
     with ProcessPoolExecutor(args.workers) as ex:
         parts = list(ex.map(_errors, jobs))
-    report = {"matches": list(VAL_MATCHES), "weights": args.weights, "step_s": args.step}
+    report = {"matches": list(VAL_MATCHES), "weights": args.weights, "spread": spread, "step_s": args.step}
     for kind in ("kick", "all"):
         chosen = [p for p, k in zip(parts, kinds, strict=True) if kind in ("all", k)]
         sums = np.sum([p["sums"] for p in chosen], axis=0)
