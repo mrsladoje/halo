@@ -50,6 +50,7 @@ from halo_sport.kscev import (
     pitch_control_disc,
     place_paths,
     reach_time,
+    reach_time_lower_bound,
     reach_time_pairs,
     shot_node_path,
     simulate_reach_time,
@@ -195,6 +196,19 @@ def test_each_stepped_row_ends_with_the_state_it_gets_alone():
             np.testing.assert_allclose(got, want, rtol=0, atol=1e-9)
         assert np.isnan(batch[0]).any() if handoff else np.isinf(batch[0]).any()
         assert (batch[0] == 0.0).any()
+
+
+def test_the_reach_time_lower_bound_never_exceeds_the_reach_time_on_a_grid_of_points():
+    """``_reach_where_relevant`` skips the exact reach time where this bound already rules a player out, so a bound
+    above the true time (a wrong axis or shape) would change labels."""
+    rng = np.random.default_rng(5)
+    team = Team.build(rng.uniform(0, 100, (11, 2)), rng.uniform(-9, 9, (11, 2)))
+    points = rng.uniform(0, 100, (6, 9, 2))
+    bound = reach_time_lower_bound(team, points, 0.3)
+    exact = reach_time(team, points, 0.3)
+    assert bound.shape == exact.shape == (11, 6, 9)
+    assert (bound <= exact + 1e-9).all()
+    assert (bound > 0.3).all()
 
 
 def test_closed_form_reach_time_matches_the_step_simulation():

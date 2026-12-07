@@ -431,7 +431,7 @@ def simulate_steps(
             out[active[leave]] = np.nan
             left_at[active[leave]] = t
             stop |= leave
-        if stop.any():
+        if np.count_nonzero(stop):
             gone = active[stop]
             here[gone, 0], here[gone, 1], v[gone, 0], v[gone, 1] = px[stop], py[stop], vx[stop], vy[stop]
             keep = ~stop
@@ -450,12 +450,12 @@ def simulate_steps(
         vy = np.where(braking, vy - by / bad_floor * cut, uy * run)
         # Closest approach to the target along this step's segment.
         mx, my = vx * dt, vy * dt
-        frac = np.clip((dx * mx + dy * my) / np.maximum(mx * mx + my * my, 1e-24), 0.0, 1.0)
+        frac = np.minimum(np.maximum((dx * mx + dy * my) / np.maximum(mx * mx + my * my, 1e-24), 0.0), 1.0)
         ex, ey = dx - mx * frac, dy - my * frac
         arrive = np.sqrt(ex * ex + ey * ey) <= radius
         out[active[arrive]] = t + frac[arrive] * dt
         px, py = px + mx, py + my
-        if arrive.any():
+        if np.count_nonzero(arrive):
             gone = active[arrive]
             here[gone, 0], here[gone, 1], v[gone, 0], v[gone, 1] = px[arrive], py[arrive], vx[arrive], vy[arrive]
             keep = ~arrive
@@ -571,10 +571,8 @@ def reach_time_lower_bound(team: Team, points: np.ndarray, reaction: float) -> n
     """A cheap lower bound of ``reach_time``: straight-line distance after the reaction drift at the faster of the
     player's top speed and his current speed."""
     start = team.pos + team.vel * reaction
-    dist = np.linalg.norm(
-        np.asarray(points)[None] - start.reshape((len(team),) + (1,) * (points.ndim - 1) + (2,)), axis=-1
-    )
-    fastest = np.maximum(team.top_speed, np.linalg.norm(team.vel, axis=1))
+    dist = _norm(np.asarray(points)[None] - start.reshape((len(team),) + (1,) * (points.ndim - 1) + (2,)))
+    fastest = np.maximum(team.top_speed, _norm(team.vel))
     return reaction + dist / fastest.reshape((len(team),) + (1,) * (points.ndim - 1))
 
 
