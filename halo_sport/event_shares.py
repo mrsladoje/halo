@@ -169,7 +169,7 @@ def measured_contact(track: td.Tracking, f: int, team: int, sign: int) -> tuple[
     """``clearance_features`` of a reach by ``team`` at frame ``f``, its opponents attacking with ``sign``."""
     ball = track.ball[f]
     x, y = _turned(ball[:2], sign)
-    them = (track.team != team) & np.isfinite(track.pos[f, :, 0])
+    them = (track.team != team) & (track.team >= 0) & np.isfinite(track.pos[f, :, 0])
     nearest = float(np.linalg.norm(track.pos[f, them] - ball[:2], axis=1).min()) if them.any() else np.inf
     row = clearance_features(np.array([x]), np.array([y]), np.array([ball[2]]), np.array([nearest]))[0]
     return tuple(float(v) for v in row)
