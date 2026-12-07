@@ -48,6 +48,6 @@ def test_the_fitted_shot_model_falls_smoothly_with_distance():
         rows = [r[ball] for r in fs.sanity_curve(consts)]
         p = np.array([r["p"] for r in rows])
         off = np.array([r["off_target"] for r in rows])
-        assert np.all(np.diff(p) < 0) and p[-1] > 1e-3
+        assert np.all(np.diff(p) < 0) and p[-1] > fs.SANITY_MIN_P
         assert p[0] > 0.30 and p[-1] < 0.10
         assert np.all(np.diff(off) > 0)

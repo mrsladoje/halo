@@ -191,12 +191,22 @@ def apply_beta_map(p: np.ndarray, mapping: tuple[float, float, float]) -> np.nda
     return np.where(p <= 0, 0.0, np.where(p >= 1, 1.0, out))
 
 
-def two_fold(fit, predict, x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Out-of-fold predictions ``predict(x, fit(x, y))`` over two interleaved folds."""
-    half = np.arange(len(y)) % 2 == 0
+def match_folds(groups) -> np.ndarray:
+    """Fold 0 or 1 per row: the sorted distinct ``groups`` (match ids) alternate between the folds, so no match is on
+    both sides. Raises when there are fewer than two groups."""
+    groups = np.asarray(groups)
+    names = np.unique(groups)
+    if len(names) < 2:
+        raise ValueError(f"two folds by match need at least two matches, got {len(names)}")
+    return np.searchsorted(names, groups) % 2
+
+
+def two_fold(fit, predict, x: np.ndarray, y: np.ndarray, groups) -> np.ndarray:
+    """Out-of-fold predictions ``predict(x, fit(x, y))`` over two folds by match (``match_folds``)."""
+    fold = match_folds(groups)
     out = np.zeros(len(y))
-    out[half] = predict(x[half], fit(x[~half], y[~half]))
-    out[~half] = predict(x[~half], fit(x[half], y[half]))
+    for k in (0, 1):
+        out[fold == k] = predict(x[fold == k], fit(x[fold != k], y[fold != k]))
     return out
 
 

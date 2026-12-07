@@ -149,6 +149,7 @@ def main() -> None:
     calib = load_passes(td.SC_CALIBRATION)
     dev = load_passes(td.SC_DEVELOPMENT)
     y_cal = np.array([p.completed for p in calib], float)
+    cal_matches = np.array([p.match_id for p in calib])
     y_dev = np.array([p.completed for p in dev], float)
     _say(f"passes: calibration {len(calib)} ({y_cal.mean():.3f} completed), development {len(dev)}")
 
@@ -162,7 +163,7 @@ def main() -> None:
                 np.array(list(ex.map(fn, calib, chunksize=64))),
                 np.array(list(ex.map(fn, dev, chunksize=64))),
             )
-            oof = two_fold(fit_logistic, lambda x, m: m.predict(x), feats[played][0], y_cal)
+            oof = two_fold(fit_logistic, lambda x, m: m.predict(x), feats[played][0], y_cal, cal_matches)
             xpass_cv["played_aim" if played else "lead_aim"] = {"brier": brier(oof, y_cal), "auc": auc(oof, y_cal)}
     xpass_played = xpass_cv["played_aim"]["brier"] < xpass_cv["lead_aim"]["brier"]
     x_cal, x_dev = feats[xpass_played]
@@ -176,7 +177,7 @@ def main() -> None:
     for reaction in REACTIONS:
         for scale in TIMING_SCALES:
             p = engine_ps(calib, EngineConstants(reaction=reaction, timing_scale=scale), kin, args.workers)
-            oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal)
+            oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal, cal_matches)
             grid.append(
                 {
                     "reaction": reaction,
@@ -196,7 +197,7 @@ def main() -> None:
             reaction=best["reaction"], timing_scale=best["timing_scale"], offside_tolerance=tolerance
         )
         p = engine_ps(calib, consts, kin, args.workers)
-        oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal)
+        oof = two_fold(fit_beta_map, apply_beta_map, p, y_cal, cal_matches)
         grid.append(
             {
                 **best,
