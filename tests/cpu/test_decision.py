@@ -246,3 +246,21 @@ def test_a_remembered_player_shows_his_scan_and_a_radius_he_cannot_outrun():
             assert (p.x, p.y) == (round(scan[0], 1), round(scan[1], 1))
             assert p.pos_err == round(1.5 * PerceptionConstants().memory_top_speed, 1)
     assert perceive(remembered, np.random.default_rng(2)) == perceive(elsewhere, np.random.default_rng(2))
+
+
+def test_an_option_impossible_in_one_hidden_sample_marks_its_key_infeasible():
+    class Stub:
+        futures = None
+        calls = 0
+
+        def label(self, scene, options):
+            Stub.calls += 1
+            ok = Stub.calls != 3
+            return [OptionLabel(0.5, 2.0, 1.0, 0.5, False, ok) if k == 0 else OptionLabel(0.5, 1.0, 1.0, 0.0, False, True)
+                    for k in range(len(options))]  # fmt: skip
+
+    frame = _frame()
+    perception = perceive(frame, np.random.default_rng(0))
+    keys = answer_key(perception, [Option("ground", (60.0, 30.0)), Option("ground", (55.0, 40.0))], Stub(),
+                      np.random.default_rng(1), PerceptionConstants(key_samples=4))  # fmt: skip
+    assert [k.feasible for k in keys] == [False, True]

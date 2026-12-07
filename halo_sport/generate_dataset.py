@@ -265,22 +265,24 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
                     g, g_min, balance_class(keys), band_of(g))  # fmt: skip
 
 
-FILTERS = ("fewer_than_2_options", "g_below_g_min", "class_neither", "engine_answer_not_exact")
+FILTERS = ("fewer_than_2_options", "infeasible_option", "g_below_g_min", "class_neither", "engine_answer_not_exact")
 BALANCE_CAP = "balance_cap"
 
 
 def drop_reason(d: Decision | None) -> str | None:
     """The first generator filter (``FILTERS``, in order) that drops ``d``, or ``None`` when ``d`` passes them all:
-    at least 2 options, ``g >= g_min``, a trap or a safe case, and an engine answer whose printed numbers choose the
+    at least 2 options, every option playable in every hidden-state sample, ``g >= g_min``, a trap or a safe case, and an engine answer whose printed numbers choose the
     true best option."""
     if d is None:
         return FILTERS[0]
-    if d.g < d.g_min:
+    if not all(k.feasible for k in d.keys):
         return FILTERS[1]
-    if d.kind == "neither":
+    if d.g < d.g_min:
         return FILTERS[2]
-    if not engine_answer_is_exact(d.truth()):
+    if d.kind == "neither":
         return FILTERS[3]
+    if not engine_answer_is_exact(d.truth()):
+        return FILTERS[4]
     return None
 
 

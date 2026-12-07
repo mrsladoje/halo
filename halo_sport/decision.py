@@ -255,6 +255,7 @@ class KeyLabel:
     ev: float
     is_shot: bool
     ev_samples: tuple[float, ...] = field(default=(), repr=False)
+    feasible: bool = True  # the engine can play the option in every hidden-state sample
 
 
 def aggregate_samples(p_i, v_i, c_i, is_shot: bool) -> KeyLabel:
@@ -369,22 +370,19 @@ def answer_key(
     keys = []
     for j in range(len(options)):
         labels = [s[j] for s in per_sample]
-        keys.append(
-            aggregate_samples(
-                [lab.p for lab in labels],
-                [lab.v for lab in labels],
-                [lab.c for lab in labels],
-                labels[0].is_shot,
-            )
-        )
+        key = aggregate_samples([lab.p for lab in labels], [lab.v for lab in labels], [lab.c for lab in labels],
+                                labels[0].is_shot)  # fmt: skip
+        # An option the engine cannot play in some sample has no defined outcome there (its label is four zeros):
+        # the key says so, and the generator drops the decision instead of ranking it.
+        keys.append(replace(key, feasible=all(lab.feasible for lab in labels)))
     return keys
 
 
 def decision_gap(keys: list[KeyLabel], antithetic: bool = False, se_mult: float = 3.0) -> tuple[float, float]:
     """``g = (EV_best - EV_second) / (max EV - min EV)`` and its label-noise floor ``g_min`` (PRD §6.4).
 
-    ``g_min`` is the larger of 0.08 and ``se_mult`` (3, Task 1A) x the Monte Carlo standard error of ``EV_best - EV_second`` over the
-    hidden-state samples, as a share of the EV range. Antithetic samples are not independent, so their standard
+    ``g_min`` is the larger of 0.08 and ``se_mult`` (3, Task 1A) x the Monte Carlo standard error of
+    ``EV_best - EV_second`` over the hidden-state samples, as a share of the EV range. Antithetic samples are not independent, so their standard
     error comes from the pair means.
     """
     evs = np.array([k.ev for k in keys])
