@@ -6,6 +6,7 @@ Gate 1a: on every pass in the 3 development matches, the engine's ``P`` for the 
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -188,6 +189,56 @@ def fit_beta_map(p: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
     return float(a), float(b), float(c)
 
 
+def _offset_logistic(z: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> np.ndarray:
+    """Maximum likelihood ``w`` of ``P = sigmoid(offset + z w)`` by Newton's method."""
+    w = np.zeros(z.shape[1])
+    for _ in range(iters):
+        q = 1 / (1 + np.exp(-np.clip(offset + z @ w, -30, 30)))
+        hess = (z * (q * (1 - q))[:, None]).T @ z + 1e-9 * np.eye(z.shape[1])
+        step = np.linalg.solve(hess, z.T @ (y - q))
+        w += step
+        if np.abs(step).max() < 1e-10:
+            break
+    return w
+
+
+def fit_monotone_beta_map(
+    p: np.ndarray, y: np.ndarray, bounds: Sequence[tuple[float, float, float]] = ()
+) -> tuple[float, float, float]:
+    """The maximum likelihood beta map ``(a, b, c)`` with ``a, b >= 0`` (so ``P'`` never falls as ``p`` rises) and,
+    for each ``(q, lo, hi)`` in ``bounds``, ``lo <= P'(q) <= hi``. Exact: the problem is convex and its constraints
+    linear in ``(c, a, b)``, so every set of at most three active constraints is solved and the best feasible kept.
+    Raises when no map meets them."""
+    y = np.asarray(y, float)
+    x = np.column_stack([np.ones(len(y)), _beta_features(p)])
+    rows, rhs = [np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0])], [0.0, 0.0]
+    for q, lo, hi in bounds:
+        f = np.r_[1.0, _beta_features(np.array([q]))[0]]
+        for bound, sign in ((lo, 1.0), (hi, -1.0)):
+            if 0 < bound < 1:
+                rows.append(sign * f)
+                rhs.append(sign * math.log(bound / (1 - bound)))
+    g, h = np.array(rows), np.array(rhs)
+    best, best_nll = None, math.inf
+    for size in range(4):
+        for active in itertools.combinations(range(len(h)), size):
+            a = g[list(active)]
+            if size and np.linalg.matrix_rank(a) < size:
+                continue
+            theta0 = np.linalg.lstsq(a, h[list(active)], rcond=None)[0] if size else np.zeros(3)
+            null = np.linalg.svd(a)[2][size:].T if size else np.eye(3)
+            theta = theta0 + (null @ _offset_logistic(x @ null, x @ theta0, y) if null.shape[1] else 0.0)
+            if np.any(g @ theta < h - 1e-9):
+                continue
+            q = np.clip(1 / (1 + np.exp(-np.clip(x @ theta, -30, 30))), 1e-12, 1 - 1e-12)
+            nll = -float(np.sum(y * np.log(q) + (1 - y) * np.log(1 - q)))
+            if nll < best_nll:
+                best, best_nll = theta, nll
+    if best is None:
+        raise ValueError("no monotone beta map meets the bounds: they ask a higher P' of a lower p")
+    return float(best[1]), float(best[2]), float(best[0])
+
+
 def apply_beta_map(p: np.ndarray, mapping: tuple[float, float, float]) -> np.ndarray:
     a, b, c = mapping
     z = _beta_features(p) @ np.array([a, b]) + c
@@ -196,14 +247,14 @@ def apply_beta_map(p: np.ndarray, mapping: tuple[float, float, float]) -> np.nda
     return np.where(p <= 0, 0.0, np.where(p >= 1, 1.0, out))
 
 
-def match_folds(groups) -> np.ndarray:
-    """Fold 0 or 1 per row: the sorted distinct ``groups`` (match ids) alternate between the folds, so no match is on
-    both sides. Raises when there are fewer than two groups."""
+def match_folds(groups, folds: int = 2) -> np.ndarray:
+    """Fold ``0 .. folds - 1`` per row: the sorted distinct ``groups`` (match ids) take the folds in turn, so no match
+    is on two sides. Raises when there are fewer groups than folds."""
     groups = np.asarray(groups)
     names = np.unique(groups)
-    if len(names) < 2:
-        raise ValueError(f"two folds by match need at least two matches, got {len(names)}")
-    return np.searchsorted(names, groups) % 2
+    if len(names) < max(folds, 2):
+        raise ValueError(f"{folds} folds by match need at least {max(folds, 2)} matches, got {len(names)}")
+    return np.searchsorted(names, groups) % folds
 
 
 def two_fold(fit, predict, x: np.ndarray, y: np.ndarray, groups) -> np.ndarray:

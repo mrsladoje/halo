@@ -4,9 +4,9 @@ shot in the 18 calibration matches, and the fit of the shot constants and the sh
     python -m halo_sport.fit_shots [--fit] [--workers N] [--out DIR]
 
 Without ``--fit`` it reports the check with ``halo_sport/fitted/constants.json``. With ``--fit`` it fits the spread,
-keeper and block constants by maximum likelihood, then the map on shot ``P`` (the family with the lowest log loss
-over two folds by match), writes them under ``shot`` in that file, and reports the check before and after. The
-reported out-of-fold score repeats the whole fit inside two folds by match (``nested_score``).
+keeper and block constants by maximum likelihood, then a monotone beta map on shot ``P``, writes them under ``shot`` in
+that file, and reports the check before and after. The reported out-of-fold score repeats the whole fit inside folds
+by match (``nested_score``) and sets it against the training goal rate on the same folds.
 """
 
 from __future__ import annotations
@@ -24,12 +24,10 @@ import numpy as np
 
 from halo_sport import tracking_data as td
 from halo_sport.calibration import (
-    apply_beta_map,
     brier,
-    fit_beta_map,
     fit_logistic,
+    fit_monotone_beta_map,
     log_loss,
-    logistic_recalibration,
     match_folds,
     two_fold,
 )
@@ -254,7 +252,8 @@ def fit_constants(
     base: EngineConstants, data: ShotSet, pool: ProcessPoolExecutor | None, sweeps: int
 ) -> tuple[EngineConstants, list]:
     """Coordinate search over ``FIT_GRID`` on the foot shots, ``sweeps`` sweeps, among constants that keep
-    ``has_sanity_shape`` and for which some map keeps every sanity bound (``has_sanity_map``); returns the best
+    ``has_sanity_shape`` and whose calibration map keeps every sanity bound (``has_sanity_map``); a coordinate with no
+    such value keeps its value. Returns the best
     constants and the trace ``(name, value, nll)`` of every point tried."""
     foot = [i for i, s in enumerate(data.shots) if not s.header]
     scenes = [data.scenes[i] for i in foot]
@@ -281,8 +280,12 @@ def fit_constants(
             scores = {v: score(replace(best, **{name: v})) for v in values}
             trace += [(sweep, name, v, s) for v, s in scores.items()]
             pick = min(scores, key=scores.get)
+            if math.isinf(scores[pick]):
+                pick = getattr(
+                    best, name
+                )  # no value is feasible here: stay rather than jump to the grid's first value
             best = replace(best, **{name: pick})
-            _say(f"sweep {sweep} {name} = {pick} (nll {scores[pick]:.4f})")
+            _say(f"sweep {sweep} {name} = {pick} (nll {score(best):.4f})")
     return best, trace
 
 
@@ -362,33 +365,6 @@ def sanity_curve(consts: EngineConstants) -> list[dict]:
     return rows
 
 
-def _identity_map(p: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
-    return 1.0, 1.0, 0.0
-
-
-def _shift_map(p: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
-    """The intercept-only map ``sigmoid(logit(p) + c)`` (Newton's method on ``c``)."""
-    q = np.clip(p, 1e-6, 1 - 1e-6)
-    offset = np.log(q / (1 - q))
-    c = 0.0
-    for _ in range(50):
-        m = 1 / (1 + np.exp(-(offset + c)))
-        step = float((m - y).sum() / (m * (1 - m)).sum())
-        c -= step
-        if abs(step) < 1e-12:
-            break
-    return 1.0, 1.0, c
-
-
-def _logistic_map(p: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
-    """``sigmoid(s logit(p) + c)``: the beta map with ``a = b``."""
-    slope, intercept = logistic_recalibration(p, y)
-    return slope, slope, intercept
-
-
-MAP_FAMILIES = {"identity": _identity_map, "shift": _shift_map, "logistic": _logistic_map, "beta": fit_beta_map}
-
-
 def has_sanity_shape(consts: EngineConstants) -> bool:
     """For every shot type, ``P`` of a central, unblocked shot falls with distance and stays above ``SANITY_MIN_P``.
     The calibration map cannot restore this shape, so the constant search keeps to it."""
@@ -412,37 +388,34 @@ def passes_sanity(consts: EngineConstants) -> bool:
     return True
 
 
+def sanity_bounds(consts: EngineConstants) -> list[tuple[float, float, float]]:
+    """The sanity bounds as bounds on the calibration map: per shot type, the raw ``P`` from the nearest distance maps
+    above ``SANITY_CLOSE_P`` and the raw ``P`` from the farthest maps between ``SANITY_MIN_P`` and ``SANITY_FAR_P``."""
+    curve = sanity_curve(replace(consts, shot_p_map=(1.0, 1.0, 0.0)))
+    margin = 1e-6  # the bounds are strict
+    out = []
+    for ball in SHOT_TYPES:
+        out.append((curve[0][ball]["p"], SANITY_CLOSE_P + margin, 1.0))
+        out.append((curve[-1][ball]["p"], SANITY_MIN_P + margin, SANITY_FAR_P - margin))
+    return out
+
+
+def calibrate(raw: np.ndarray, y: np.ndarray, consts: EngineConstants) -> tuple[float, float, float]:
+    """The calibration map on shot ``P``: the maximum likelihood monotone beta map on ``raw`` that keeps the sanity
+    bounds (``sanity_bounds``). Raises when no map keeps them."""
+    mapping = fit_monotone_beta_map(raw, y, sanity_bounds(consts))
+    if not passes_sanity(replace(consts, shot_p_map=mapping)):
+        raise ValueError(f"the calibration map {mapping} breaks the sanity bounds: refit the shot constants")
+    return mapping
+
+
 def has_sanity_map(consts: EngineConstants, raw: np.ndarray, y: np.ndarray) -> bool:
-    """Whether a ``MAP_FAMILIES`` map fitted on ``raw`` is monotone and keeps every sanity bound with ``consts``."""
-    for fit in MAP_FAMILIES.values():
-        mapping = fit(raw, y)
-        if mapping[0] > 0 and mapping[1] > 0 and passes_sanity(replace(consts, shot_p_map=tuple(mapping))):
-            return True
-    return False
-
-
-def calibrate(raw: np.ndarray, y: np.ndarray, groups: np.ndarray, consts: EngineConstants) -> dict:
-    """The calibration map on shot ``P``: of the ``MAP_FAMILIES`` fits that are monotone (both beta slopes positive)
-    and keep the sanity bounds, the one with the lowest out-of-fold log loss over two folds by match. Raises when
-    none does."""
-    families = {}
-    for name, fit in MAP_FAMILIES.items():
-        mapping = fit(raw, y)
-        oof = two_fold(fit, apply_beta_map, raw, y, groups)
-        monotone = mapping[0] > 0 and mapping[1] > 0
-        families[name] = {
-            "map": list(mapping),
-            "log_loss_two_fold": log_loss(oof, y),
-            "brier_two_fold": brier(oof, y),
-            "monotone": bool(monotone),
-            "sanity": bool(monotone and passes_sanity(replace(consts, shot_p_map=tuple(mapping)))),
-            "oof": oof,
-        }
-    eligible = [n for n, f in families.items() if f["sanity"]]
-    if not eligible:
-        raise ValueError("no calibration map is monotone and keeps the sanity bounds: refit the shot constants")
-    pick = min(eligible, key=lambda n: families[n]["log_loss_two_fold"])
-    return {"pick": pick, "map": families[pick]["map"], "oof": families[pick]["oof"], "families": families}
+    """Whether a calibration map (``calibrate``) keeps every sanity bound with ``consts``."""
+    try:
+        calibrate(raw, y, consts)
+    except ValueError:
+        return False
+    return True
 
 
 def report(label: str, consts: EngineConstants, data: ShotSet, pool) -> dict:
@@ -498,36 +471,40 @@ def _subset(data: ShotSet, rows: np.ndarray) -> ShotSet:
     return ShotSet([data.shots[i] for i in rows], [data.scenes[i] for i in rows], data.dropped)
 
 
-def fit_shot_model(start: EngineConstants, data: ShotSet, pool, sweeps: int) -> tuple[EngineConstants, dict, list]:
+def fit_shot_model(start: EngineConstants, data: ShotSet, pool, sweeps: int) -> tuple[EngineConstants, list]:
     """The whole shot fit on ``data``: the constants by coordinate search from ``start`` (identity map), then the
-    map on its foot shots. Returns the constants with the map, the map choice and the search trace."""
+    map on its foot shots. Returns the constants with the map and the search trace."""
     fitted, trace = fit_constants(replace(start, shot_p_map=(1.0, 1.0, 0.0)), data, pool, sweeps)
     raw = outcome_probs(fitted, data.scenes, pool)[:, 0]
     y = np.array([s.goal for s in data.shots], float)
     foot = np.array([not s.header for s in data.shots])
-    groups = np.array([s.match_id for s in data.shots])
-    cal = calibrate(raw[foot], y[foot], groups[foot], fitted)
-    return replace(fitted, shot_p_map=tuple(cal["map"])), cal, trace
+    return replace(fitted, shot_p_map=calibrate(raw[foot], y[foot], fitted)), trace
 
 
-def nested_score(start: EngineConstants, data: ShotSet, pool, sweeps: int) -> dict:
-    """The out-of-fold check of the whole fit: two folds by match; on each, the constants and the map family are
-    chosen on the other fold's matches only, then score its foot shots."""
+def nested_score(start: EngineConstants, data: ShotSet, pool, sweeps: int, folds: int) -> dict:
+    """The out-of-fold check of the whole fit: ``folds`` folds by match; on each, the constants and the map are fitted
+    on the other folds' matches only, then score its foot shots. The baseline forecasts the training foot shots' goal
+    rate on the same folds; ``brier_minus_baseline`` is the paired match-cluster interval of the Brier difference."""
     groups = np.array([s.match_id for s in data.shots])
-    fold = match_folds(groups)
+    fold = match_folds(groups, folds)
     foot = np.array([not s.header for s in data.shots])
+    y = np.array([s.goal for s in data.shots], float)
     oof = np.full(len(data.shots), np.nan)
-    folds = []
-    for k in (0, 1):
+    base = np.full(len(data.shots), np.nan)
+    out = []
+    for k in range(folds):
         _say(f"outer fold {k}: fitting on {len(set(groups[fold != k]))} matches")
-        consts, cal, _ = fit_shot_model(start, _subset(data, np.flatnonzero(fold != k)), pool, sweeps)
+        consts, _ = fit_shot_model(start, _subset(data, np.flatnonzero(fold != k)), pool, sweeps)
         test = np.flatnonzero(fold == k)
         oof[test] = outcome_probs(consts, [data.scenes[i] for i in test], pool)[:, 0]
-        folds.append({"test_matches": sorted(set(groups[test])), "map": cal["pick"],
-                      "constants": {n: getattr(consts, n) for n in (*FIT_GRID, "shot_p_map")}})  # fmt: skip
-    y = np.array([s.goal for s in data.shots], float)
+        base[test] = y[(fold != k) & foot].mean()
+        out.append({"test_matches": sorted(set(groups[test])),
+                    "constants": {n: getattr(consts, n) for n in (*FIT_GRID, "shot_p_map")}})  # fmt: skip
     dist = np.array([shot_distance(s) for s in data.scenes])
-    return {"folds": folds, "foot": check(oof[foot], y[foot], dist[foot], groups[foot])}
+    p, b, t, g = oof[foot], base[foot], y[foot], groups[foot]
+    diff = paired_bootstrap(lambda i: brier(p[i], t[i]) - brier(b[i], t[i]), len(t), g)
+    return {"folds": out, "foot": check(p, t, dist[foot], g), "baseline": check(b, t, dist[foot], g),
+            "brier_minus_baseline": diff.as_list()}  # fmt: skip
 
 
 def write_fit(consts: EngineConstants) -> None:
@@ -541,6 +518,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--fit", action="store_true", help="fit the shot constants and map and write them")
     ap.add_argument("--sweeps", type=int, default=2, help="coordinate-search sweeps; 0 refits the map only")
+    ap.add_argument("--outer-folds", type=int, default=6, help="match folds of the nested out-of-fold score")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", type=Path, default=td.CACHE / "shot_check")
     args = ap.parse_args(argv)
@@ -553,19 +531,16 @@ def main(argv=None) -> None:
         result["start_values"] = report("start values", start, data, pool)
         result["current"] = report("current", current, data, pool)
         if args.fit:
-            result["match_fold"] = nested_score(start, data, pool, args.sweeps)
-            f = result["match_fold"]["foot"]
-            _say(f"match-fold check: foot Brier {f['brier'][0]:.4f} AUC {f['auc'][0]:.3f}")
-            final, cal, trace = fit_shot_model(start, data, pool, args.sweeps)
+            result["match_fold"] = nested_score(start, data, pool, args.sweeps, args.outer_folds)
+            f, base = result["match_fold"]["foot"], result["match_fold"]["baseline"]
+            _say(f"match-fold check: foot Brier {f['brier'][0]:.4f} AUC {f['auc'][0]:.3f}; "
+                 f"base rate Brier {base['brier'][0]:.4f}; difference {result['match_fold']['brier_minus_baseline']}")  # fmt: skip
+            final, trace = fit_shot_model(start, data, pool, args.sweeps)
             result["trace"] = trace
-            result["map"] = {
-                "pick": cal["pick"],
-                "families": {n: {k: v for k, v in f.items() if k != "oof"} for n, f in cal["families"].items()},
-            }
             result["fitted_no_map"] = report("fitted, no map", replace(final, shot_p_map=(1.0, 1.0, 0.0)), data, pool)
             result["fitted"] = report("fitted", final, data, pool)
             write_fit(final)
-            _say(f"map: {cal['pick']}; wrote the shot fit to {FITTED}")
+            _say(f"map {final.shot_p_map}; wrote the shot fit to {FITTED}")
     (args.out / "shot_check.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
     _say(f"wrote {args.out / 'shot_check.json'}")
 
