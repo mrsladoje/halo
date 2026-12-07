@@ -266,7 +266,7 @@ def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene |
         return None
     plan = found[1]
     contest = contest_players(
-        sm.scene, plan.path, plan.samples, plan.fail_weights, plan.receiver, plan.arrival, consts
+        sm.scene, plan.path, plan.samples, plan.intercept, plan.receiver, plan.arrival, consts
     )
     context = scene_context(ev.match_id, f, ev.sign, sm.att_cols, sm.def_cols)
     taker = np.flatnonzero((sm.att_cols if ev.completed else sm.def_cols) == ev.taker)

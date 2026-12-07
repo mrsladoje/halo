@@ -1568,13 +1568,15 @@ def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, mo
 @dataclass(frozen=True)
 class PassPlan:
     """What a scene future needs from one labelled pass: its nominal path ``(N_SAMPLES, 3)``, the samples and loss
-    weights ``P`` used, the receiver and the arrival sample. A shot has receiver ``-1``: the ball stays loose."""
+    weights ``P`` used, the receiver, the arrival sample and the interception mass over the samples
+    (``PassOutcome.intercept``). A shot has receiver ``-1``: the ball stays loose."""
 
     path: np.ndarray
     samples: np.ndarray
     fail_weights: np.ndarray
     receiver: int
     arrival: int
+    intercept: np.ndarray
 
 
 def shot_plan(path: np.ndarray) -> PassPlan:
@@ -1582,7 +1584,7 @@ def shot_plan(path: np.ndarray) -> PassPlan:
     ball crosses the goal line."""
     over = path[:, 0] >= PITCH_X
     arrival = int(np.argmax(over)) if over.any() else len(path) - 1
-    return PassPlan(path, np.zeros(0, int), np.zeros(0), -1, arrival)
+    return PassPlan(path, np.zeros(0, int), np.zeros(0), -1, arrival, np.zeros(0))
 
 
 @dataclass(frozen=True)
@@ -1708,8 +1710,13 @@ class Engine:
         if future is None and self.futures is not None:
             plans = [
                 PassPlan(
-                    q_placed.pos[r], quad.samples, quad.fail_weights[r], int(quad.receiver[r]), int(quad.arrival[r])
-                )
+                    q_placed.pos[r],
+                    quad.samples,
+                    quad.fail_weights[r],
+                    int(quad.receiver[r]),
+                    int(quad.arrival[r]),
+                    quad.intercept[r],
+                )  # fmt: skip
                 for r in centre
             ]
             futures = self.futures(scene, plans)
