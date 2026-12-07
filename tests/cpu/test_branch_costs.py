@@ -8,7 +8,6 @@ import pytest
 from halo_sport.branch_costs import (
     Race,
     RaceExit,
-    clearance_cost,
     corner_cost,
     cost_opp,
     goal_kick_cost,
@@ -120,16 +119,6 @@ def test_a_ball_deflected_over_the_goal_line_by_a_defender_gives_a_corner():
 def test_side_line_exit_gives_the_throw_in_to_the_other_team():
     out = RaceExit("side", (60.0, 68.0), 1.0, 1.0, last_touch_ours=False)
     got = race_outcome_cost(_race([0.0, 0.0], [0.0, 0.0], (out,)), "pass", CONSTS, MODEL)
-    assert got == pytest.approx(-100 * xt_at(MODEL.xt, 60.0, 68.0))
-
-
-def test_a_clearance_goes_over_the_nearest_line_the_defender_can_reach():
-    future = FrameFuture(_scene())
-    # Near his own goal line he clears for our corner; in midfield, out over the nearer side line for our throw-in.
-    assert clearance_cost(future, (102.0, 20.0), 1.0, CONSTS, MODEL) == pytest.approx(-4.0)
-    got = clearance_cost(future, (60.0, 10.0), 1.0, CONSTS, MODEL)
-    assert got == pytest.approx(-100 * xt_at(MODEL.xt, 60.0, 0.0))
-    got = clearance_cost(future, (60.0, 60.0), 1.0, CONSTS, MODEL)
     assert got == pytest.approx(-100 * xt_at(MODEL.xt, 60.0, 68.0))
 
 
