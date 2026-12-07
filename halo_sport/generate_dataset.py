@@ -38,7 +38,7 @@ from halo_sport.decision import (
 )
 from halo_sport.gate1a_movement import decision_frame, label_engine, load_events, metres_per_unit, query_at, track
 from halo_sport.kscev import Option
-from halo_sport.options import SHOT, SPACE, generate_options, option_count
+from halo_sport.options import SHOT, SPACE, decision_options
 from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
 
 LEAD_S = 0.2  # s before the kick (DEFAULT)
@@ -248,13 +248,11 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
     perception = perceive(frame, rng, consts)
     ids = assign_ids(perception, rng)
     scene = perceived_scene(perception, offside)
-    options, who = generate_options(scene, option_count(m.match, m.frame))
+    # The prompt shows the options in a uniform random order (seeded by the match and frame, shared with Check 8), so
+    # no slot (the shot first, the nearest pass next) tells the answer; the option IDs 1..K follow this order.
+    options, who = decision_options(scene, m.match, m.frame)
     if len(options) < 2:
         return None
-    # The prompt shows the options in a uniform random order, so no slot (the shot first, the nearest pass next)
-    # tells the answer; the option IDs 1..K follow this order.
-    order = rng.permutation(len(options))
-    options, who = [options[i] for i in order], [who[i] for i in order]
     engine = label_engine()
     keys = answer_key(perception, options, engine, rng, consts, offside)
     tags = option_tags(perception, ids, options, keys, engine, offside)
