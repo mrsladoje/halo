@@ -2395,15 +2395,18 @@ class MovementModel:
         encoded: tuple[Encoded, Encoded] | None = None,
         covariance: bool = False,
         lazy: bool = False,
+        consts: EngineConstants | None = None,
     ) -> list[PlannedFuture]:
         """One future per ball path, all with the same draw (common random numbers): ``draw.u`` picks the scene
         mode (the most likely without a draw), and ``draw.z`` times the spread moves every knot's intent.
-        ``covariance=True`` also rolls out every mode at every sigma point, for ``PlannedFuture.covariance``."""
+        ``covariance=True`` also rolls out every mode at every sigma point, for ``PlannedFuture.covariance``.
+        ``consts`` are the caller's engine constants for the rollout (the model's own when ``None``)."""
+        consts = self.consts if consts is None else consts
         encoded = encoded or self.encode(scene, context)
         contests = contests or [None] * len(paths)
         intents = self.intents(encoded, paths)
         plans = [_contest_arrays(scene, *_pick(it, draw), c) for it, c in zip(intents, contests, strict=True)]
-        futures = _plan_batch(scene, plans, self.consts, t_max, *self.network.kinematics, lazy=lazy and not covariance)
+        futures = _plan_batch(scene, plans, consts, t_max, *self.network.kinematics, lazy=lazy and not covariance)
         if covariance:
             for f, it, contest in zip(futures, intents, contests, strict=True):
                 runs = [
@@ -2411,7 +2414,7 @@ class MovementModel:
                     for m in range(N_MODES)
                     for z in SIGMA_POINTS
                 ]
-                rolled = _plan_batch(scene, runs, self.consts, max(t_max, HORIZON_END), *self.network.kinematics)
+                rolled = _plan_batch(scene, runs, consts, max(t_max, HORIZON_END), *self.network.kinematics)
                 tracks = np.stack([r.track_pos for r in rolled])
                 f.mixture = (tracks.reshape(N_MODES, len(SIGMA_POINTS), *tracks.shape[1:]), it.prob)
                 f.covariance_scale = self.covariance_scale
@@ -2425,12 +2428,13 @@ class MovementModel:
         context: SceneContext | None = None,
         contest: list[Contest] | None = None,
         t_max: float = HORIZON_END,
+        consts: EngineConstants | None = None,
     ) -> list[PlannedFuture]:
         """One future of one ball path per draw, rolled out in one batch: the futures ``futures`` gives for each
         draw."""
         it = self.intents(self.encode(scene, context), [path])[0]
         runs = [_contest_arrays(scene, *_pick(it, d), contest) for d in draws]
-        return _plan_batch(scene, runs, self.consts, t_max, *self.network.kinematics)
+        return _plan_batch(scene, runs, self.consts if consts is None else consts, t_max, *self.network.kinematics)
 
     def future(self, scene: Scene, path: BallPath, **kwargs) -> PlannedFuture:
         contest = kwargs.pop("contest", None)
@@ -2844,21 +2848,41 @@ class PassFutures:
         )
         t_max = max(arrivals + [DT])
         if isinstance(self.source, MovementModel):
-            enc_key = (id(scene), id(self.context))
+            # The encoding is reused only for the same scene and context objects (held here, so their ids cannot
+            # be recycled) with the same contents (an in-place change of a position re-encodes) and model.
+            fp = _encoding_fingerprint(scene, self.context)
             cache = getattr(self, "_enc_cache", None)
-            if cache is not None and cache[0] == enc_key:
-                encoded = cache[1]
+            if (
+                cache is not None
+                and cache[0] is scene
+                and cache[1] is self.context
+                and cache[2] is self.source
+                and cache[3] == fp
+            ):
+                encoded = cache[4]
             else:
                 encoded = self.source.encode(scene, self.context)
-                self._enc_cache = (enc_key, encoded)
+                self._enc_cache = (scene, self.context, self.source, fp, encoded)
             futures = self.source.futures(
-                scene, paths, self.context, self.draw, contests, t_max, encoded=encoded, lazy=True
+                scene, paths, self.context, self.draw, contests, t_max, encoded=encoded, lazy=True, consts=self.consts
             )
         else:
             futures = self.source.futures(scene, paths, self.context, contests, self.consts, t_max)
         # Prefetch only the pass arrival times (for V) in one batch; EventTrees prefetches its own 0.1 s grid times.
         prefetch(futures, [[t] for t in arrivals])
         return futures
+
+
+def _encoding_fingerprint(scene: Scene, context: SceneContext | None) -> bytes:
+    """The bytes the movement encoding reads: every player array of the scene, the passer, and the context."""
+    parts = [np.int64(scene.passer).tobytes()]
+    for team in (scene.attackers, scene.defenders):
+        parts.extend(np.ascontiguousarray(getattr(team, f)).tobytes() for f in Team.__dataclass_fields__)
+    if context is not None:
+        for f in SceneContext.__dataclass_fields__:
+            x = getattr(context, f)
+            parts.append(b"-" if x is None else np.ascontiguousarray(np.asarray(x, float)).tobytes())
+    return b"|".join(parts)
 
 
 class _PlanRecorder:

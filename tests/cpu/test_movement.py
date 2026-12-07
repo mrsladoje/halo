@@ -2,6 +2,7 @@
 the PyTorch twin of the kinematics, and contest players on their chase paths."""
 
 import warnings
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -27,6 +28,7 @@ from halo_sport.kscev import (
     shot_plan,
 )
 from halo_sport.movement import (
+    _REACH_SLACK,
     DEFAULT_CONFIG,
     DT,
     HORIZON_END,
@@ -42,12 +44,14 @@ from halo_sport.movement import (
     Network,
     PassFutures,
     SceneContext,
+    _checked,
     ball_features,
     closed_rollout,
     contest_players,
     history_features,
     knot_visibility,
     mirror_scene,
+    pass_plan,
     path_features,
     player_features,
     prefetch,
@@ -537,13 +541,10 @@ def test_a_ball_path_rejects_nonfinite_or_unordered_tokens_and_cannot_be_changed
 
 
 def test_a_checked_position_is_reachable_by_the_reference_reach_time():
-    from halo_sport.kscev import reach_time_pairs as reference_reach
-    from halo_sport.movement import _REACH_SLACK, _checked
-
     # A standing player and a point 4 mm away at 0.01 s: the reference needs 0.04 s, so the point is moved back.
     team = Team.build([(50.0, 30.0)])
     pos = _checked(team, np.array([0]), np.array([[50.004, 30.0]]), np.array([0.01]), 0.0)
-    assert reference_reach(team, np.array([0]), pos, 0.0)[0] <= 0.01 + _REACH_SLACK
+    assert reach_time_pairs(team, np.array([0]), pos, 0.0)[0] <= 0.01 + _REACH_SLACK
     # Random players and free positions near the continuous estimate's edge.
     rng = np.random.default_rng(11)
     n = 2000
@@ -554,4 +555,28 @@ def test_a_checked_position_is_reachable_by_the_reference_reach_time():
     for reaction in (0.0, 0.25):
         tt = t + reaction
         pos = _checked(team, who, free, tt, reaction)
-        assert (reference_reach(team, who, pos, reaction) <= tt + _REACH_SLACK + 1e-9).all()
+        assert (reach_time_pairs(team, who, pos, reaction) <= tt + _REACH_SLACK + 1e-9).all()
+
+
+def test_pass_futures_reuse_an_encoding_only_for_unchanged_inputs_and_roll_out_with_the_callers_constants():
+    model = MODELS[0]
+    scene = _scene(4)
+    plan = pass_plan(CONSTS, scene, scene.attackers.pos[2], ["ground"])[1]
+
+    def positions(f):
+        return f(scene, [plan])[0].at(1.0).defenders.pos.copy()
+
+    reused = PassFutures(model, CONSTS, SceneContext.from_scene(scene))
+    positions(reused)
+    # The same scene object with its defenders moved in place, and the same context object changed in place.
+    scene.defenders.pos[:, 1] = PITCH_Y - scene.defenders.pos[:, 1]
+    np.testing.assert_array_equal(positions(reused), positions(replace(reused)))
+    reused.context.att_slot[:] += 4.0
+    np.testing.assert_array_equal(positions(reused), positions(replace(reused)))
+    # A model loaded with other constants rolls out with the engine's constants that PassFutures carries.
+    late = replace(CONSTS, reaction=0.25)
+    other = MovementModel(model.network, CONSTS)
+    mine = MovementModel(model.network, late)
+    np.testing.assert_array_equal(
+        positions(PassFutures(other, late, reused.context)), positions(PassFutures(mine, late, reused.context))
+    )
