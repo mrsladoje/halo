@@ -1,7 +1,10 @@
 """The option generator of PRD §6.2: candidate aim points and ball types for the player on the ball, cut to at most
-``MAX_OPTIONS``. Decisions (Gate 1a checks 8 and 10) and the lookahead receiver use it alike."""
+``MAX_OPTIONS``. Decisions (Gate 1a checks 8 and 10) and the lookahead receiver use it alike; a decision keeps a
+count drawn from ``OPTION_COUNT_SHARES`` (4 to 8 options), the 8-option speed check excepted."""
 
 from __future__ import annotations
+
+import zlib
 
 import numpy as np
 
@@ -16,7 +19,10 @@ BOX_SPACE_MIN_DIST = 10.0
 GROUND_MAX = 25.0
 DRIVEN_MAX = 40.0
 LEAD_SPEED = 13.0
+MIN_OPTIONS = 4
 MAX_OPTIONS = 8
+# Shares of 4, 5, 6, 7 and 8 options per decision: uniform until SportD's option-count distribution is measured.
+OPTION_COUNT_SHARES = (0.2, 0.2, 0.2, 0.2, 0.2)
 
 
 def pass_option(origin: np.ndarray, aim: np.ndarray) -> Option:
@@ -65,3 +71,10 @@ def generate_options(scene: Scene, k: int = MAX_OPTIONS) -> tuple[list[Option], 
 
     keep = sorted(range(len(options)), key=rank)[:k]
     return [options[i] for i in keep], [who[i] for i in keep]
+
+
+def option_count(match_id: str, frame: int) -> int:
+    """The number of options one decision keeps, drawn from ``OPTION_COUNT_SHARES`` with a seed of the match and the
+    frame, so every check and rerun cuts that decision alike."""
+    rng = np.random.default_rng([zlib.crc32(match_id.encode()), frame])
+    return int(rng.choice(np.arange(MIN_OPTIONS, MAX_OPTIONS + 1), p=OPTION_COUNT_SHARES))

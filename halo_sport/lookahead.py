@@ -36,7 +36,7 @@ from halo_sport.kscev import (
     pass_value,
 )
 from halo_sport.movement import CalibratedPhysics, MovementModel, PassFutures
-from halo_sport.options import SHOT, generate_options
+from halo_sport.options import SHOT, generate_options, option_count
 from halo_sport.validation_stats import auc_gain
 
 FITTED = Path(__file__).parent / "fitted" / "lookahead.json"
@@ -135,7 +135,7 @@ def receiver_row(job) -> dict | None:
     v = pass_value(rs.scene, rs.point, rs.t_end, consts, model, future)
     receiver = rs.taker
     scene = receiver_scene(future, rs.t_end, receiver, consts)
-    options, who = generate_options(scene)
+    options, who = generate_options(scene, option_count(ev.match_id, ev.frame))
     labels = engine.label(scene, options)
     sm = td.scene_at(td.skillcorner_tracking(ev.match_id), ev.frame, ev.passer, ev.sign, consts, kin)
     feasible = [k for k, lab in enumerate(labels) if lab.feasible]
