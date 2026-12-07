@@ -8,7 +8,7 @@ xT-cell mean, with ``ln(xT × PC_att)`` as a fixed offset, on completed passes; 
 (opponent shot within 10 s, ``DefendersOutOfPosition``, offset ``ln xT_opp``); then ``Z_v`` and ``Z_c``. Writes
 ``halo_sport/fitted/value_shape.json``.
 
-A completed pass is featured where label generation values it: at the plan's reception point, time and xT cell (``kscev`` ``_pass_label``), not at the observed endpoint; its observed shot outcome stays the supervision. Every fit pools its rows with their exact left-right reflection (cell column ``iy -> XT_SHAPE[1] - 1 - iy``), so ``Z_v`` and ``Z_c`` are symmetric by construction.
+A completed pass is featured where label generation values it: at the plan's reception point, time and xT cell (``kscev`` ``_pass_label``), not at the observed endpoint; its observed shot outcome stays the supervision. A turnover needs the pass's intended target: without one (or with no plan to it) the turnover is excluded and counted. Every fit pools its rows with their exact left-right reflection (cell column ``iy -> XT_SHAPE[1] - 1 - iy``), so ``Z_v`` and ``Z_c`` are symmetric by construction.
 """
 
 from __future__ import annotations
@@ -248,13 +248,28 @@ def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) ->
     )
 
 
+# Why ``real_scene_or_reason`` gives no scene.
+MISSING_TRACKING = "missing_tracking"
+NO_TARGET = "turnover_without_intended_target"
+NO_PLAN_TO_TARGET = "turnover_without_plan_to_target"
+NO_PLAN = "no_plan_to_endpoint"
+
+
 def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene | None:
-    """The engine's view of a real pass (any frame rate); ``None`` when the passer or the ball is missing up to the
-    end, or no ball type reaches the end point. The ball path reads only detected samples at or before each token."""
+    """``real_scene_or_reason``, with ``None`` for every reason a pass has no scene."""
+    found = real_scene_or_reason(ev, consts, kin)
+    return None if isinstance(found, str) else found
+
+
+def real_scene_or_reason(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene | str:
+    """The engine's view of a real pass (any frame rate), or why there is none: the passer or the ball is missing up
+    to the end, a turnover has no usable intended target or no ball type reaches it, or no ball type reaches a
+    completed pass's end point. A turnover's plan aims only at the intended target, never at the observed
+    interception. The ball path reads only detected samples at or before each token."""
     track, slots, clock, to_m = match_state(ev.match_id)
     f = ev.frame
     if np.isnan(track.pos[[f, ev.end], ev.passer, 0]).any() or np.isnan(track.ball[f : ev.end + 1, 0]).any():
-        return None
+        return MISSING_TRACKING
     sm = td.scene_at(track, f, ev.passer, ev.sign, consts, kin)
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
     last = int(np.flatnonzero(track.period == track.period[f])[-1])
@@ -270,14 +285,13 @@ def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene |
     end_ball = track.ball[ev.end, :2].astype(float)
     point = np.clip((end_ball - centre) * ev.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
     aim = point
-    if not ev.completed and ev.target >= 0 and ev.target != ev.passer and np.isfinite(track.pos[f, ev.target]).all():
+    if not ev.completed:
+        if not (ev.target >= 0 and ev.target != ev.passer and np.isfinite(track.pos[f, ev.target]).all()):
+            return NO_TARGET
         aim = np.clip((track.pos[f, ev.target] - centre) * ev.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
     found = pass_plan(consts, sm.scene, aim, GROUND_TYPES + HIGH_TYPES)
-    if found is None and aim is not point:
-        aim = point
-        found = pass_plan(consts, sm.scene, point, GROUND_TYPES + HIGH_TYPES)
     if found is None:
-        return None
+        return NO_PLAN if ev.completed else NO_PLAN_TO_TARGET
     plan = found[1]
     contest = contest_players(sm.scene, plan.path, plan.samples, plan.intercept, plan.receiver, plan.arrival, consts)
     context = scene_context(ev.match_id, f, ev.sign, sm.att_cols, sm.def_cols)
@@ -364,15 +378,16 @@ def reception(rs: RealScene) -> tuple[np.ndarray, float]:
     return np.asarray(rs.plan.path[k, :2], float), float(SAMPLE_TIMES[k])
 
 
-def shape_counts(job) -> dict | None:
+def shape_counts(job) -> dict:
     """``DefendersBeaten`` and ``PC_att`` (completed passes, at the plan's reception point and time, as label
     generation reads them) or ``DefendersOutOfPosition`` (turnovers, at the real interception point and time
     ``rs.t_end``, per PRD §6.1) for each source of the scene, from the futures label generation builds
-    (``label_future``). ``x`` and ``y`` are the point read (its xT cell)."""
+    (``label_future``). ``x`` and ``y`` are the point read (its xT cell). A pass without a scene gives
+    ``{"excluded": reason}``."""
     ev, consts, kin = job
-    rs = real_scene(ev, consts, kin)
-    if rs is None:
-        return None
+    rs = real_scene_or_reason(ev, consts, kin)
+    if isinstance(rs, str):
+        return {"excluded": rs, "completed": ev.completed}
     point, t_read = reception(rs) if ev.completed else (np.asarray(rs.point, float), rs.t_end)
     out = {"x": float(point[0]), "y": float(point[1]), "completed": ev.completed}
     for source in SOURCES:
@@ -517,15 +532,25 @@ def main() -> None:
     events = [sample_event(s) for s in samples]
     _say(f"{len(events)} passes, {sum(not e.completed for e in events)} turnovers")
     with ProcessPoolExecutor(args.workers) as ex:
-        rows = [r for r in ex.map(shape_counts, [(e, consts, kin) for e in events], chunksize=32) if r is not None]
+        found = list(ex.map(shape_counts, [(e, consts, kin) for e in events], chunksize=32))
+    rows = [r for r in found if "excluded" not in r]
+    excluded: dict[str, int] = {}
+    for r in found:
+        if "excluded" in r:
+            key = f"{'completed' if r['completed'] else 'turnover'}:{r['excluded']}"
+            excluded[key] = excluded.get(key, 0) + 1
+    _say(f"excluded {json.dumps(excluded, sort_keys=True)}")
     xt = ValueModel().xt
     report = {
         "matches": matches,
         "note": "oracle samples of the 18 calibration matches; shots within 10 s of the reception or interception; "
         "Ŝ as label generation builds it: PassFutures over the engine's plan, read at its arrival, with one seeded "
         "hidden-state draw (scene mode and per-player noise) of the learned model per pass; completed passes "
-        "featured at the plan's reception point, time and cell; every fit pooled with its exact left-right reflection",
+        "featured at the plan's reception point, time and cell; turnovers without an intended target excluded; "
+        "every fit pooled with its exact left-right reflection",
         "touch_time": consts.touch_time,
+        "events": len(events),
+        "excluded": dict(sorted(excluded.items())),
         "sources": {s: fit_source(rows, s, xt) for s in SOURCES},
     }
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n")

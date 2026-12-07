@@ -158,7 +158,7 @@ def test_turnover_shape_counts_reads_scene_at_real_interception_time(monkeypatch
             seen_times.append((self.source, t))
             return scene
 
-    monkeypatch.setattr(fvs, "real_scene", lambda ev, c, k: rs)
+    monkeypatch.setattr(fvs, "real_scene_or_reason", lambda ev, c, k: rs)
     monkeypatch.setattr(fvs, "label_future", lambda src, r, c, seed: None if src == "frame" else _Probe(src))
 
     turnover = PassEvent("m", 10, 0, 1, False, 14, 1, False, True, -1, target=1)
@@ -278,7 +278,7 @@ def test_completed_pass_features_are_read_at_the_labelers_reception():
         return 0
 
     mp = pytest.MonkeyPatch()
-    mp.setattr(fvs, "real_scene", lambda ev, c, k: rs)
+    mp.setattr(fvs, "real_scene_or_reason", lambda ev, c, k: rs)
     mp.setattr(fvs, "label_future", lambda src, r, c, seed: None)
     mp.setattr(fvs, "defenders_beaten", spy_db)
     try:
@@ -289,3 +289,46 @@ def test_completed_pass_features_are_read_at_the_labelers_reception():
     assert (out["x"], out["y"]) == (66.0, 21.0)
     assert set(seen) == {((66.0, 21.0), float(SAMPLE_TIMES[30]))}
     assert out["pc_frame"] == pytest.approx(fvs.pitch_control_disc(scene, np.array([66.0, 21.0]), consts))
+
+
+def _turnover_world(monkeypatch, target: int):
+    consts = EngineConstants(reaction=0.0)
+    att = Team.build([(40.0, 34.0), (65.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    dfn = Team.build([(48.0, 34.0), (95.0, 34.0)], [(0.0, 0.0), (0.0, 0.0)], consts=consts)
+    n_frames = 50
+    pos = np.zeros((n_frames, 4, 2))
+    pos[:, 0], pos[:, 1], pos[:, 2], pos[:, 3] = (40.0, 34.0), (65.0, 34.0), (48.0, 34.0), (95.0, 34.0)
+    ball = np.zeros((n_frames, 3))
+    ball[:, 0] = np.linspace(40.0, 48.0, n_frames)
+    ball[:, 1] = 34.0
+    ball[4:, 0] = 48.0
+    track = SimpleNamespace(fps=10.0, pos=pos, ball=ball, period=np.ones(n_frames, int))
+    sm = SimpleNamespace(scene=Scene(att, dfn, 0), att_cols=np.array([0, 1]), def_cols=np.array([2, 3]))
+    monkeypatch.setattr(
+        fvs, "match_state", lambda mid: (track, np.zeros((n_frames, 4, 2)), np.zeros(n_frames), np.arange(4))
+    )
+    monkeypatch.setattr(td, "scene_at", lambda tr, f, p, s, c, k: sm)
+    return consts, PassEvent("m", 0, 0, 1, False, 4, 2, False, False, -1, target=target)
+
+
+def test_turnover_without_intended_target_is_excluded_not_aimed_at_the_interception(monkeypatch):
+    """A turnover with no intended target, or no plan to it, is excluded with its reason; the observed interception
+    point is never used as the aim."""
+    consts, ev = _turnover_world(monkeypatch, target=-1)
+    aims = []
+    real_pass_plan = fvs.pass_plan
+
+    def spy(c, sc, aim, types):
+        aims.append(tuple(np.asarray(aim, float)))
+        return real_pass_plan(c, sc, aim, types)
+
+    monkeypatch.setattr(fvs, "pass_plan", spy)
+    assert real_scene(ev, consts, {}) is None
+    assert fvs.real_scene_or_reason(ev, consts, {}) == fvs.NO_TARGET
+    assert shape_counts((ev, consts, {})) == {"excluded": fvs.NO_TARGET, "completed": False}
+    assert aims == []
+
+    consts, ev = _turnover_world(monkeypatch, target=1)
+    monkeypatch.setattr(fvs, "pass_plan", lambda c, sc, aim, types: aims.append(tuple(np.asarray(aim, float))))
+    assert fvs.real_scene_or_reason(ev, consts, {}) == fvs.NO_PLAN_TO_TARGET
+    assert aims == [(65.0, 34.0)]
