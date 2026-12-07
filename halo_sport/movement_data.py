@@ -30,6 +30,7 @@ from halo_sport.movement import (
     POSSESSION_LOOSE,
     POSSESSION_OURS,
     POSSESSION_THEIRS,
+    SIDE_FEATURE,
     TAU_OBS,
     BallPath,
     CalibratedPhysics,
@@ -563,9 +564,9 @@ def fit_physics(matches) -> dict:
         with np.load(OUT_DIR / f"{match}.npz") as z:
             mask, tgt, tmask, path = z["mask"], z["target"].astype(float), z["tmask"], z["path"]
             ball = (path[..., :2] + 1) * centre
-            att = np.arange(N_TOKENS) < MAX_TEAM
+            att = z["feats"][..., SIDE_FEATURE] > 0
             for side, team in ((0, att), (1, ~att)):
-                m = (mask & team[None])[:, :, None] & tmask
+                m = (mask & team)[:, :, None] & tmask
                 shift = (tgt * m[..., None]).sum(1) / np.maximum(m.sum(1), 1)[..., None]
                 rows[side].append((shift, ball))
     gain = np.zeros((2, 2))

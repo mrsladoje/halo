@@ -58,6 +58,7 @@ _BISECT_ROUNDS = 12
 # Feature columns that change sign under the left-right mirror (y -> 68 - y).
 PLAYER_FEATURES = 14
 PLAYER_MIRROR = (1, 3, 11, 13)
+SIDE_FEATURE = 4  # the player-token column that is +1 for an attacker and -1 for a defender
 HISTORY_S = 1.0  # each player's displacement over the last second, an optional feature (config "history")
 HISTORY_MIRROR = (1,)
 BALL_FEATURES = 7
