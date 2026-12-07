@@ -277,7 +277,7 @@ const D = {
     return s;
   },
   errors(x, y, w, h, L) {
-    const st = ['Six detectors flag rows', 'Agent fixes data faults', 'Experts judge the rest', 'Unit test, fix, regenerate'];
+    const st = ['Eight detectors flag rows', 'Agent fixes data faults', 'Experts judge the rest', 'Unit test, fix, regenerate'];
     let s = '';
     st.forEach((t, i) => {
       const yy = y + i * 30;
@@ -288,11 +288,11 @@ const D = {
     return s;
   },
   output(x, y, w, h, L) {
-    const lines = ['<decision>', '1 0.82 9.1 1.4 7.21', '2 0.41 22.0 3.5 6.95', '3 0.17 48.0 2.0 6.50', 'choice 1', '</decision>'];
+    const lines = ['<decision>', '1 open hold loss 0.82 9.1 1.4 7.21', '2 O4:+.2s beat:2 loss .41 22 3.5 7.0', '3 O11:-.1s goal rebound .17 100 -4 14', 'choice 3', '</decision>'];
     let s = `<rect x="${x}" y="${y}" width="${w}" height="${h - 24}" rx="6" fill="var(--paper)" stroke="var(--rule)"/>`;
-    s += `<text class="sm" text-anchor="end" x="${x + w - 10}" y="${y + 18}">id p v c ev</text>`;
-    lines.forEach((t, i) => { s += `<text class="code" x="${x + 10}" y="${y + 20 + i * 17}" ${i === 0 || i === 5 ? `style="fill:${L}"` : ''}>${esc(t)}</text>`; });
-    s += `<text class="sm" x="${x}" y="${y + h - 4}">plain lines: 32% fewer tokens than JSON</text>`;
+    s += `<text class="sm" text-anchor="end" x="${x + w - 8}" y="${y + 16}" style="font-size:9.5px">id lane gain risk p v c ev</text>`;
+    lines.forEach((t, i) => { s += `<text class="code" x="${x + 8}" y="${y + 20 + i * 17}" style="font-size:9.6px;${i === 0 || i === 5 ? `fill:${L}` : ''}">${esc(t)}</text>`; });
+    s += `<text class="sm" x="${x}" y="${y + h - 4}">cap 336 tokens · &lt;think&gt; off · R_why checked</text>`;
     return s;
   },
   probe(x, y, w, h, L) {
@@ -344,19 +344,19 @@ const D = {
     return s;
   },
   reward(x, y, w, h, L) {
-    const parts = [[50, 'choice'], [25, 'P accuracy'], [15, 'V and C'], [10, 'arithmetic']];
+    const parts = [[45, 'choice'], [20, 'P accuracy'], [15, 'V and C'], [10, 'R_why tags'], [10, 'arithmetic']];
     let s = '', cx = x;
     parts.forEach(([p], i) => {
       const ww = w * p / 100;
-      s += `<rect x="${cx}" y="${y}" width="${ww - 3}" height="30" rx="4" fill="${L}" fill-opacity="${(1 - i * .17).toFixed(2)}"/>`;
-      s += `<text class="num" x="${cx + 5}" y="${y + 20}" style="fill:var(--paper)">${p}</text>`;
+      s += `<rect x="${cx}" y="${y}" width="${ww - 3}" height="30" rx="4" fill="${L}" fill-opacity="${(1 - i * .15).toFixed(2)}"/>`;
+      s += `<text class="num" x="${cx + 4}" y="${y + 20}" style="fill:var(--paper)">${p}</text>`;
       cx += ww;
     });
     parts.forEach(([p, t], i) => {
-      const lx = x + (i % 2) * (w / 2), ly = y + 52 + Math.floor(i / 2) * 18;
-      s += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" rx="2" fill="${L}" fill-opacity="${(1 - i * .17).toFixed(2)}"/><text class="sm" x="${lx + 16}" y="${ly}" style="fill:var(--ink)">${p}% ${t}</text>`;
+      const lx = x + (i % 2) * (w / 2), ly = y + 48 + Math.floor(i / 2) * 17;
+      s += `<rect x="${lx}" y="${ly - 9}" width="10" height="10" rx="2" fill="${L}" fill-opacity="${(1 - i * .15).toFixed(2)}"/><text class="sm" x="${lx + 16}" y="${ly}" style="fill:var(--ink)">${p}% ${t}</text>`;
     });
-    s += `<text class="lbl" x="${x}" y="${y + h - 4}" style="fill:var(--bad)" font-weight="600">invalid or cut answer = −1</text>`;
+    s += `<text class="lbl" x="${x}" y="${y + h - 4}" style="fill:var(--bad)" font-weight="600">invalid, unlisted blocker, or cut = −1</text>`;
     return s;
   },
   hacking(x, y, w, h, L) {
@@ -416,7 +416,7 @@ const D = {
     return s;
   },
   words(x, y, w, h, L) {
-    return chips(['Spearman ρ', 'Brier', 'AUC', 'xT', 'Held-out', 'Development set', 'Bootstrap CI', 'Holm correction', "Gwet's AC1", 'LoRA', 'SFT', 'GRPO', 'Decision gap', 'Zero-shot', 'MMLU', 'IFEval', 'Reward hacking'], x, y, w, L, 11.5);
+    return chips(['Spearman ρ', 'Brier', 'AUC', 'xT', 'Held-out', 'Development set', 'Bootstrap CI', 'Holm correction', "Gwet's AC1", 'LoRA', 'SFT', 'GRPO', 'Causal tags', 'Counterfactual pair', 'Trace-edit faithfulness', 'Decision gap', 'Zero-shot', 'Reward hacking'], x, y, w, L, 11);
   },
 };
 
@@ -433,7 +433,7 @@ const NODES = [
   { id: 'perception', g: 'data', x: C[0], y: R[2], icon: 'eye', t: 'Perception', s: 'what the player can see' },
   { id: 'traps', g: 'data', x: C[1], y: R[2], icon: 'flask', t: 'Balanced traps', s: 'no lazy rule can win' },
   { id: 'errors', g: 'data', x: C[2], y: R[2], icon: 'bug', t: 'Error analysis', s: 'find label bugs early' },
-  { id: 'output', g: 'train', x: C[3], y: R[2], icon: 'file', t: 'Output format', s: 'p, v, c, ev per option' },
+  { id: 'output', g: 'train', x: C[3], y: R[2], icon: 'file', t: 'Output format', s: 'causal tags + p, v, c, ev' },
   { id: 'probe', g: 'train', x: C[0], y: R[3], icon: 'search', t: 'Model probe', s: 'measure, then pick the model' },
   { id: 'pipeline', g: 'train', x: C[1], y: R[3], icon: 'refresh', t: 'Training', s: 'SFT, then 2–3 GRPO phases' },
   { id: 'difficulty', g: 'train', x: C[2], y: R[3], icon: 'stairs', t: 'Difficulty curve', s: 'harder pools each phase' },
@@ -465,6 +465,7 @@ const INFO = {
     ['How skill works', 'Skill = (V chosen − V mean) / (V best − V mean). 1 is the best option every time. 0 is an average option.'],
     ['The bar to beat', '"Always shoot" scores 0.48, because SportD samples moments near the goal: a shot is best in 55% of decisions. It beats real players (0.335) and every published frontier result.'],
     ['Text, not pictures', 'Each decision is converted to our prompt layout: visible players only, every speed shown as "?". SportD is downloaded at eval time and never stored.'],
+    ['Conflation pilot first', 'Because published SportD ρ (+0.30 to +0.52) was measured on images, a 30–50 item pilot on text-format SportD (M3/M4) and M1 runs on base + frontier models before full training to verify the text-layout conflation.'],
     ['Our goal (M3)', 'Beat the base model, risk-steered and frontier models, real players, and "always shoot", at p < 0.05. The men\'s and women\'s sets are reported apart.'],
     ['Never in training', 'No SportD, World Cup or StatsBomb data enters training. The model probe never sees SportD either.'] ] },
   ev: { sub: 'One formula carries the whole project.', items: [
@@ -500,6 +501,8 @@ const INFO = {
     ['Peripheral zone', 'Up to ±100°. Position and speed with an error radius that grows with angle and distance. The shown error is drawn inside the stated radius, so the radius is honest.'],
     ['Behind the player', 'Positions from the last scan, 1–2 s old, with a larger radius. A player not seen in 2 s is not listed.'],
     ['Hidden speeds', 'In 15% of rows every speed is "?". Broadcast data and quick glances often give positions only, as SportD does.'],
+    ['Rule & layout diversity', '15% of football training rows set "Sport: football (no offside)" with exact engine labels to teach rule-switching. Training scenes render across 3 prompt layouts (compact table, reordered columns, tactical summary) to prevent column memorization.'],
+    ['Counterfactual pairs', '~15% of football SFT rows are single-variable physical intervention pairs (shift lane blocker ~3 m, double closing speed, shift across offside line, or toggle offside), at least half choice-flipping, kept together in-split.'],
     ['Bayes-optimal answer key', 'For each prompt, the engine samples 12 hidden states that fit what is visible, and averages the true physics over them. V and C are weighted so that EV = P V − (1 − P) C holds exactly.'],
     ['View direction', 'Tracking data has no head direction. The view follows the direction of motion, or the ball when the player is nearly still. This is an assumption.'] ] },
   traps: { sub: 'Decisions are built so that no lazy rule can win.', items: [
@@ -509,18 +512,18 @@ const INFO = {
     ['Rule checks (Gate 1b)', '5 simple rules and 2 position rules must each score within ±0.05 of an average option, with top-1 accuracy of 25% or less. If not, the options are resampled.'],
     ['Learned shortcut check', 'A gradient-boosted classifier sees only option features: distance, angle, ball type, xT and list position. It must stay within 0.10 skill of an average option. It finds lazy rules that nobody wrote down.'] ] },
   errors: { sub: 'One engine bug can teach a wrong rule in thousands of rows. Error analysis finds it.', items: [
-    ['Six detectors', 'A random sample, a residual probe, a check against SkillCorner xPass and EPV, the learned shortcut check, the SFT top-loss rows, and confident disagreement after each GRPO phase.'],
+    ['Eight detectors', 'A random sample, a residual probe (which also powers the non-LLM tabular specialist baseline on M1/M2), SkillCorner xPass/EPV check, learned shortcut check, SFT top-loss on causal tags and numbers, movement residual, realism discriminator, and confident disagreement after each GRPO phase.'],
     ['Agent triage first', 'The agent fixes data faults itself: flipped axes, wrong teams, speed spikes, offside errors, NaN values and duplicate options.'],
     ['Expert rounds', 'Flags that need football judgment go to two raters: at most 20 scenes per round, in three rounds. Each scene starts with a blind pick.'],
     ['Fix rule', 'Each confirmed bug gets a unit test that fails first, a fix, and regenerated rows. Archived model answers are rescored on CPU.'],
     ['Engine freeze', 'kscev.py freezes after expert round 3 on Dec 8. A bug found later becomes a stated limitation, not a fix.'],
     ['A measured result', 'A bug ledger, each detector\'s precision against the random base rate, and a label fault rate from a fresh sample after the last fix.'] ] },
   output: { sub: 'What the model writes under the decision-format system prompt.', items: [
-    ['One trigger', 'A one-line system prompt states only the format: "Answer in decision format: one line per option (id p v c ev), then the choice." No persona, no definitions. Without it, the model answers normally.'],
-    ['The shape', 'One line per option with p, v, c and ev, then "choice N", inside a <decision> block. The SFT targets have no written reasoning.'],
-    ['Plain lines, not JSON', 'An 8-option block is 175 tokens, against 258 for JSON. Sampling is the largest GPU cost, so 32% fewer tokens make each round cheaper.'],
-    ['Strict parser', 'Exactly K option lines, each ID once, one listed choice, P in [0, 1], no negative V, and no negative C on a pass. Anything else, or a cut answer, scores −1.'],
-    ['No leakage', '12% general rows and 1,200 plain football questions without the system prompt teach the model when not to use the format. The target is 0% leakage.'],
+    ['One trigger', 'A one-line system prompt states only the format: "Answer in decision format: one line per option (id lane gain risk p v c ev), then the choice." No persona, no definitions. Without it, the model answers normally.'],
+    ['Verifiable causal tags', 'Before p, v, c and ev, each line writes 3 compact perceived-state tags: lane (offside, open, or blocker:margin like O4:+0.2s), gain (goal, beat:n, space, hold), and risk (rebound, counter:n, loss, dead). All pass test_no_hidden_fact_leakage.'],
+    ['Compact cap, <think> off', 'Free-form <think> stays OFF for rollout speed and faithfulness. Plain lines with causal tags fit in a 336-token completion cap (400 with the Gate 2 fallback).'],
+    ['Strict parser', 'Exactly K option lines, each ID once, valid tags naming only listed opponents, one listed choice, P in [0, 1], no negative V, and no negative C on a pass. Anything else, or a cut answer, scores −1.'],
+    ['No leakage', '12% general rows and 1,200 plain football questions without the system prompt teach the model when not to use the format. M6 scans for both <decision> and causal-tag syntax; target is 0%.'],
     ['Reasoning mode off', 'Models that think by default run with reasoning off (low for gpt-oss-20b) in the probe, in training and in every eval.'] ] },
   probe: { sub: 'A measured probe picks the model and its ft-* track.', items: [
     ['Why a probe', 'GRPO learns only from differences inside a group of answers. If all 16 answers are right, or all are wrong, the group gives no signal.'],
@@ -529,8 +532,8 @@ const INFO = {
     ['Candidates', 'Inkling-2-Mini (the default, ft-inkling), Gemma 4 26B-A4B, Ministral 3 8B, gpt-oss-20b and Qwen3.6-35B-A3B.'],
     ['Choice rule (Gate 1d)', 'The highest useful-group share at G = 16, with a target of 85%. Within 5 points, prefer a less crowded track, then on-policy GRPO support, then lower GPU cost.'] ] },
   pipeline: { sub: 'SFT warm-start, then two or three GRPO phases inside Halo 1.3.0.', items: [
-    ['Stage 1: SFT', 'The model copies engine answers: 24,000 football rows, 1,200 plain football rows and 12% general rows. It learns the format and rough P, V and C.'],
-    ['Gate 2', 'Before GRPO: over 95% valid format, an arithmetic score of 0.85 or more, 0% leakage, MMLU and IFEval unchanged, and skill above base on the development decisions.'],
+    ['Stage 1: SFT', 'Substantial 1-epoch LoRA SFT (24,000 diverse football rows across 3 layouts, 15% no-offside, 15% hidden speeds, ~15% counterfactual pairs — not shrunk to 5k), plus 1,200 plain football rows and 12% general rows.'],
+    ['Gate 2', 'Before GRPO: over 95% valid format, R_arith ≥ 0.85, R_why ≥ 0.70, 0% leakage (<decision> and causal tags), MMLU and IFEval unchanged, and skill above base on all, hidden-speed, no-offside, and alternate-layout development rows.'],
     ['Stage 2: on-policy GRPO', 'Halo environmental GRPO with our one-turn environment, which grades with reward.py. The model writes 16 answers per prompt from its current weights at every step.'],
     ['Offline fallback', 'For Inkling-2-Mini, which Halo refuses on-policy, or if the environment fails: sample with vLLM first, score the answers, then train on the scored file.'],
     ['dr_grpo and KL', 'dr_grpo removes a length bias from the loss. A KL penalty of 0.02 keeps the model close to where it started.'],
@@ -543,23 +546,25 @@ const INFO = {
     ['Phase mixes', 'Phase 1: 30% easy, 50% medium, 20% hard. Phase 2: 10 / 40 / 50. Phase 3: 5 / 35 / 60.'],
     ['Pre-filter', 'Before each phase, the start-of-phase model answers 2× the needed candidates 16 times each. Candidates with no spread are removed.'],
     ['Same balance in every band', 'Each band keeps 50% traps and 50% safe cases, so difficulty never says "pick the riskier option".'] ] },
-  reward: { sub: 'One score per answer, 0 to 1. An invalid or cut answer gets −1.', items: [
-    ['50%: choice', 'Half: how good the chosen option is, from the worst EV in the scene (0) to the best (1). Half: 1 only for the best option, so a close runner-up still loses.'],
-    ['25%: P accuracy', 'Based on the squared gap between each predicted P and the true P. It scores 0.93 at a gap of 0.05, 0.75 at 0.10 and 0.32 at 0.20. It never drops to a flat 0, so a weak group still gets a signal.'],
+  reward: { sub: 'One score per answer, 0 to 1. An invalid, unlisted-blocker, or cut answer gets −1.', items: [
+    ['45%: choice', 'Half: how good the chosen option is, from the worst EV in the scene (0) to the best (1). Half: 1 only for the best option, so a close runner-up still loses.'],
+    ['20%: P accuracy', 'Based on the squared gap between each predicted P and the true P. It scores 0.93 at a gap of 0.05, 0.75 at 0.10 and 0.32 at 0.20. It never drops to a flat 0, so a weak group still gets a signal.'],
     ['15%: V and C', 'How close V and C are to the physics values, on a log scale, so a pass worth 3 is graded as strictly as a shot worth 100.'],
+    ['10%: R_why causal tags', 'Grades perceived-state lane (50%, blocker ID + arrival margin), gain (25%, defenders beaten / space / goal), and risk (25%, counter-exposure / rebound / loss) tags per option.'],
     ['10%: arithmetic', 'Full credit if every EV equals P × V − (1 − P) × C within tolerance and the choice is the top EV, falling to 0 at three times the tolerance.'],
-    ['Reward comparison', 'A choice-only GRPO arm starts from the same SFT checkpoint. It tests the main claim: separate P, V and C rewards make a better decision-maker than a reward on the choice alone.'] ] },
+    ['Reward comparison', 'A choice-only GRPO arm starts from the same SFT checkpoint. It tests the main claim: verifiable R_why and separate P, V, C rewards make a better, more faithful decision-maker than choice reward alone.'] ] },
   hacking: { sub: 'GRPO raises the reward, not the skill. Three layers can be exploited.', items: [
     ['The three layers', 'The parser that reads the answer, the formula that scores it, and the engine that makes the labels.'],
-    ['Hack test (Gate 1b)', '10 cheat answers on 500 decisions: duplicate or extra IDs, flat numbers, hedged P, the right choice with random numbers, always option 1, always shoot. Each must score clearly below the engine answer.'],
+    ['Hack test (Gate 1b)', '12 cheat answers on 500 decisions: duplicate or extra IDs, unlisted blocker IDs, random causal tags, flat numbers, hedged P, right choice with random numbers, always option 1, always shoot. Each must score clearly below the engine answer.'],
     ['Engine vs. reality', '300 real passes from the calibration matches. If the Brier score of P on them gets worse while the reward rises, the phase stops.'],
     ['Other monitors', 'Position bias, hedged P spread, free text before the block, and choices that copy known engine errors. Each alarm has a stop rule.'] ] },
   metrics: { sub: 'What counts as a win. Three seeds, paired 95% bootstrap CIs, Holm-corrected p-values.', items: [
-    ['M1: own benchmark (primary)', '1,000 fresh decisions from the 6 held-out matches. Beat every baseline, few-shot and searched prompts included, at p < 0.05.'],
-    ['M2: real outcomes', 'About 5,000 real passes in the held-out matches. The model\'s P must beat base and xPass on Brier and AUC. Its V must predict real shots better than base.'],
-    ['M3: SportD', 'Beat base, frontier models, real players and "always shoot" (0.48).'],
+    ['M1: own benchmark (primary)', '1,000 fresh decisions from the 6 held-out matches. Beat every rule, base, and frontier baseline at p < 0.05; report layout invariance, plain-prose skill, and non-LLM specialist contrast.'],
+    ['Causal faithfulness (M1)', 'On 100 held-out counterfactual pairs: (a) input-perturbation sensitivity (tag updates + Δp calibration) and (b) CSR/CRoS-style trace-edit faithfulness (editing written tags flips downstream p/v/c and choice).'],
+    ['M2: real outcomes', 'About 5,000 real passes in the held-out matches. The model\'s P must beat base and xPass on Brier and AUC. Its V must predict real shots better than base. Non-LLM specialist reported alongside.'],
+    ['M3: SportD', 'Beat base, frontier models, real players and "always shoot" (0.48), preceded by the 30–50 item text-layout conflation pilot.'],
     ['M4: belief repair', 'Move ρ between perceived P and perceived EV into −0.16 to 0.00, near the true −0.08.'],
-    ['M6: no damage', 'MMLU within 1.5 points, IFEval within 2 points, 0% format leakage.'],
+    ['M6: no damage', 'MMLU within 1.5 points, IFEval within 2 points, 0% format leakage (<decision> and causal-tag syntax).'],
     ['One final test', 'The held-out matches, SportD and the transfer sets score the frozen adapter once. Promotion uses only the 3 development matches.'],
     ['Honest numbers', 'Every number comes from an archived log. No rounding in our favor. Failures are reported.'] ] },
   baselines: { sub: 'Frozen before GRPO Round 1. They show that prompting cannot do what training does.', items: [
@@ -568,11 +573,12 @@ const INFO = {
     ['Few-shot', 'The factored prompt plus 8 engine-labeled training decisions with full answers. The prompt gets the same data as training.'],
     ['Searched prompt', 'GEPA prompt search through DSPy, on training decisions, with a fixed budget of metric calls.'],
     ['Frontier models', 'Claude Opus 5.5 and GPT 6.2 Sol at their highest reasoning setting, as plain model calls through the subscriptions. All 5 prompts, on fixed 200-item subsets.'],
-    ['Also reported', 'The SFT-only checkpoint shows what GRPO adds. The choice-only GRPO arm shows what the separate P, V and C rewards add.'] ] },
+    ['Non-LLM specialist', 'HistGradientBoostingRegressor on §6.6 scene/option features reported on M1 and M2 to contrast narrow in-domain regression against cross-sport transfer, rule switching, prose answers, and M4 belief repair.'],
+    ['Also reported', 'The SFT-only checkpoint shows what GRPO adds. The choice-only GRPO arm shows what verifiable R_why and separate P, V, C rewards add.'] ] },
   transfer: { sub: 'Does the skill leave football? Do experts agree with it?', items: [
     ['M5: basketball', '200 decisions labeled by the same engine, half traps. Zero basketball training rows. Graded on the choice and on P only, because its V and C use points.'],
     ['M8: robot soccer', '200 RoboCup Small Size League decisions from public match logs, with robot constants. The choice is also compared with the robot team\'s own planner.'],
-    ['Sport line', 'Every prompt starts with the sport and its rules, for example "Sport: basketball (no offside)". Training never contrasts sport lines, so the switch relies on pretraining.'],
+    ['Sport line & rule toggle', 'Every prompt starts with the sport and its rules. 15% of football training rows toggle offside off ("Sport: football (no offside)") with exact labels to teach rule-switching before M5, while M5 still measures residual offside carryover.'],
     ['M9: blind experts', 'Two raters compare the model\'s choice with the pass the real player made on 40 held-out frames, without knowing which is which. Rater 2\'s judgments are reported apart.'],
     ['Reported as measured', 'M5, M8 and M9 are not promotion gates. They are reported also when they fail.'] ] },
   plan: { sub: 'Dec 5 to Dec 10. Final push on Dec 10 by 5:00 PM CET.', items: [
@@ -596,6 +602,9 @@ const INFO = {
     ['LoRA', 'Small low-rank adapters trained on top of frozen model weights.'],
     ['SFT', 'Supervised fine-tuning: the model learns to copy correct answers.'],
     ['GRPO', 'Group Relative Policy Optimization: answers that score above their group\'s average get more likely.'],
+    ['Causal tags', 'Three compact, engine-verifiable perceived-state tags per option (lane, gain, risk) written before p, v, c, ev and graded by R_why.'],
+    ['Counterfactual pair', 'A real frame paired with a single-variable physical perturbation (blocker shift, closing speed, offside line, or rule toggle) to teach and test cause-and-effect.'],
+    ['Trace-edit faithfulness', 'CSR/CRoS-style check: editing a written causal tag in the model\'s prefix must flip downstream p/v/c and choice when causal.'],
     ['Decision gap', 'How far the best option is ahead of the second-best. A small gap means a hard decision.'],
     ['Zero-shot', 'Tested on a task with no examples of that task in training.'],
     ['MMLU and IFEval', 'Broad tests of general knowledge and of following instructions. They show if training damaged the model.'],
