@@ -26,6 +26,7 @@ from halo_sport.event_trees import (
     keeper_reach_times,
     loose_ball_race,
     race_cost,
+    race_share,
     tree_engine,
     woodwork_bands,
 )
@@ -642,10 +643,11 @@ def test_fitted_tree_constants_load_from_the_constants_file(tmp_path):
     path = tmp_path / "constants.json"
     path.write_text(
         '{"reaction": 0.0, "event_trees": {"q_ctrl": [1.4, 0.0, 0.0], "held": [-0.5, -0.1, -0.4], '
-        '"contacts": {"parry_lambda": 0.2}}}'
+        '"race": [-1.3, 0.9, -0.06], "contacts": {"parry_lambda": 0.2}}}'
     )
     tc = TreeConstants.fitted(path)
     assert tc.q_ctrl == (1.4, 0.0, 0.0) and tc.held == (-0.5, -0.1, -0.4)
+    assert tc.race == (-1.3, 0.9, -0.06)
     assert tc.contacts.parry_lambda == 0.2
     assert tc.contacts.block_restitution == ContactConstants().block_restitution
     assert tc.t_up == TreeConstants().t_up
@@ -730,3 +732,26 @@ def test_a_pass_with_no_defender_in_view_is_labelled():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_fitted_race_splits_each_claim_by_its_margin_and_the_ball_speed():
+    """Without a fitted race each claim goes by the arrival logistic; a fitted race replaces it with
+    ``sigmoid(a + b margin + c (speed - 10))`` and moves no mass in or out of the race."""
+    consts = EngineConstants()
+    margin, speed = np.array([-1.0, 0.0, 2.0]), np.array([4.0, 10.0, 16.0])
+    logistic = 1 / (1 + np.exp(-math.pi / math.sqrt(3) * margin / consts.timing_scale))
+    np.testing.assert_allclose(race_share(margin, speed, consts, None), logistic)
+    a, b, c = -1.3, 0.9, -0.06
+    want = 1 / (1 + np.exp(-(a + b * margin + c * (speed - 10.0))))
+    np.testing.assert_allclose(race_share(margin, speed, consts, (a, b, c)), want)
+    # Our attacker stands on the ball's line, far ahead of the defender: the arrival logistic gives us the ball, a
+    # fitted race that ignores the margin gives us sigmoid(-3) of it.
+    scene = _scene([(30.0, 10.0), (62.0, 34.0)], [(45.0, 60.0), (104.0, GOAL_Y)], def_gk=1)
+    path = np.stack([np.linspace(60.0, 66.0, 13), np.full(13, 34.0), np.zeros(13)], -1)[None]
+    balls = LooseBalls(path, 1.0 + np.arange(13)[None] * 0.1, np.array([1.0]), np.array([1.0]), np.array([False]),
+                       [None])  # fmt: skip
+    arrival = loose_ball_race(FrameFuture(scene), balls, consts)
+    fitted = loose_ball_race(FrameFuture(scene), balls, consts, (-3.0, 0.0, 0.0))
+    assert arrival.p_us.sum() > 0.95
+    assert fitted.p_us.sum() == pytest.approx(1 / (1 + np.exp(3.0)), abs=1e-6)
+    assert fitted.p_us.sum() + fitted.p_them.sum() == pytest.approx(arrival.p_us.sum() + arrival.p_them.sum())
