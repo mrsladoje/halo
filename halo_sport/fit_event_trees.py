@@ -339,33 +339,41 @@ def fit_held(saves: list[dict]) -> dict:
 
 # Ball velocity is read over this many frames on each side of a frame.
 TOUCH_WINDOW = 2
+# Frames either side of the closest approach searched for the largest change of the ball's velocity.
+TOUCH_SEARCH = 3
+# A touch needs the ball's own flight into it: its incoming velocity is read no sooner than this after the release
+# (s), and stays steady over the two windows before the touch.
+INCOMING_FLIGHT_S = 0.2
 # A frame is free flight when no player is this close to the ball and it moves at least TOUCH_MIN_SPEED.
 FREE_FLIGHT_M = 4.0
 TOUCH_MIN_SPEED = 3.0
 # The touch threshold is this quantile of the velocity change in free flight: the tracking noise a touch must beat.
 TOUCH_NOISE_QUANTILE = 0.95
-# A team keeps a touched ball when it holds it this long from the touch, each of its possessions starting at most
-# KEPT_GAP_S after the touch or after the one before (continuous possession).
+# A team keeps a touched ball when it holds it this long from the touch (KEPT_S), its first possession starting at
+# most KEPT_GAP_S after the touch; between two of its possessions the ball flies at most KEPT_PASS_S (a pass).
 KEPT_S = 1.0
 KEPT_GAP_S = 0.5
+KEPT_PASS_S = 3.0
 
 
 def is_kept(spans: list[tuple[int, int, int]], contact: int, team: int, fps: float) -> bool:
     """Whether ``team`` keeps the ball after the touch at frame ``contact``: ``spans`` are the possessions
     ``(frame_start, frame_end, team)`` after the pass, in order. The team's first possession starts within
-    ``KEPT_GAP_S`` of the touch, and no opponent possession starts before ``KEPT_S`` from it; a pass between two of
-    its players inside that time still counts. Possessions that end before ``KEPT_S`` with nothing after are not
-    kept."""
+    ``KEPT_GAP_S`` of the touch, no opponent possession starts before ``KEPT_S`` from it, and the team holds the ball
+    through that second: a possession of its own covers the second's end, or the ball is then on a pass of at most
+    ``KEPT_PASS_S`` between two of its possessions. Anything else (nothing after, a long gap) is not kept."""
     if not spans or spans[0][2] != team or spans[0][0] - contact > KEPT_GAP_S * fps:
         return False
     until = contact + KEPT_S * fps
+    last_end = None
     for start, end, holder in spans:
         if start > until:
-            return True
+            return holder == team and last_end is not None and start - last_end <= KEPT_PASS_S * fps
         if holder != team:
             return False
         if end >= until:
             return True
+        last_end = end
     return False
 
 
@@ -402,13 +410,39 @@ def touch_threshold() -> float:
     return float(np.quantile(noise, TOUCH_NOISE_QUANTILE))
 
 
+def _has_incoming_flight(track: td.Tracking, frames: np.ndarray, release: int, threshold: float) -> np.ndarray:
+    """Per frame, whether the ball flew on its own into it: the incoming window starts ``INCOMING_FLIGHT_S`` or more
+    after the ``release`` and its velocity differs by less than ``threshold`` from the window before it."""
+    k = TOUCH_WINDOW
+    f = np.asarray(frames)
+    late = f - 2 * k >= release + round(INCOMING_FLIGHT_S * track.fps)
+    g = np.clip(f, 2 * k, len(track.ball) - 1)
+    b = track.ball[:, :2].astype(float)
+    steady = np.linalg.norm((b[g] - b[g - k]) - (b[g - k] - b[g - 2 * k]), axis=-1) * track.fps / k < threshold
+    return late & steady
+
+
+def _touches_at(track: td.Tracking, f: int, team: int, sign: int, consts: EngineConstants) -> bool:
+    """Whether at frame ``f`` the nearest player of both teams is a detected player of ``team`` who reaches the ball
+    (``td.reaching``)."""
+    d = np.linalg.norm(track.pos[f] - track.ball[f, :2], axis=1)
+    nearest = int(np.nanargmin(np.where(np.isfinite(d), d, np.inf)))
+    reach = (track.team == team) & track.detected[f] & td.reaching(track, f, team, sign, consts)
+    return bool(reach[nearest])
+
+
 def first_touch(
     track: td.Tracking, start: int, end: int, team: int, sign: int, consts: EngineConstants, threshold: float
 ) -> int | None:
-    """The first frame in ``start..end`` where a detected player of ``team`` touches the ball. Each run of frames in
-    which his team reaches the ball (``td.reaching``) is tested once, at the frame its nearest player is closest: a
-    touch when he is the nearest player of both teams there and the ball's velocity changes by at least
-    ``threshold``. Nearness alone is no touch."""
+    """The first frame in ``start..end`` (``start`` follows the release) where a detected player of ``team`` touches
+    the ball. Each run of frames in which his team reaches the ball (``td.reaching``) is tested once, at the frame
+    its nearest player is closest: a touch when he is the nearest player of both teams there and the ball's velocity
+    changes by at least ``threshold``. Nearness alone is no touch. The touch frame is the largest velocity change
+    within ``TOUCH_SEARCH`` frames of that closest frame among those the ball flew into on its own
+    (``_has_incoming_flight``): a change whose incoming window holds the kick is the pass, not a touch. The touch
+    frame must itself pass the touch rule (``_touches_at``): a turn where another player is nearest, or where no
+    player of ``team`` reaches the ball, is not his touch."""
+    release = start - 1
     end = min(end, len(track.ball) - TOUCH_WINDOW - 1)
     f = start
     while f <= end:
@@ -428,7 +462,14 @@ def first_touch(
         d = np.linalg.norm(track.pos[best] - track.ball[best, :2], axis=1)
         nearest = int(np.nanargmin(np.where(np.isfinite(d), d, np.inf)))
         if track.team[nearest] == team and velocity_change(track, np.array([best]))[0] >= threshold:
-            return best
+            # The touch is where the ball turns, which can be a frame or two before he is closest to it.
+            near = np.arange(max(start, best - TOUCH_SEARCH), min(end, best + TOUCH_SEARCH) + 1)
+            near = near[_has_incoming_flight(track, near, release, threshold)]
+            dv = np.nan_to_num(velocity_change(track, near), nan=-np.inf)
+            if len(near) and dv.max() >= threshold:
+                peak = int(near[np.argmax(dv)])
+                if _touches_at(track, peak, team, sign, consts):
+                    return peak
     return None
 
 
@@ -508,8 +549,14 @@ def _q_log_loss(samples, cols: tuple[int, ...], w: np.ndarray) -> float:
 
 
 def fit_q_ctrl(samples: list[tuple[float, float, bool, bool]], matches: np.ndarray) -> dict:
-    """``q_ctrl`` on the touches: each of ``Q_CTRL_MODELS`` scored out of fold over two folds by match; the constant
-    unless another has a lower log loss; the pick refitted on every touch as ``(a, b, c)``."""
+    """``q_ctrl`` on the touches of failed passes, the event the tree's interception models (a touched pass that is
+    still completed is no failure, so it never takes the tree): each of ``Q_CTRL_MODELS`` scored out of fold over two
+    folds by match; the constant unless another has a lower log loss; the pick refitted on every such touch as
+    ``(a, b, c)``. The touches of completed passes are only counted in the report."""
+    every = samples
+    failed = np.array([not s[3] for s in samples], bool)
+    samples = [s for s, f in zip(samples, failed, strict=True) if f]
+    matches = np.asarray(matches)[failed]
     fold = match_folds(matches)
     scores = {}
     for name, cols in Q_CTRL_MODELS.items():
@@ -524,11 +571,11 @@ def fit_q_ctrl(samples: list[tuple[float, float, bool, bool]], matches: np.ndarr
     w = _q_logit(samples, cols)
     coef = np.zeros(3)
     coef[[0, *[1 + c for c in cols]]] = w
-    y = np.array([s[2] for s in samples], bool)
-    completed = np.array([s[3] for s in samples], bool)
+    y = np.array([s[2] for s in every], bool)
+    completed = np.array([s[3] for s in every], bool)
     return {
         "n": len(samples),
-        "kept_rate": float(y.mean()),
+        "kept_rate": float(y[~completed].mean()),
         "failed_passes": {"n": int((~completed).sum()), "kept": int(y[~completed].sum())},
         "completed_passes": {"n": int(completed.sum()), "kept": int(y[completed].sum())},
         "match_fold_log_loss": scores,
@@ -550,7 +597,7 @@ def q_ctrl_fit(consts: EngineConstants) -> tuple[dict, dict]:
     report = fit_q_ctrl(samples, np.array(matches)) if samples else {"n": 0}
     report["touch_threshold"] = threshold
     fitted = {}
-    if len(samples) >= MIN_SAMPLES:
+    if report["n"] >= MIN_SAMPLES:
         fitted = {"q_ctrl": report["coef"]}
     return fitted, report
 

@@ -444,7 +444,7 @@ def load_samples() -> list[oracle.Sample]:
     referee passed or took; raises when the cache is missing or covers other matches."""
     if not SAMPLES.exists():
         raise FileNotFoundError(f"{SAMPLES} is missing: run python -m halo_sport.oracle to write the oracle samples")
-    samples = [oracle.Sample(**d) for d in json.loads(SAMPLES.read_text())]
+    samples = oracle.load_samples(SAMPLES)
     matches = {s.match_id for s in samples}
     calibration = set(td.IDSSE_MATCHES) | set(td.SC_CALIBRATION)
     if matches != calibration:

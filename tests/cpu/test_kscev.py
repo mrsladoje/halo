@@ -9,13 +9,15 @@ import pytest
 
 from halo_sport.kscev import (
     BALL_TYPES,
-    CHOICE_SAMPLES,
     CROSSBAR,
+    DT_SAMPLE,
     GOAL_HALF_WIDTH,
     GOAL_INNER_HEIGHT,
     GOAL_Y,
     LAUNCH_P_TIE,
     N_SAMPLES,
+    NODE_SPEEDS,
+    PASS_SAMPLES,
     PITCH_X,
     SAMPLE_TIMES,
     SHOT_HEIGHT_TOLERANCE,
@@ -37,20 +39,24 @@ from halo_sport.kscev import (
     keeper_need_time,
     launch_table,
     load_fitted_constants,
+    node_table,
     normal_quantile,
     off_target_nodes,
     on_target_share,
     pass_failure_cost,
     pass_value,
     perturbed_launch_paths,
+    pick_launch,
     pitch_control,
     pitch_control_disc,
     place_paths,
     reach_time,
+    reach_time_lower_bound,
     reach_time_pairs,
-    shot_node_path,
+    shot_node_paths,
     simulate_reach_time,
-    spread_launches,
+    simulate_steps,
+    solved_launches,
     truncated_nodes,
     turnover_cost,
     turnover_costs,
@@ -137,6 +143,76 @@ def test_reach_time_of_a_pair_does_not_depend_on_its_batch():
     np.testing.assert_array_equal(batch, alone)
 
 
+def _step_one_row(pos, vel, top, acc, dec, t_max, handoff, dt=0.05, radius=0.005):
+    """Scalar reference of ``simulate_steps`` for one row aimed at the origin: (time, x, y, vx, vy, hand-off time)."""
+    x, y, vx, vy, t = *pos, *vel, 0.0
+    while t < t_max:
+        dist = math.hypot(x, y)
+        if dist <= radius:
+            return t, x, y, vx, vy, math.nan
+        speed = math.hypot(vx, vy)
+        if handoff is not None and t > 0.0 and speed * speed / (2 * dec) + speed * handoff < dist:
+            return math.nan, x, y, vx, vy, t
+        ux, uy = -x / dist, -y / dist
+        good = max(vx * ux + vy * uy, 0.0)
+        bx, by = vx - good * ux, vy - good * uy
+        bad = math.hypot(bx, by)
+        if bad > 1e-9:
+            cut = min(bad, dec * dt)
+            vx, vy = vx - bx / bad * cut, vy - by / bad * cut
+        else:
+            run = min(top, min(good, top) + acc * dt)
+            vx, vy = ux * run, uy * run
+        mx, my = vx * dt, vy * dt
+        frac = min(max((-x * mx - y * my) / max(mx * mx + my * my, 1e-24), 0.0), 1.0)
+        arrived = math.hypot(x + mx * frac, y + my * frac) <= radius
+        x, y = x + mx, y + my
+        if arrived:
+            return t + frac * dt, x, y, vx, vy, math.nan
+        t += dt
+    return math.inf, x, y, vx, vy, math.nan
+
+
+def test_each_stepped_row_ends_with_the_state_it_gets_alone():
+    """Rows leave the stepped batch at different steps (arrived at the start, arrived in a step, handed off, still
+    running at the horizon); each one's time, position and velocity are the bits it gets alone, which the hand-off to
+    the closed form relies on."""
+    rng = np.random.default_rng(4)
+    n = 400
+    here = rng.uniform(-3, 3, (n, 2)) * rng.choice([0.001, 1, 5], (n, 1))
+    heading = rng.uniform(0, 2 * math.pi, n)
+    vel = np.c_[np.cos(heading), np.sin(heading)] * rng.uniform(0, 9, n)[:, None]
+    top, acc, dec = rng.uniform(6, 9, n), rng.uniform(2, 7, n), rng.uniform(3, 9, n)
+    for handoff, t_max in ((0.5, 60.0), (None, 0.4)):
+        batch = simulate_steps(here, vel, np.zeros(2), top, acc, dec, 0.05, 0.005, t_max, handoff)
+        alone = [
+            simulate_steps(here[i : i + 1], vel[i : i + 1], np.zeros(2), top[i], acc[i], dec[i], 0.05, 0.005, t_max,
+                           handoff)
+            for i in range(n)
+        ]  # fmt: skip
+        for got, want in zip(batch, (np.concatenate([a[k] for a in alone]) for k in range(4)), strict=True):
+            np.testing.assert_array_equal(got, want)
+        for i in range(0, n, 7):
+            want = _step_one_row(here[i], vel[i], top[i], acc[i], dec[i], t_max, handoff)
+            got = (batch[0][i], *batch[1][i], *batch[2][i], batch[3][i])
+            np.testing.assert_allclose(got, want, rtol=0, atol=1e-9)
+        assert np.isnan(batch[0]).any() if handoff else np.isinf(batch[0]).any()
+        assert (batch[0] == 0.0).any()
+
+
+def test_the_reach_time_lower_bound_never_exceeds_the_reach_time_on_a_grid_of_points():
+    """``_reach_where_relevant`` skips the exact reach time where this bound already rules a player out, so a bound
+    above the true time (a wrong axis or shape) would change labels."""
+    rng = np.random.default_rng(5)
+    team = Team.build(rng.uniform(0, 100, (11, 2)), rng.uniform(-9, 9, (11, 2)))
+    points = rng.uniform(0, 100, (6, 9, 2))
+    bound = reach_time_lower_bound(team, points, 0.3)
+    exact = reach_time(team, points, 0.3)
+    assert bound.shape == exact.shape == (11, 6, 9)
+    assert (bound <= exact + 1e-9).all()
+    assert (bound > 0.3).all()
+
+
 def test_closed_form_reach_time_matches_the_step_simulation():
     """The reach time agrees with the 0.05 s step simulation on realistic states (99th percentile and mean)."""
     consts = EngineConstants()
@@ -218,18 +294,19 @@ def test_lofted_ball_into_space_can_be_received_after_its_second_bounce(engine):
     passer, runner = (30.0, 20.0), (40.0, 20.0)
     label = engine.label_option(_open_play([passer, runner], [(10.0, 60.0)]), Option("lofted:long", (62.0, 20.0)))
     assert label.p > 0
-    grid, traj = launch_table("lofted:long", engine.consts)
-    row = int(np.where((grid[:, 0] == label.launch[0]) & (grid[:, 1] == label.launch[1]))[0][0])
-    second_landing = SAMPLE_TIMES[np.argmax(traj.bounces[row] >= 2)]
-    assert traj.bounces[row].max() >= 2
-    assert label.arrival_time > second_landing
+    # The launch is solved between two node speeds; the ball has landed twice on both of them.
+    nodes = node_table("lofted:long", label.launch[1], engine.consts)
+    hi = int(np.searchsorted(NODE_SPEEDS, label.launch[0]))
+    for row in (hi - 1, hi):
+        assert nodes.bounces[row].max() >= 2
+        assert label.arrival_time > SAMPLE_TIMES[np.argmax(nodes.bounces[row] >= 2)]
 
 
 def test_shot_at_the_keeper_is_saved_more_often(engine):
     scene = _keeper_scene((90.0, GOAL_Y))
     ball = BALL_TYPES["shot:placed"]
-    at_body = engine._shot_paths(ball, scene.ball, (GOAL_Y, 0.5))[1][:1]
-    aside = engine._shot_paths(ball, scene.ball, (GOAL_Y + 3.0, 0.5))[1][:1]
+    at_body = engine._shot_paths(ball, scene.ball, [(GOAL_Y, 0.5)])[2][:1]
+    aside = engine._shot_paths(ball, scene.ball, [(GOAL_Y + 3.0, 0.5)])[2][:1]
     assert (
         evaluate_shots(scene, at_body, engine.consts).saved[0] > evaluate_shots(scene, aside, engine.consts).saved[0]
     )
@@ -313,8 +390,9 @@ def test_a_spread_node_crosses_at_the_height_it_asks_for(aim_z):
     """A node above the bar never borrows a low path: its path crosses the line at its own height."""
     consts = EngineConstants()
     origin = np.array([PITCH_X - 20.0, GOAL_Y])
-    path = shot_node_path("shot:placed", 20.0, origin, (GOAL_Y + 1.0, aim_z), consts)
-    assert path is not None
+    paths, found = shot_node_paths("shot:placed", 20.0, origin, [(GOAL_Y + 1.0, aim_z)], consts)
+    assert found[0]
+    path = paths[0]
     k = int(np.argmax(path[:, 0] >= PITCH_X))
     f = (PITCH_X - path[k - 1, 0]) / (path[k, 0] - path[k - 1, 0])
     crossing = path[k - 1] + f * (path[k] - path[k - 1])
@@ -324,7 +402,8 @@ def test_a_spread_node_crosses_at_the_height_it_asks_for(aim_z):
 
 def test_a_node_no_launch_reaches_is_a_miss_not_a_goal():
     consts = EngineConstants()
-    assert shot_node_path("shot:placed", 18.0, np.array([PITCH_X - 30.0, GOAL_Y]), (GOAL_Y, 40.0), consts) is None
+    _, found = shot_node_paths("shot:placed", 18.0, np.array([PITCH_X - 30.0, GOAL_Y]), [(GOAL_Y, 40.0)], consts)
+    assert not found[0]
 
 
 def test_the_spread_above_the_bar_never_scores():
@@ -474,7 +553,10 @@ def test_a_longer_chip_is_kicked_harder_not_stretched():
     targets = np.array([[46.0, 34.0], [48.0, 34.0], [50.0, 34.0]])
     paths = perturbed_launch_paths("lofted:chip", launch, origin, aim, targets, consts)
     assert paths.speed[0, 0] < paths.speed[1, 0] < paths.speed[2, 0]
-    assert paths.speed[1, 0] == pytest.approx(grid[launch, 0])
+    # The centre node lands at the aim at about the launch speed (the choice may stretch a launch by up to 8 %).
+    assert paths.speed[1, 0] == pytest.approx(grid[launch, 0], rel=0.05)
+    first = np.argmax(paths.bouncing[1])
+    assert paths.pos[1, first - 1, 0] <= aim[0] + 0.5 and paths.pos[1, first, 0] >= aim[0] - 0.5
 
 
 def test_an_offside_receiver_gets_no_completion_from_any_execution_node(engine):
@@ -487,14 +569,14 @@ def test_an_offside_receiver_gets_no_completion_from_any_execution_node(engine):
 
 
 def test_the_launch_is_the_fastest_to_the_aim_among_those_near_the_best_p(engine):
-    # P rounded to two decimals chose a 1.70 s launch (P 0.698) over a 1.35 s one (P 0.694).
-    scene = _open_play([(44.4, 36.8), (70.2, 36.9)], [(53.9, 27.1), (67.6, 43.0)])
-    origin, aim = scene.ball.astype(float), np.array([70.2, 36.9])
+    # The highest P (0.774) reaches the aim at 1.40 s; a launch with P 0.768 reaches it at 1.20 s.
+    scene = _open_play([(30.26, 52.11), (52.4, 50.72)], [(40.14, 50.5), (42.58, 44.65)])
+    origin, aim = scene.ball.astype(float), np.array([52.4, 50.72])
     dist = float(np.hypot(*(aim - origin)))
     consts = engine.consts
-    idx = spread_launches(candidate_launches("driven", dist, consts))
+    idx = candidate_launches("driven", dist, consts)
     placed = place_paths("driven", idx, origin, aim, consts)
-    p = evaluate_passes(scene, placed, np.full(len(idx), BALL_TYPES["driven"].control), consts, CHOICE_SAMPLES).p
+    p = evaluate_passes(scene, placed, np.full(len(idx), BALL_TYPES["driven"].control), consts, PASS_SAMPLES).p
     reached = np.hypot(*(placed.pos[..., :2] - origin).transpose(2, 0, 1)) >= dist - 1e-6
     t_aim = np.where(reached.any(axis=1), SAMPLE_TIMES[np.argmax(reached, axis=1)], np.inf)
     eligible = p >= p.max() - LAUNCH_P_TIE
@@ -608,3 +690,140 @@ def test_pass_value_reads_pitch_control_over_the_5_m_disc():
     beaten = defenders_beaten(scene, point, 1.0, consts)
     want = min(consts.value_cap, 100 * model.xt[ix, iy] * disc * math.exp(consts.beta_v * beaten) / model.z_v[ix, iy])
     assert pass_value(scene, point, 1.0, consts, model) == pytest.approx(want)
+
+
+def test_an_integer_reaction_gives_the_same_reach_times():
+    team = Team.build([(0.0, 0.0), (10.0, 5.0)], [(4.0, 0.0), (0.0, 0.0)])
+    points = np.array([(3.0, 0.5), (20.0, 0.0)])
+    assert np.allclose(reach_time(team, points, 0), reach_time(team, points, 0.0))
+
+
+def test_a_very_short_pass_finds_its_receiver_and_never_the_passer():
+    # The coarse choice grid holds no playable point near a teammate 1.15 m away; the final grid does.
+    scene = _open_play([(50.0, 34.0), (51.15, 34.0)], [(70.0, 20.0)])
+    label = Engine().label_option(scene, Option("driven", (51.15, 34.0)))
+    assert label.receiver == 1
+    assert label.p > 0.05  # 0.0697 before the receiver was fixed on the coarse grid: a fast ball, hard to control
+
+
+def test_the_passer_is_no_receiver_where_no_teammate_can_play_the_ball():
+    scene = _open_play([(50.0, 34.0), (10.0, 60.0)], [(70.0, 20.0)])
+    placed = place_paths("driven", np.array([0]), scene.ball.astype(float), np.array([80.0, 34.0]), EngineConstants())
+    out = evaluate_passes(scene, placed, np.array([BALL_TYPES["driven"].control]), EngineConstants(), PASS_SAMPLES)
+    assert out.receiver[0] != scene.passer
+
+
+def _crossing_height(path: np.ndarray, origin: np.ndarray, aim_y: float) -> float:
+    dist = float(np.hypot(PITCH_X - origin[0], aim_y - origin[1]))
+    d = np.hypot(*(path[:, :2] - origin).T)
+    k = int(np.argmax(d >= dist))
+    return float(np.interp(dist, d[k - 1 : k + 1], path[k - 1 : k + 1, 2]))
+
+
+@pytest.mark.parametrize("aim_z", [2.30, 2.34, 2.40, 2.526])
+@pytest.mark.parametrize(("speed", "x"), [(14.0, PITCH_X - 2.525), (18.0, PITCH_X - 2.525), (22.0, 80.0)])
+def test_a_shot_node_crosses_the_bar_line_on_its_aims_side(aim_z, speed, x):
+    origin = np.array([x, GOAL_Y])
+    paths, found = shot_node_paths("shot:placed", speed, origin, [(GOAL_Y, aim_z)], EngineConstants())
+    if found[0]:
+        assert (_crossing_height(paths[0], origin, GOAL_Y) <= GOAL_INNER_HEIGHT) == (aim_z <= GOAL_INNER_HEIGHT)
+
+
+def test_the_launch_choice_searches_every_candidate(engine):
+    # Eight launches spread over the 72 candidates missed one with P 0.355 and chose P 0.284.
+    passer, receiver = (53.61, 22.28), (79.31, 32.04)
+    scene = _scene([passer, receiver], [(58.5, 29.42), (72.09, 29.94), (100.0, 66.0), (104.0, GOAL_Y)], def_gk=3)
+    origin, aim = np.array(passer), np.array(receiver)
+    dist = float(np.hypot(*(aim - origin)))
+    consts = engine.consts
+    idx = candidate_launches("driven", dist, consts)
+    placed = place_paths("driven", idx, origin, aim, consts)
+    p = evaluate_passes(scene, placed, np.full(len(idx), BALL_TYPES["driven"].control), consts, PASS_SAMPLES).p
+    best = int(idx[pick_launch(placed.pos, p, origin, dist)])
+    label = engine.label_option(scene, Option("driven", receiver))
+    grid, _ = launch_table("driven", consts)
+    assert tuple(grid[best]) == label.launch
+
+
+def test_ground_nodes_past_the_fastest_ground_launch_take_their_own_speed():
+    # At 18 m/s, the fastest ground launch, targets at 14.00 m and 16.06 m both got the 18 m/s path.
+    consts = EngineConstants()
+    origin, aim = np.array([30.0, 34.0]), np.array([45.0, 34.0])
+    grid, _ = launch_table("ground", consts)
+    launch = int(np.flatnonzero(grid[:, 0] == 18.0)[0])
+    targets = np.array([[44.0, 34.0], [45.0, 34.0], [46.06, 34.0]])
+    paths = perturbed_launch_paths("ground", launch, origin, aim, targets, consts)
+    assert paths.speed[0, 0] < paths.speed[1, 0] < paths.speed[2, 0]
+    assert paths.speed[1, 0] == pytest.approx(18.0)
+    nominal = place_paths("ground", np.array([launch]), origin, aim, consts)
+    t_aim = np.interp(15.0, np.hypot(*(nominal.pos[0, :, :2] - origin).T), SAMPLE_TIMES)
+    at = [np.interp(t_aim, SAMPLE_TIMES, np.hypot(*(paths.pos[r, :, :2] - origin).T)) for r in range(3)]
+    np.testing.assert_allclose(at, [14.0, 15.0, 16.06], atol=0.1)
+
+
+def test_a_chip_node_past_the_hardest_kick_falls_short_and_keeps_its_own_speeds():
+    consts = EngineConstants()
+    origin = np.array([10.0, 34.0])
+    grid, _ = launch_table("lofted:chip", consts)
+    launch = int(np.flatnonzero(grid[:, 0] == grid[:, 0].max())[0])
+    reach = float(launch_table("lofted:chip", consts)[1].landing[launch])
+    aim = origin + (reach, 0.0)
+    targets = np.array([aim, origin + (reach * 1.05, 0.0), origin + (90.0, 0.0)])
+    paths = perturbed_launch_paths("lofted:chip", launch, origin, aim, targets, consts)
+    hardest = node_table("lofted:chip", float(grid[launch, 1]), consts)
+    # The far node is the hardest kick itself, unscaled: it falls short of its target.
+    np.testing.assert_allclose(paths.pos[2, :, 0] - origin[0], hardest.pos[-1, :, 0], atol=1e-9)
+    np.testing.assert_allclose(paths.speed[2], hardest.speed[-1])
+    assert hardest.landing[-1] < 90.0
+    # A node within reach is a blend of two integrated launches, and its first step matches its launch speed.
+    step = np.linalg.norm(paths.pos[1, 1] - paths.pos[1, 0])
+    assert paths.speed[1, 0] > paths.speed[0, 0]
+    assert step / DT_SAMPLE == pytest.approx(paths.speed[1, 0], rel=0.1)
+
+
+def test_a_chip_reports_the_speed_it_is_kicked_at():
+    # A 24 m chip reported its grid speed, 16.00 m/s, while its central execution path was kicked at 17.85 m/s.
+    scene = _open_play([(40.0, 34.0), (64.0, 34.0)], [(52.0, 30.0), (90.0, 20.0)])
+    origin, aim = scene.ball.astype(float), np.array([64.0, 34.0])
+    label = Engine().label_option(scene, Option("lofted:chip", tuple(aim)))
+    grid, _ = launch_table("lofted:chip", EngineConstants())
+    launch = int(np.flatnonzero(grid[:, 1] == label.launch[1])[0])
+    central = perturbed_launch_paths("lofted:chip", launch, origin, aim, aim[None], EngineConstants())
+    assert label.launch[0] == pytest.approx(central.speed[0, 0])
+    assert label.launch[0] > grid[:, 0].max()
+
+
+@pytest.mark.parametrize("ball", ["ground", "driven", "curved:left"])
+@pytest.mark.parametrize("dist", [12.0, 24.0, 40.0])
+def test_a_launch_solved_again_at_its_own_aim_is_the_launch_itself(ball, dist):
+    consts = EngineConstants()
+    origin, aim = np.array([30.0, 34.0]), np.array([30.0 + dist, 34.0])
+    for i in candidate_launches(ball, dist, consts):
+        nominal = place_paths(ball, np.array([i]), origin, aim, consts)
+        kept, solved, speeds = solved_launches(ball, np.array([i]), origin, aim, consts)
+        again = perturbed_launch_paths(ball, int(i), origin, aim, aim[None], consts)
+        np.testing.assert_allclose(again.pos, nominal.pos, atol=1e-9)
+        np.testing.assert_allclose(solved.pos, nominal.pos)
+        assert speeds[0] == launch_table(ball, consts)[0][i, 0]
+
+
+def test_a_pass_with_only_the_passer_visible_has_no_receiver_and_is_infeasible():
+    # A space pass chose the passer as its receiver at time 0 and reported feasible=True.
+    scene = _open_play([(50.0, 34.0)], [(70.0, 20.0)])
+    label = Engine().label_option(scene, Option("ground", (65.0, 30.0)))
+    assert not label.feasible
+    assert label.receiver is None
+    assert label.p == 0.0
+    placed = place_paths("ground", np.array([0]), scene.ball.astype(float), np.array([65.0, 30.0]), EngineConstants())
+    with pytest.raises(ValueError, match="no teammate"):
+        evaluate_passes(scene, placed, np.array([BALL_TYPES["ground"].control]), EngineConstants())
+
+
+def test_one_reach_call_over_both_teams_gives_each_teams_own_times():
+    scene = _scene([(30.0, 34.0), (45.0, 20.0)], [(40.0, 30.0), (60.0, 50.0), (104.0, GOAL_Y)],
+                   att_vel=[(3.0, 1.0), (-2.0, 4.0)], def_vel=[(0.0, -5.0), (6.0, 0.0), (0.0, 0.0)], def_gk=2)  # fmt: skip
+    points = np.array([[50.0, 34.0], [35.0, 10.0], [70.0, 60.0]])
+    both = reach_time(scene.attackers + scene.defenders, points, 0.25)
+    np.testing.assert_array_equal(both[:2], reach_time(scene.attackers, points, 0.25))
+    np.testing.assert_array_equal(both[2:], reach_time(scene.defenders, points, 0.25))
+    assert (scene.attackers + scene.defenders).is_gk.tolist() == [False, False, False, False, True]

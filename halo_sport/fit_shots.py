@@ -56,8 +56,8 @@ SANITY_DISTANCES = (8.0, 12.0, 16.0, 20.0, 25.0, 30.0)
 # PRD bounds on a central, unblocked shot (DEFAULT): P above this from 8 m and below this from 30 m.
 SANITY_CLOSE_P = 0.30
 SANITY_FAR_P = 0.10
-# "Never 0": the smallest P a central shot from the farthest sanity distance may have.
-SANITY_MIN_P = 1e-3
+# "Never 0": the smallest P a central shot from the farthest sanity distance may have, as the engine tests require.
+SANITY_MIN_P = 0.01
 MAX_DISTANCE = 40.0
 # A penalty: the shooter stands on the spot and no other outfield player is this close.
 PENALTY_SPOT = (PITCH_X - 11.0, GOAL_Y)

@@ -283,14 +283,15 @@ def reaching(track: Tracking, f: int, defending: int, sign: int, consts: EngineC
     """Per player, whether he reaches the ball at frame ``f``: within ``REACH_RADIUS`` of it, and the ball no higher
     than he can play by the engine's rule (``kscev.playable_heights``: the keeper of ``defending``, whose opponents
     attack with ``sign``, plays higher inside his box). An aerial ball over a player is not reached, so a header won
-    over the ball counts as a loose ball, as the engine's unclaimed branch counts it."""
+    over the ball counts as a loose ball, as the engine's unclaimed branch counts it. An official (team -1) never
+    reaches it."""
     b = track.ball[f]
     if np.isnan(b).any():
         return np.zeros(len(track.team), bool)
     x, y = (b[:2] - (PITCH_X / 2, PITCH_Y / 2)) * sign + (PITCH_X / 2, PITCH_Y / 2)
     keeper = track.is_gk & (track.team == defending)
     d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
-    return (d <= REACH_RADIUS) & (b[2] <= playable_heights(keeper, in_own_box(x, y), consts))
+    return (d <= REACH_RADIUS) & (b[2] <= playable_heights(keeper, in_own_box(x, y), consts)) & (track.team >= 0)
 
 
 def turned(track: Tracking, frame: int, attack_sign: int) -> tuple[np.ndarray, np.ndarray]:

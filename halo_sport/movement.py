@@ -597,6 +597,17 @@ class PlannedFuture:
             prefetch([self], [[t]])
         return self._cache[t]
 
+    @classmethod
+    def prefetch_batch(cls, futures: list[PlannedFuture], times: list[np.ndarray]) -> None:
+        """``prefetch`` of each future at its ``times``, one batch per scene (``scene_future.BatchedFuture``)."""
+        by_scene: dict[int, tuple[list, list]] = {}
+        for f, ts in zip(futures, times, strict=True):
+            fs, tss = by_scene.setdefault(id(f.scene), ([], []))
+            fs.append(f)
+            tss.append(sorted({float(t) for t in np.ravel(ts)}))
+        for fs, tss in by_scene.values():
+            prefetch(fs, tss)
+
     def covariance(self, t: float) -> np.ndarray:
         """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``: per
         scene mode, the intent noise carried through the kinematics (rollouts at ``SIGMA_POINTS``, after the contest

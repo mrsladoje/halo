@@ -192,40 +192,51 @@ class WoodworkHit:
     hit: np.ndarray
 
 
-def woodwork_hit(y_line, z_line, v_in, cc: ContactConstants) -> WoodworkHit:
-    """Exact cylinder geometry: a ball whose centre would cross the goal line at ``(y_line, z_line)`` with velocity
-    ``v_in`` hits a post (vertical cylinder) or the bar (horizontal cylinder) when its centre passes within
-    ``POST_RADIUS + BALL_RADIUS`` of the axis. It reflects off the cylinder normal at the contact point with ``e_w``.
-    """
-    y = np.atleast_1d(np.asarray(y_line, float))
-    z = np.atleast_1d(np.asarray(z_line, float))
-    v = np.atleast_2d(np.asarray(v_in, float))
+def _cylinder_hits(end: np.ndarray, v: np.ndarray, back: np.ndarray, cc: ContactConstants) -> WoodworkHit:
+    """Balls on straight paths with velocity ``v`` that end at ``end`` (``(m, 3)``, the far goal) against its posts
+    (vertical cylinders on the goal line) and bar (horizontal cylinder): a hit where a path enters
+    ``POST_RADIUS + BALL_RADIUS`` of an axis at most ``back`` metres before its end, within the cylinder's length.
+    The first cylinder met wins; it reflects off the cylinder normal at the contact point with ``e_w``."""
     v_hat = _unit(v)
     reach = POST_RADIUS + BALL_RADIUS
-    cross = np.stack([np.full_like(y, PITCH_X), y, z], -1)
-    contact = cross.copy()
+    contact = end.copy()
     normal = np.zeros_like(v)
-    hit = np.zeros(len(y), bool)
-    # Each cylinder: the two coordinates across its axis (x and y for a post, x and z for the bar).
-    cylinders = [(1, p, np.abs(z) <= BAR_Z) for p in POST_Y]
-    cylinders.append((2, BAR_Z, np.abs(y - GOAL_Y) <= GOAL_HALF_WIDTH + POST_RADIUS))
+    first = np.full(len(end), np.inf)
+    # Each cylinder: the coordinate across its axis besides x (y for a post, z for the bar), its centre there, and
+    # whether a contact point lies along its length.
+    cylinders = [(1, p, lambda at: np.abs(at[:, 2]) <= BAR_Z) for p in POST_Y]
+    cylinders.append((2, BAR_Z, lambda at: np.abs(at[:, 1] - GOAL_Y) <= GOAL_HALF_WIDTH + POST_RADIUS))
     for axis, centre, along in cylinders:
-        rel = np.stack([cross[:, 0] - PITCH_X, cross[:, axis] - centre], -1)
+        rel = np.stack([end[:, 0] - PITCH_X, end[:, axis] - centre], -1)
         d = np.stack([v_hat[:, 0], v_hat[:, axis]], -1)
         a = np.maximum(np.sum(d * d, -1), 1e-12)
         b = np.sum(rel * d, -1)
         c = np.sum(rel * rel, -1) - reach**2
         disc = b * b - a * c
-        new = along & (disc >= 0) & ~hit & (np.abs(rel[:, 1]) < reach)
         s = (-b - np.sqrt(np.maximum(disc, 0))) / a
-        at = cross + s[:, None] * v_hat
+        at = end + s[:, None] * v_hat
+        new = (disc >= 0) & (s <= 1e-9) & (s >= -back) & along(at) & (s < first)
         n2 = np.stack([at[:, 0] - PITCH_X, at[:, axis] - centre], -1) / reach
         n = np.zeros_like(v)
         n[:, 0], n[:, axis] = n2[:, 0], n2[:, 1]
-        contact[new], normal[new] = at[new], n[new]
-        hit |= new
+        contact[new], normal[new], first[new] = at[new], n[new], s[new]
+    hit = np.isfinite(first)
     v_out = np.where(hit[:, None], reflect(v, normal, cc.post_restitution), v)
     return WoodworkHit(contact, v_out, hit)
+
+
+def woodwork_hit(y_line, z_line, v_in, cc: ContactConstants) -> WoodworkHit:
+    """Exact cylinder geometry on the swept path: a ball whose centre would cross the goal line at ``(y_line,
+    z_line)`` on a straight path with velocity ``v_in`` hits a post (vertical cylinder) or the bar (horizontal
+    cylinder) when that path enters ``POST_RADIUS + BALL_RADIUS`` of the axis at or before the crossing, within the
+    cylinder's length; an oblique path can meet a post well away from where it crosses. The first cylinder met wins.
+    It reflects off the cylinder normal at the contact point with ``e_w``.
+    """
+    y = np.atleast_1d(np.asarray(y_line, float))
+    z = np.atleast_1d(np.asarray(z_line, float))
+    v = np.atleast_2d(np.asarray(v_in, float))
+    cross = np.stack([np.full_like(y, PITCH_X), y, z], -1)
+    return _cylinder_hits(cross, v, np.full(len(y), np.inf), cc)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -253,7 +264,7 @@ class DeflectedPaths:
 
 
 def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
-    """Table paths over the flight horizon: bilinear in speed and elevation, nearest height, then rotated to the
+    """Table paths over the flight horizon: linear in speed, elevation and contact height, then rotated to the
     outgoing heading and moved to the contact point."""
     contact = np.atleast_2d(np.asarray(contact, float))
     v = np.atleast_2d(np.asarray(v_out, float))
@@ -266,15 +277,17 @@ def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
     step = TABLE_ELEVATIONS[1] - TABLE_ELEVATIONS[0]
     ei = np.minimum(((elev - TABLE_ELEVATIONS[0]) / step).astype(int), len(TABLE_ELEVATIONS) - 2)
     fe = ((elev - TABLE_ELEVATIONS[ei]) / step)[:, None]
-    hi = np.argmin(np.abs(TABLE_HEIGHTS[None] - np.clip(contact[:, 2:3], 0, None)), axis=1)
+    height = np.clip(contact[:, 2], TABLE_HEIGHTS[0], TABLE_HEIGHTS[-1])
+    hi = np.clip(np.searchsorted(TABLE_HEIGHTS, height, side="right") - 1, 0, len(TABLE_HEIGHTS) - 2)
+    fh = ((height - TABLE_HEIGHTS[hi]) / (TABLE_HEIGHTS[hi + 1] - TABLE_HEIGHTS[hi]))[:, None]
     corners = [
-        ((1 - fs) * (1 - fe), lo, ei),
-        (fs * (1 - fe), lo + 1, ei),
-        ((1 - fs) * fe, lo, ei + 1),
-        (fs * fe, lo + 1, ei + 1),
+        (ws * we * wh, lo + i, ei + j, hi + k)
+        for i, ws in enumerate((1 - fs, fs))
+        for j, we in enumerate((1 - fe, fe))
+        for k, wh in enumerate((1 - fh, fh))
     ]
-    local = sum(w[..., None] * pos_table[a, b, hi] for w, a, b in corners)
-    run = sum(w * speed_table[a, b, hi] for w, a, b in corners)
+    local = sum(w[..., None] * pos_table[a, b, c] for w, a, b, c in corners)
+    run = sum(w * speed_table[a, b, c] for w, a, b, c in corners)
     heading = np.arctan2(v[:, 1], v[:, 0])[:, None]
     c, s = np.cos(heading), np.sin(heading)
     out = np.empty_like(local)
@@ -284,15 +297,20 @@ def _table_paths(contact, v_out, consts: EngineConstants) -> DeflectedPaths:
     return DeflectedPaths(out, run)
 
 
-def run_on(paths: DeflectedPaths, consts: EngineConstants) -> DeflectedPaths:
+def run_on(paths: DeflectedPaths, consts: EngineConstants, v_end: np.ndarray | None = None) -> DeflectedPaths:
     """``paths`` continued until the ball rests: a path still faster than ``REST_SPEED`` at its end goes on by a
-    table lookup from its last position, heading and speed, ``ROLL_ON`` times; a ball at rest stays where it is."""
+    table lookup from its last position and velocity, ``ROLL_ON`` times; a ball at rest stays where it is. ``v_end``
+    is each path's velocity at its last sample; without it the heading is read from the last step, which a path of
+    one sample does not have."""
     pos, speed = [paths.pos], [paths.speed]
-    for _ in range(ROLL_ON):
+    for i in range(ROLL_ON):
         last = pos[-1][:, -1]
-        step = last - pos[-1][:, max(-2, -pos[-1].shape[1])]
         moving = speed[-1][:, -1] > REST_SPEED
-        v = step / np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None] * speed[-1][:, -1:]
+        if i == 0 and v_end is not None:
+            v = np.asarray(v_end, float)
+        else:
+            step = last - pos[-1][:, max(-2, -pos[-1].shape[1])]
+            v = step / np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None] * speed[-1][:, -1:]
         nxt = _table_paths(last, v, consts)
         pos.append(np.where(moving[:, None, None], nxt.pos, last[:, None])[:, 1:])
         speed.append(np.where(moving[:, None], nxt.speed, 0.0)[:, 1:])
@@ -300,44 +318,58 @@ def run_on(paths: DeflectedPaths, consts: EngineConstants) -> DeflectedPaths:
 
 
 def off_woodwork(paths: DeflectedPaths, cc: ContactConstants, consts: EngineConstants) -> DeflectedPaths:
-    """``paths`` with their first goal-line crossing within reach of a post or the bar turned into a bounce: from the
-    contact time on, each such path follows the reflected ball (``woodwork_hit``) by a fresh lookup. Either goal; one
-    bounce per path."""
+    """``paths`` with their first step that meets a post or the bar turned into a bounce: every step up to the first
+    goal-line crossing is tested against the cylinders (``_cylinder_hits``), so a ball running along the goal line
+    inside the pitch meets the post too. From the contact time on, each such path follows the reflected ball by a
+    fresh lookup. Either goal; one bounce per path."""
     pos, speed = paths.pos.copy(), paths.speed.copy()
-    length = pos.shape[1]
+    m, length = pos.shape[:2]
+    if length < 2:
+        return paths
     x = pos[..., 0]
     over = (x > PITCH_X) | (x < 0)
     over[:, 0] = False
-    rows = np.flatnonzero(over.any(axis=1))
+    k_over = np.where(over.any(axis=1), np.argmax(over, axis=1), length)
+    # Mirror the own goal end onto the far one, where the cylinders are; a step takes the end its start is nearer.
+    far = pos[:, :-1, 0] > PITCH_X / 2
+    m0, m1 = pos[:, :-1].copy(), pos[:, 1:].copy()
+    m0[..., 0] = np.where(far, m0[..., 0], PITCH_X - m0[..., 0])
+    m1[..., 0] = np.where(far, m1[..., 0], PITCH_X - m1[..., 0])
+    step = np.arange(1, length)[None]
+    reach = POST_RADIUS + BALL_RADIUS
+    box = GOAL_HALF_WIDTH + POST_RADIUS + reach
+    near = (
+        (step <= k_over[:, None])
+        & (np.maximum(m0[..., 0], m1[..., 0]) >= PITCH_X - reach)
+        & (
+            np.minimum(np.abs(m0[..., 1] - GOAL_Y), np.abs(m1[..., 1] - GOAL_Y))
+            <= box + np.abs(m1[..., 1] - m0[..., 1])
+        )
+        & (np.minimum(m0[..., 2], m1[..., 2]) <= BAR_Z + reach)
+    )
+    rows, ks = np.nonzero(near)
     if not len(rows):
         return paths
-    k1 = np.argmax(over[rows], axis=1)
-    p0, p1 = pos[rows, k1 - 1], pos[rows, k1]
-    # Mirror the own goal end onto the far one, where woodwork_hit has its goal.
-    far = p1[:, 0] > PITCH_X
-    sign = np.where(far, 1.0, -1.0)
-    m0, m1 = p0.copy(), p1.copy()
-    m0[:, 0] = np.where(far, p0[:, 0], PITCH_X - p0[:, 0])
-    m1[:, 0] = np.where(far, p1[:, 0], PITCH_X - p1[:, 0])
-    frac = np.clip((PITCH_X - m0[:, 0]) / np.maximum(m1[:, 0] - m0[:, 0], 1e-9), 0, 1)
-    cross = m0 + frac[:, None] * (m1 - m0)
-    v = (m1 - m0) / DT_SAMPLE
-    hit = woodwork_hit(cross[:, 1], cross[:, 2], v, cc)
-    t_cross = (k1 - 1 + frac) * DT_SAMPLE
-    t_hit = t_cross - np.linalg.norm(cross - hit.contact, axis=1) / np.maximum(np.linalg.norm(v, axis=1), 1e-9)
-    for i in np.flatnonzero(hit.hit):
+    seg = m1[rows, ks] - m0[rows, ks]
+    hit = _cylinder_hits(m1[rows, ks], seg / DT_SAMPLE, np.linalg.norm(seg, axis=1), cc)
+    rows, ks, idx = rows[hit.hit], ks[hit.hit], np.flatnonzero(hit.hit)
+    # The first step that hits on each path (np.nonzero is row-major, so the first of each row is its earliest).
+    rows, first = np.unique(rows, return_index=True)
+    for r, k, i in zip(rows, ks[first], idx[first], strict=True):
         contact, v_out = hit.contact[i].copy(), hit.v_out[i].copy()
-        contact[0] = contact[0] if far[i] else PITCH_X - contact[0]
-        v_out[0] *= sign[i]
+        mirrored = not far[r, k]
+        contact[0] = PITCH_X - contact[0] if mirrored else contact[0]
+        v_out[0] *= -1.0 if mirrored else 1.0
         after = run_on(_table_paths(contact, v_out, consts), consts)
-        # The bounce starts between samples: sample k onwards reads the new path f of a sample after its start.
-        t = max(float(t_hit[i]), 0.0) / DT_SAMPLE
-        k = max(int(np.ceil(t - 1e-9)), 1)
-        f = k - t
-        j = np.arange(length - k)
+        travelled = np.linalg.norm(hit.contact[i] - m0[r, k]) / max(np.linalg.norm(m1[r, k] - m0[r, k]), 1e-9)
+        # The bounce starts between samples: sample j onwards reads the new path f of a sample after its start.
+        t = k + min(travelled, 1.0)
+        j0 = max(int(np.ceil(t - 1e-9)), 1)
+        f = j0 - t
+        j = np.arange(length - j0)
         j1 = np.minimum(j + 1, after.pos.shape[1] - 1)
-        pos[rows[i], k:] = (1 - f) * after.pos[0, j] + f * after.pos[0, j1]
-        speed[rows[i], k:] = (1 - f) * after.speed[0, j] + f * after.speed[0, j1]
+        pos[r, j0:] = (1 - f) * after.pos[0, j] + f * after.pos[0, j1]
+        speed[r, j0:] = (1 - f) * after.speed[0, j] + f * after.speed[0, j1]
     return DeflectedPaths(pos, speed)
 
 

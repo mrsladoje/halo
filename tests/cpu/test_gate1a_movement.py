@@ -3,7 +3,7 @@ planted bad one, on synthetic data only."""
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pytest
@@ -12,6 +12,7 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import gate1a_movement as g
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
+from halo_sport.event_trees import TreeConstants
 from halo_sport.kscev import PITCH_X, PITCH_Y, Engine, EngineConstants, Scene, Team, under_pressure, with_constants
 from halo_sport.validation_stats import auc_gain, paired_bootstrap, safe_auc, wilson
 
@@ -459,12 +460,11 @@ def test_speed_bar_is_the_mean_of_one_eight_option_evaluation():
     assert result.fallback.startswith("Cut 1: 4 deflection samples")
 
 
-def test_decision_options_hold_a_shot_near_goal_and_the_nearest_teammates(event):
+def test_decision_options_are_eight_generated_passes_far_from_goal(event):
     scene = g.build_query(event).scene
     options = g.decision_options(scene)
-    assert len(options) == bars.SPEED_OPTIONS  # 9 outfield teammates, far from goal: no shot
-    mates = {tuple(p) for i, p in enumerate(scene.attackers.pos) if i != scene.passer and not scene.attackers.is_gk[i]}
-    assert all(o.aim in mates for o in options)
+    assert len(options) == bars.SPEED_OPTIONS  # 10 teammates, far from goal: no shot
+    assert all(o.aim is not None for o in options)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -500,7 +500,7 @@ def test_scoreboard_verdicts_judge_the_model_against_the_baselines_of_the_same_t
         "scope": "inner",
         "matches": ["a"],
         "events": 3,
-        "throw_in_passes_excluded": 7,
+        "oracle_exclusions": {"pass after a throw-in": 7, "reception by a teammate other than the target": 1},
         "model": "learned",
         "futures": table,
         "verdicts": bad,
@@ -509,20 +509,35 @@ def test_scoreboard_verdicts_judge_the_model_against_the_baselines_of_the_same_t
     text = g.scoreboard_markdown(board)
     assert "| FDE 1–3 s (m) | 4.000 | 2.000 | 1.600 | 1.500 |" in text
     assert "Check 2 movement_accuracy: **fail**" in text
-    assert "Not scored: 7 possessions that end in a pass after a throw-in" in text
+    assert "7 pass after a throw-in; 1 reception by a teammate other than the target." in text
 
 
-def test_throw_in_passes_counts_only_passes_after_a_throw_in(monkeypatch):
+def test_oracle_exclusions_count_throw_ins_and_other_receivers(monkeypatch):
+    def row(end="pass", before="", outcome="successful", start="pass_reception", player="p", target="p"):
+        return {"end_type": end, "game_interruption_before": before, "pass_outcome": outcome,
+                "start_type": start, "player_id": player, "player_targeted_id": target}  # fmt: skip
+
     rows = [
-        {"end_type": "pass", "game_interruption_before": "throw_in_for"},
-        {"end_type": "pass", "game_interruption_before": "throw_in_against"},
-        {"end_type": "shot", "game_interruption_before": "throw_in_for"},
-        {"end_type": "pass", "game_interruption_before": "corner_for"},
-        {"end_type": "pass", "game_interruption_before": ""},
+        row(before="throw_in_for", target="b"),
+        row(player="a", target="b"),  # its next row is received by c, not b
+        row(player="c", target="d"),  # received by d: kept
+        row(player="d", outcome="unsuccessful", target="e"),
+        row(end="shot", before="throw_in_for", start="pass_interception", player="x"),
+        row(before="throw_in_against", player="f"),
     ]
+    rows[2]["player_id"] = "c"
     monkeypatch.setattr(td, "skillcorner_possessions", lambda match_id: rows)
-    assert g.throw_in_passes(["a", "b"]) == 4
-    assert g.throw_in_passes([td.IDSSE_MATCHES[0]]) == 0
+    got = g.oracle_exclusions(["m1", "m2"])
+    assert got == {"pass after a throw-in": 4, "reception by a teammate other than the target": 2}
+    assert set(g.oracle_exclusions([td.IDSSE_MATCHES[0]]).values()) == {0}
+
+
+def test_label_engine_uses_the_fitted_tree_constants(monkeypatch):
+    monkeypatch.setattr(g, "_LABEL_ENGINE", [])
+    tc = g.label_engine().trees.tc
+    assert tc == TreeConstants.fitted()
+    assert tc != TreeConstants()
+    assert tc.clearance is not None
 
 
 def test_inner_matches_are_calibration_matches_and_scopes_never_hold_held_out_ones():
@@ -551,11 +566,29 @@ def test_same_delay_pass_ps_differ_only_by_the_defender_states(event):
     q = g.build_query(event)
     engine = Engine(EngineConstants())
     # Constant velocity is what the reach model's reaction drift already assumes: both P must be equal.
-    p_pass, p_move = g.same_delay_pass_ps(engine, q, g.constant_velocity_factory(q), event.rp, 0.2)
-    assert p_pass == pytest.approx(p_move, abs=1e-12)
+    p_pass, p_move, moved = g.same_delay_pass_ps(engine, q, g.constant_velocity_factory(q), event.rp, 0.2)
+    assert p_pass == pytest.approx(p_move, abs=1e-12) and not moved
     # The baseline uses the same delay, not the engine's own reaction.
     delayed = with_constants(engine, reaction=0.2)
     assert p_pass == pytest.approx(g.scene_pass_p(delayed, q.scene, event.rp), abs=1e-12)
+
+
+def test_same_delay_pass_ps_freezes_the_line_and_flags_where_it_would_move(event):
+    q = g.build_query(event)
+
+    class Dropped:
+        """Every defender 30 m deeper toward x = 0 and standing: the offside line falls behind attackers."""
+
+        def at(self, t):
+            d = q.scene.defenders
+            return Scene(q.scene.attackers, replace(d, pos=d.pos - [30.0, 0.0], vel=d.vel * 0), q.scene.passer)
+
+    chase = g.chase_scene(q.scene, Dropped().at(0.2), 0.2, EngineConstants().speed_clamp)
+    # The scored chase keeps the release line; without the freeze, more attackers would be offside.
+    np.testing.assert_array_equal(g.offside_mask(chase), g.offside_mask(q.scene))
+    assert g.offside_mask(replace(chase, offside_line=None)).sum() > g.offside_mask(q.scene).sum()
+    *_, moved = g.same_delay_pass_ps(Engine(EngineConstants()), q, Dropped(), event.rp, 0.2)
+    assert moved
 
 
 def test_pressure_held_keeps_the_release_pressure():

@@ -22,7 +22,7 @@ import json
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from functools import cache
 from pathlib import Path
 
@@ -76,7 +76,8 @@ class Sample:
 
     ``end_row`` is the true arrival (pass) or interception (turnover); ``end_col`` the player who gets the ball;
     ``sign`` turns the passing team to attack towards ``x = 105``; ``shot`` is the outcome: an own shot (pass) or an
-    opponent shot (turnover) within ``SHOT_WINDOW_S`` of ``end_row``.
+    opponent shot (turnover) within ``SHOT_WINDOW_S`` of ``end_row``; ``target`` is the player the event data names
+    as the intended receiver, -1 when it names none on the tracking.
     """
 
     source: str
@@ -88,11 +89,27 @@ class Sample:
     end_col: int
     sign: int
     shot: bool
+    target: int = -1
 
 
 # --------------------------------------------------------------------------------------------------------------------
 # Samples
 # --------------------------------------------------------------------------------------------------------------------
+
+
+def load_samples(path: Path) -> list[Sample]:
+    """The samples ``main`` wrote to ``path``; raises when a row lacks a ``Sample`` field (a file an older oracle wrote,
+    whose rows would silently take the field's default)."""
+    rows = json.loads(Path(path).read_text())
+    need = {f.name for f in fields(Sample)}
+    stale = [i for i, d in enumerate(rows) if need - d.keys()]
+    if stale:
+        missing = sorted(need - rows[stale[0]].keys())
+        raise ValueError(
+            f"{path}: {len(stale)} of {len(rows)} rows lack the Sample fields {missing}; an older oracle wrote them, "
+            "so rerun python -m halo_sport.oracle with this --out to rewrite the samples"
+        )
+    return [Sample(**d) for d in rows]
 
 
 def shot_within(shots: list[tuple[int, int]], team: int, row: int, rows: int, period: np.ndarray) -> bool:
@@ -133,7 +150,7 @@ def skillcorner_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample]
             continue
         shot = shot_within(shots, shot_team, end, window, track.period)
         out.append(Sample("skillcorner", match_id, kind, kick, end, col[cur["player_id"]], col[nxt["player_id"]],
-                          sign, shot))  # fmt: skip
+                          sign, shot, col.get(cur["player_targeted_id"], -1)))  # fmt: skip
     return out, why
 
 
@@ -201,7 +218,8 @@ def idsse_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample], Coun
                 continue
             kind, shot_team = "turnover", 1 - team
         shot = shot_within(shots, shot_team, end, window, track.period)
-        out.append(Sample("idsse", match_id, kind, kick, end, passer, who, signs[(period, team)], shot))
+        target = col.get(e.attrs.get("Recipient"), -1)
+        out.append(Sample("idsse", match_id, kind, kick, end, passer, who, signs[(period, team)], shot, target))
     return out, why
 
 
@@ -218,19 +236,21 @@ def load_track(source: str, match_id: str) -> td.Tracking:
     return _TRACKS[match_id]
 
 
-def end_point(track: td.Tracking, s: Sample) -> np.ndarray:
-    """The ball at ``end_row`` in the scene frame; the player who gets it where the ball track is missing."""
-    xy = track.ball[s.end_row, :2].astype(float)
-    if not np.isfinite(xy).all():
-        xy = track.pos[s.end_row, s.end_col].astype(float)
-    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
-    return np.clip((xy - centre) * s.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
-
-
 def scene_row(s: Sample) -> int:
     """The row the end scenes read: the last one before the arrival. The outcome window starts at the arrival, so a
     shot on the arrival row (a first-time shot) is never in the scene the features see."""
     return max(s.end_row - 1, s.kick_row)
+
+
+def end_point(track: td.Tracking, s: Sample) -> np.ndarray:
+    """The ball at ``scene_row`` in the scene frame; the player who gets it where the ball track is missing. Read
+    before the contact, so a first-time shot does not move the point."""
+    row = scene_row(s)
+    xy = track.ball[row, :2].astype(float)
+    if not np.isfinite(xy).all():
+        xy = track.pos[row, s.end_col].astype(float)
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    return np.clip((xy - centre) * s.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
 
 
 _POSSESSION: dict[str, np.ndarray] = {}
@@ -372,6 +392,26 @@ def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int 
     return float(a), float(beta)
 
 
+ALL_PRIOR = "all"
+
+
+def prior_key(match_id: str) -> str:
+    """The kinematic prior every row of ``match_id``'s fold is read with, training rows included: an IDSSE match's
+    fit without it, else ``ALL_PRIOR``, the fit on every IDSSE match, which holds no SkillCorner match."""
+    return match_id if match_id in td.IDSSE_MATCHES else ALL_PRIOR
+
+
+def fold_table(tables: dict[str, dict[str, np.ndarray]], match_id: str) -> dict[str, np.ndarray]:
+    """The feature table ``match_id``'s fold reads, from ``{prior key: table}``; raises when that prior is missing."""
+    key = prior_key(match_id)
+    if key not in tables:
+        raise KeyError(
+            f"no feature table read with the kinematic prior {key!r} that the fold of {match_id!r} needs: build the "
+            "tables under every key of prior_kinematics"
+        )
+    return tables[key]
+
+
 def value_base(kind: str, feats: dict[str, np.ndarray], scene: str, xt: np.ndarray):
     """The base of ``V`` (``xT PC_att``) or ``cost_opp`` (``xT_opp``) on grid ``xt``, and the cell coordinates."""
     x, yy = feats["x"], feats["y"]
@@ -381,17 +421,25 @@ def value_base(kind: str, feats: dict[str, np.ndarray], scene: str, xt: np.ndarr
 
 
 def held_out_values(
-    kind: str, feats: dict[str, np.ndarray], scene: str, y: np.ndarray, groups: np.ndarray, grids: dict, cap: float
+    kind: str,
+    tables: dict[str, dict[str, np.ndarray]],
+    scene: str,
+    y: np.ndarray,
+    groups: np.ndarray,
+    grids: dict,
+    cap: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per event, ``V`` (pass) or ``cost_opp`` (turnover) from one scene's count, with the xT grid, the cell means,
-    ``beta`` and ``Z`` all fitted without the event's match (``grids[match]`` is the grid fitted without it). Returns
-    the values and each fold's ``beta``."""
-    count = feats[f"count_{scene}"].astype(float)
+    """Per event, ``V`` (pass) or ``cost_opp`` (turnover) from one scene's count, with the xT grid, the kinematic
+    prior, the cell means, ``beta`` and ``Z`` all fitted without the event's match (``grids[match]`` is the grid
+    fitted without it; ``fold_table`` the features read with its prior). Returns the values and each fold's
+    ``beta``."""
     out = np.empty(len(y))
     betas = []
     for m in np.unique(groups):
         test = groups == m
         train = ~test
+        feats = fold_table(tables, m)
+        count = feats[f"count_{scene}"].astype(float)
         base, cx, cy = value_base(kind, feats, scene, grids[m])
         centred = count - cell_mean(cx, cy, count, train)
         _, beta = fit_beta(centred[train], np.log(base[train]), y[train].astype(float))
@@ -402,11 +450,12 @@ def held_out_values(
     return out, np.array(betas)
 
 
-def held_out_gain(feats: dict[str, np.ndarray], groups: np.ndarray, grids: dict) -> np.ndarray:
+def held_out_gain(tables: dict[str, dict[str, np.ndarray]], groups: np.ndarray, grids: dict) -> np.ndarray:
     """The secondary ``C`` outcome of each turnover on the grid fitted without its match."""
     out = np.empty(len(groups))
     for m in np.unique(groups):
         test = groups == m
+        feats = fold_table(tables, m)
         out[test] = opponent_xt_gain(grids[m], feats["x"][test], feats["y"][test], feats["cells"][test])
     return out
 
@@ -467,7 +516,7 @@ def compare(
 
 def decide(
     kind: str,
-    feats: dict[str, np.ndarray],
+    tables: dict[str, dict[str, np.ndarray]],
     y: np.ndarray,
     groups: np.ndarray,
     grids: dict,
@@ -478,7 +527,7 @@ def decide(
     """The oracle result of one term: AUC per scene for the shot outcome on leave-one-match-out values, the
     cluster-bootstrap CIs against the frame, and go/no-go. ``beta`` is summarized over the folds. ``secondary`` (a
     continuous outcome) is scored with the same values and reported only."""
-    fitted = {name: held_out_values(kind, feats, name, y, groups, grids, cap) for name in SCENES}
+    fitted = {name: held_out_values(kind, tables, name, y, groups, grids, cap) for name in SCENES}
     scored = {name: fitted[name][0] for name in SCENES}
     beta = {name: {"median": float(np.median(b)), "min": float(b.min()), "max": float(b.max())}
             for name, (_, b) in fitted.items()}  # fmt: skip
@@ -526,26 +575,30 @@ def xt_offset(kind: str, feats: dict[str, np.ndarray], xt: np.ndarray) -> np.nda
     return np.log(np.maximum(base, 1e-9))
 
 
-def held_out_offset(kind: str, feats: dict[str, np.ndarray], groups: np.ndarray, grids: dict) -> np.ndarray:
+def held_out_offset(
+    kind: str, tables: dict[str, dict[str, np.ndarray]], groups: np.ndarray, grids: dict
+) -> np.ndarray:
     """``xt_offset`` of each event on the grid fitted without its match: the xT-alone score of a held-out match."""
     out = np.empty(len(groups))
     for m in np.unique(groups):
         test = groups == m
-        out[test] = xt_offset(kind, feats, grids[m])[test]
+        out[test] = xt_offset(kind, fold_table(tables, m), grids[m])[test]
     return out
 
 
 def shape_scores(
     kind: str,
-    feats: dict[str, np.ndarray],
+    tables: dict[str, dict[str, np.ndarray]],
     scenes: tuple[str, ...],
     y: np.ndarray,
     groups: np.ndarray,
     xt: np.ndarray,
     grids: dict,
 ) -> tuple[dict[str, float], np.ndarray, np.ndarray]:
-    """The fitted coefficients and the in-sample logit (grid ``xt``, all rows), and the leave-one-match-out logit:
-    each match scored by a fit on the other matches, with their grid and their cell means."""
+    """The fitted coefficients and the in-sample logit (grid ``xt``, all rows, the ``ALL_PRIOR`` table), and the
+    leave-one-match-out logit: each match scored by a fit on the other matches, with their grid, their cell means
+    and the fold's kinematic prior on both sides."""
+    feats = tables[ALL_PRIOR]
     cols, names = shape_columns(kind, feats, scenes)
     offset = xt_offset(kind, feats, xt)
     yf = y.astype(float)
@@ -554,8 +607,9 @@ def shape_scores(
     held = np.empty(len(y))
     for g in np.unique(groups):
         test = groups == g
-        cg, _ = shape_columns(kind, feats, scenes, ~test)
-        og = xt_offset(kind, feats, grids[g])
+        fold = fold_table(tables, g)
+        cg, _ = shape_columns(kind, fold, scenes, ~test)
+        og = xt_offset(kind, fold, grids[g])
         wg = fit_offset_logistic(cg[~test], og[~test], yf[~test])
         held[test] = wg[0] + cg[test] @ wg[1:] + og[test]
     return dict(zip(names, (float(v) for v in w[1:]), strict=True)), inside, held
@@ -570,7 +624,7 @@ def _gain(a: np.ndarray, b: np.ndarray, y: np.ndarray, groups: np.ndarray, draws
 
 def shape_report(
     kind: str,
-    feats: dict[str, np.ndarray],
+    tables: dict[str, dict[str, np.ndarray]],
     y: np.ndarray,
     groups: np.ndarray,
     xt: np.ndarray,
@@ -580,12 +634,12 @@ def shape_report(
     """Per shape: coefficients, concordance in-sample and leave-one-match-out, the gain over xT alone with its
     cluster-bootstrap CI; then the PRD oracle rule (true against frame) on the free shape, both ways. The held-out
     numbers fit everything (grid, cell means, coefficients) without the scored match."""
-    xt_only = xt_offset(kind, feats, xt)
-    xt_held = held_out_offset(kind, feats, groups, grids)
+    xt_only = xt_offset(kind, tables[ALL_PRIOR], xt)
+    xt_held = held_out_offset(kind, tables, groups, grids)
     out = {"xt_only": concordance(xt_only, y), "xt_only_held_out_match": concordance(xt_held, y), "shapes": {}}
     fitted = {}
     for name, scenes in SHAPES.items():
-        coef, inside, held = shape_scores(kind, feats, scenes, y, groups, xt, grids)
+        coef, inside, held = shape_scores(kind, tables, scenes, y, groups, xt, grids)
         fitted[name] = (inside, held)
         out["shapes"][name] = {
             "coef": coef,
@@ -606,15 +660,30 @@ def shape_report(
     return out
 
 
+def save_oracle_table(path: Path, tables: dict[str, dict[str, np.ndarray]], y: np.ndarray, groups: np.ndarray):
+    """One column ``<feature>@<prior key>`` per feature and prior, beside the outcome and the match."""
+    cols = {f"{k}@{key}": v for key, table in tables.items() for k, v in table.items()}
+    np.savez_compressed(path, shot=y, match=groups, **cols)
+
+
+def load_oracle_table(path: Path) -> tuple[dict[str, dict[str, np.ndarray]], np.ndarray, np.ndarray]:
+    """``save_oracle_table`` read back: ``{prior key: table}``, the outcome and the match."""
+    tables: dict[str, dict[str, np.ndarray]] = {}
+    with np.load(path) as z:
+        for col in z.files:
+            if col not in ("shot", "match"):
+                k, key = col.split("@")
+                tables.setdefault(key, {})[k] = z[col]
+        return tables, z["shot"].astype(bool), z["match"]
+
+
 def run_shapes(out_dir: Path) -> dict:
     """``shape_report`` for ``V`` and ``C`` from the tables a full oracle run saved."""
     xt = fitted_xt_grid()
     report = {}
     for term, kind in (("V", "pass"), ("C", "turnover")):
-        with np.load(out_dir / f"oracle_{term}.npz") as z:
-            feats = {k: z[k] for k in z.files if k not in ("shot", "match")}
-            y, groups = z["shot"].astype(bool), z["match"]
-        report[term] = shape_report(kind, feats, y, groups, xt, xt_fit.leave_one_out_grids())
+        tables, y, groups = load_oracle_table(out_dir / f"oracle_{term}.npz")
+        report[term] = shape_report(kind, tables, y, groups, xt, xt_fit.leave_one_out_grids())
         _say(f"{term} shapes: {json.dumps(report[term])}")
     (out_dir / "value_shapes.json").write_text(json.dumps(report, indent=1))
     return report
@@ -672,12 +741,11 @@ def _samples_job(args) -> tuple[list[Sample], Counter]:
 
 
 @cache
-def fold_kinematics() -> dict[str, dict]:
-    """Per calibration match, the group kinematics its events are read with: an IDSSE match gets the fit on the
-    other IDSSE matches; a SkillCorner match gets the fit on all of them (no SkillCorner match is in it)."""
+def prior_kinematics() -> dict[str, dict]:
+    """The group kinematics under each ``prior_key``: per IDSSE match the fit on the other IDSSE matches, and under
+    ``ALL_PRIOR`` the fit on all of them."""
     out = {m: group_kinematics(tuple(k for k in td.IDSSE_MATCHES if k != m))[0] for m in td.IDSSE_MATCHES}
-    full = group_kinematics()[0]
-    return out | dict.fromkeys(td.SC_CALIBRATION, full)
+    return out | {ALL_PRIOR: group_kinematics()[0]}
 
 
 def fitted_engine() -> tuple[EngineConstants, dict]:
@@ -698,7 +766,7 @@ def main() -> None:
         return
     args.out.mkdir(parents=True, exist_ok=True)
     consts, _ = fitted_engine()
-    kin = fold_kinematics()
+    kin = prior_kinematics()
     grids = xt_fit.leave_one_out_grids()
 
     matches = calibration_matches()
@@ -713,19 +781,21 @@ def main() -> None:
     _say(f"{len(samples)} samples")
 
     jobs = sorted(samples, key=lambda s: s.match_id)
+    # Every row under every prior: a fold reads its training rows with its own prior too.
     with ProcessPoolExecutor(args.workers) as ex:
-        feats = list(ex.map(_features_job, [(s, consts, kin[s.match_id]) for s in jobs], chunksize=64))
-    keep = [i for i, f in enumerate(feats) if f is not None]
+        feats = {key: list(ex.map(_features_job, [(s, consts, k) for s in jobs], chunksize=64))
+                 for key, k in kin.items()}  # fmt: skip
+    keep = [i for i in range(len(jobs)) if all(f[i] is not None for f in feats.values())]
     log["feature_failures"] = len(jobs) - len(keep)
     results = {}
     for kind, term in (("pass", "V"), ("turnover", "C")):
         rows = [i for i in keep if jobs[i].kind == kind]
-        table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}
+        tables = {key: {k: np.array([f[i][k] for i in rows]) for k in f[rows[0]]} for key, f in feats.items()}
         y = np.array([jobs[i].shot for i in rows])
         groups = np.array([jobs[i].match_id for i in rows])
-        np.savez_compressed(args.out / f"oracle_{term}.npz", shot=y, match=groups, **table)
-        secondary = held_out_gain(table, groups, grids) if kind == "turnover" else None
-        results[term] = decide(kind, table, y, groups, grids, consts.value_cap, secondary)
+        save_oracle_table(args.out / f"oracle_{term}.npz", tables, y, groups)
+        secondary = held_out_gain(tables, groups, grids) if kind == "turnover" else None
+        results[term] = decide(kind, tables, y, groups, grids, consts.value_cap, secondary)
         results[term]["by_source"] = dict(Counter(jobs[i].source for i in rows))
         _say(f"{term}: {json.dumps(results[term])}")
     log["results"] = results
@@ -735,7 +805,8 @@ def main() -> None:
                    "bootstrap": "whole matches resampled (cluster bootstrap)",
                    "go": "true-frame AUC minus frame-at-the-pass AUC, bootstrap CI lower bound > 0",
                    "secondary_C": "opponent xT gain within 10 s, Harrell's C, reported only",
-                   "folds": "xT grid, kinematic priors, cell means, beta and Z fitted without the scored match",
+                   "folds": "xT grid, kinematic priors (training and scored rows), cell means, beta and Z fitted "
+                            "without the scored match",
                    "end_scene_row": "one row before the arrival; the outcome window starts at the arrival"}  # fmt: skip
     (args.out / "oracle.json").write_text(json.dumps(log, indent=1))
     (args.out / "samples.json").write_text(json.dumps([asdict(s) for s in jobs]))

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from halo_sport import event_shares as es
+from halo_sport import gate1a_movement as gm
 from halo_sport import tracking_data as td
 from halo_sport.contacts import ContactConstants
 from halo_sport.event_trees import (
@@ -62,6 +63,23 @@ def test_the_first_player_to_reach_a_rebound_wins_it():
     assert es._recovery(tr, np.ones(100, bool), 0, 2, 1, 1, EngineConstants()) == 1
 
 
+def test_an_official_on_the_ball_line_wins_no_rebound_and_is_no_opponent():
+    # The official (team -1) stands first on the ball's line; the attacker at x = 60 wins the rebound.
+    n = 100
+    t = np.arange(n) / FPS
+    ball = np.stack([50.0 + 5.0 * t, np.full(n, 34.0), np.zeros(n)], -1)
+    pos = np.zeros((n, 4, 2))
+    pos[:, 0] = (60.0, 34.0)
+    pos[:, 1] = (90.0, 34.0)
+    pos[:, 2] = (50.0, 34.0)
+    pos[:, 3] = (55.0, 34.0)
+    tr = _track(ball, pos, team=(0, 1, 1, -1))
+    assert not td.reaching(tr, 25, 1, 1, EngineConstants())[3]
+    assert es._recovery(tr, np.ones(n, bool), 0, 2, 1, 1, EngineConstants()) == 0
+    # Measured from the attackers' side at frame 25 (ball at x = 55), the official is not the nearest opponent.
+    assert es.measured_contact(tr, 25, 0, 1) == es.measured_contact(_track(ball, pos[:, :3]), 25, 0, 1)
+
+
 def test_the_blocker_counts_only_after_his_own_contact_and_a_dead_ball_ends_the_race():
     tr = _rebound_track(attacker_at=90.0, defender_at=90.0)
     # The ball starts at the blocker: his reach in the first CONTACT_ACTION_S is his contact, not a recovery.
@@ -70,6 +88,48 @@ def test_the_blocker_counts_only_after_his_own_contact_and_a_dead_ball_ends_the_
     alive = np.ones(100, bool)
     alive[10:] = False
     assert es._recovery(tr, alive, 0, 2, 1, 1, EngineConstants()) is None
+
+
+def test_shot_aim_reads_the_launch_before_a_block():
+    """A shot from (85, 30) at 20 m/s along +x and 2 m/s along +y, blocked 0.08 s later: the ball comes back at 10
+    m/s. The launch comes from the flight before the block, so the shot keeps its aim."""
+    n = 40
+    t = np.arange(n) / FPS
+    ball = np.stack([85.0 + 20.0 * t, 30.0 + 2.0 * t, np.full(n, 0.3)], -1)
+    hit = 2
+    back = t[hit:] - t[hit]
+    ball[hit:, 0] = ball[hit, 0] - 10.0 * back
+    ball[hit:, 1] = ball[hit, 1] - 1.0 * back
+    tr = _track(ball, np.full((n, 3, 2), 50.0))
+    aim = es.shot_aim(tr, 0, 1)
+    assert aim is not None
+    speed, (y, _) = aim
+    assert y == pytest.approx(32.0, abs=0.05)
+    assert speed == pytest.approx(np.hypot(20.0, 2.0), rel=0.05)
+
+
+def test_shot_aim_reads_the_launch_before_a_vertical_deflection():
+    """A shot from (95, 30) at 20 m/s along +x, rising at 3 m/s, flicked up 0.08 s later to rise at 15 m/s with its
+    ground track unchanged: the crossing height (0.5 s on) comes from the flight before the flick."""
+    n = 40
+    t = np.arange(n) / FPS
+    ball = np.stack([95.0 + 20.0 * t, np.full(n, 30.0), 0.3 + 3.0 * t - 4.905 * t**2], -1)
+    hit = 2
+    after = t[hit:] - t[hit]
+    ball[hit:, 2] = ball[hit, 2] + 15.0 * after - 4.905 * after**2
+    tr = _track(ball, np.full((n, 3, 2), 50.0))
+    _, (y, z) = es.shot_aim(tr, 0, 1)
+    assert y == pytest.approx(30.0, abs=0.05)
+    assert z == pytest.approx(0.3 + 3.0 * 0.5 - 4.905 * 0.25, abs=0.15)
+
+
+def test_a_share_with_no_real_event_is_reported_unavailable():
+    """A branch no real event takes (no rebound goal among the recoveries, say) has no simulated mean or interval;
+    the log says so instead of failing."""
+    empty = es._share([])
+    assert "unavailable" in es.share_line("rebound_goal", empty)
+    full = es._share([(True, 0.4, "m1"), (False, 0.4, "m1"), (False, 0.4, "m2")])
+    assert "simulated 0.400, measured 1/3" in es.share_line("corner_after_shot", full)
 
 
 def test_a_ball_above_the_playable_height_is_not_reached_except_by_the_keeper_in_his_box():
@@ -179,8 +239,10 @@ def test_pass_shares_split_the_tree_masses():
 
 
 def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_deflection_does():
-    """The clearance takes ``c`` of the uncontrolled mass only: the clean mass is the whole ``w q``. Each cleared ball
-    leaves the pitch where a deflected path of the touch crosses a line, never at a nearest-line guess."""
+    """The clearance takes ``c`` of the uncontrolled mass only: the clean mass is the whole ``w q``. It takes from
+    each deflected path that leaves the pitch, at that path's own mass: some but not all of the four equal paths
+    (each a quarter of the uncontrolled mass ``w (1 - q)``, ``q`` = 0.75) leave, so even a sure clearance takes
+    only their quarters. Each cleared ball leaves where its path crosses a line, never at a nearest-line guess."""
     scene = Scene(
         Team.build([(50.0, 34.0), (70.0, 34.0)]), Team.build([(60.0, 35.0), (100.0, 60.0), (104.0, GOAL_Y)], gk=2), 0
     )
@@ -191,10 +253,20 @@ def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_def
     tree = EventTrees(clearing).pass_trees(*trees.pass_inputs[0])
     c = 1.0 / (1.0 + np.exp(1.0))
     uncontrolled = bare.loose_mass[0][0]
-    assert bare.clearable[0] == pytest.approx(uncontrolled) and uncontrolled > 1e-3
+    n = TreeConstants().deflection_samples
+    _, _, _, outcome, rows = trees.pass_inputs[0]
+    # The interception mass depends on the launch the engine chooses; the split of it does not.
+    intercept = float(outcome.intercept[rows[0]].sum())
+    assert intercept > 0.1 and uncontrolled == pytest.approx(0.25 * intercept)
+    leaving = len(bare.clear_mass)
+    assert 0 < leaving < n
+    out = leaving * uncontrolled / n
+    assert bare.clearable[0] == pytest.approx(out)
     assert tree.clean_mass.sum() == pytest.approx(bare.clean_mass.sum())
-    assert tree.clear_mass.sum() == pytest.approx(c * uncontrolled)
-    assert tree.loose_mass[0][0] == pytest.approx((1 - c) * uncontrolled)
+    assert tree.clear_mass.sum() == pytest.approx(c * out)
+    assert tree.loose_mass[0][0] == pytest.approx(uncontrolled - c * out)
+    sure = EventTrees(TreeConstants(clearance=(20.0, 0.0, 0.0, 0.0))).pass_trees(*trees.pass_inputs[0])
+    assert sure.clear_mass.sum() == pytest.approx(out)
     # Every exit is on a line of the pitch, and the costs read them as the opponent's last touch.
     x, y = tree.clear_points.T
     on_line = np.isclose(x, 0) | np.isclose(x, PITCH_X) | np.isclose(y, 0) | np.isclose(y, PITCH_Y)
@@ -202,7 +274,9 @@ def test_a_clearance_takes_its_share_of_the_loose_touch_and_leaves_where_the_def
     assert set(tree.clear_line) <= {"far_line", "own_line", "side_line", "goal_for", "goal_against"}
     got, before = es.pass_shares(tree), es.pass_shares(bare)
     assert got["out_of_play_pass"] > before["out_of_play_pass"]
-    assert before["clearable"] == pytest.approx(uncontrolled / (bare.clean_mass.sum() + uncontrolled))
+    assert before["clearable"] == pytest.approx(out / (bare.clean_mass.sum() + uncontrolled))
+    reached = bare.clean_mass.sum() + uncontrolled
+    assert before["defender_touch"] == pytest.approx(reached / (reached + sum(bare.loose_mass[0][1:])))
 
 
 def test_a_touch_whose_deflections_stay_on_the_pitch_is_never_cleared():
@@ -307,3 +381,82 @@ def test_the_failed_pass_check_counts_only_unsuccessful_passes(monkeypatch):
     assert es.failed_passes("synthetic", track, 4.0) == []
     monkeypatch.setattr(es, "possessions", lambda m, t: poss("unsuccessful"))
     assert len(es.failed_passes("synthetic", track, 4.0)) == 1
+
+
+def _race_contact_track() -> td.Tracking:
+    """A pass released at frame 10 that a defender reaches at frame 30, x = 60, where the ball rolls on along +x at
+    5 m/s. The defender (column 1) stands at x = 20 at the release and is on the ball's line at x = 63 by the reach;
+    our attacker (column 2) waits at x = 75."""
+    n = 80
+    f = np.arange(n)
+    ball = np.zeros((n, 3))
+    ball[:, 0] = np.where(f < 30, 40.0 + (f - 10).clip(0) * 1.0, 60.0 + (f - 30) * 5.0 / FPS)
+    ball[:, 1] = GOAL_Y
+    pos = np.zeros((n, 3, 2))
+    pos[:, 0] = (40.0, GOAL_Y - 10.0)
+    pos[:, 1, 0] = np.where(f < 10, 20.0, np.minimum(20.0 + (f - 10) * 43.0 / 20.0, 63.0))
+    pos[:, 1, 1] = GOAL_Y
+    pos[:, 2] = (75.0, GOAL_Y)
+    return _track(ball, pos, team=(0, 1, 0))
+
+
+def _race_query(track: td.Tracking) -> gm.MovementQuery:
+    scene = Scene(Team.build([(40.0, GOAL_Y - 10.0), (75.0, GOAL_Y)]), Team.build([(20.0, GOAL_Y)]), 0)
+    times = np.arange(0.0, 2.0, 0.1)
+    xyz = track.ball[10 + np.rint(times * FPS).astype(int)].astype(float)
+    return gm.MovementQuery(scene, track, 10, 1, np.array([0, 2]), np.array([1]), times, xyz)
+
+
+def test_a_race_contact_races_the_measured_players_from_the_reach(monkeypatch):
+    """The race starts from the tracked scene at the reach, not from the release: the defender who ran onto the
+    ball's line claims it first, though at the release he stood 40 m away."""
+    track = _race_contact_track()
+    monkeypatch.setattr(es, "first_reach", lambda tr, start, end, team, sign, consts: 30 if team == 1 else None)
+    monkeypatch.setattr(es.gm, "query_at", lambda m, frame, kicker, sign: _race_query(track))
+    monkeypatch.setattr(
+        es,
+        "possessions",
+        lambda m, t: [
+            es.Possession(0, 10, 0, 0, "pass", "unsuccessful", "", 1),
+            es.Possession(45, 60, 2, 0, "pass", "successful", "", 1),
+        ],
+    )
+    (contact,) = es.race_contacts("synthetic", track)
+    assert contact.frame == 30 and contact.winner == "us"
+    assert contact.speed == pytest.approx(5.0, rel=0.2)
+    new, margin = np.array(contact.new), np.array(contact.margin)
+    # The defender claims nearly all of the ball as it reaches him: our best player trails him by seconds.
+    assert new.max() > 0.9 and margin[new.argmax()] < -1.0
+    # A reach the defender's team keeps is a clean interception, not a loose ball.
+    monkeypatch.setattr(
+        es,
+        "possessions",
+        lambda m, t: [
+            es.Possession(0, 10, 0, 0, "pass", "unsuccessful", "", 1),
+            es.Possession(31, 70, 1, 1, "pass", "successful", "", 1),
+        ],
+    )
+    assert es.race_contacts("synthetic", track) == []
+
+
+def test_the_race_fit_recovers_a_known_share_and_beats_the_constant_forecast():
+    rng = np.random.default_rng(0)
+    n, r = 4000, 3
+    margin = rng.normal(0.0, 1.5, (n, r))
+    speed = rng.uniform(2.0, 20.0, n)
+    new = rng.dirichlet(np.ones(r), n)
+    truth = (-1.3, 0.9, -0.06)
+    share = 1 / (1 + np.exp(-(truth[0] + truth[1] * margin + truth[2] * (speed[:, None] - 10.0))))
+    us = rng.random(n) < (new * share).sum(axis=1)
+    exits = rng.random(n) < 0.05
+    contacts = [
+        es.RaceContact(f"m{i % 8}", i, "exit" if e else ("us" if u else "them"), tuple(w), tuple(m), float(s), 0.05)
+        for i, (u, e, w, m, s) in enumerate(zip(us, exits, new, margin, speed, strict=True))
+    ]
+    race, report = es.fit_race(contacts, EngineConstants())
+    assert report["model"] == "margin+speed"
+    for got, want, tol in zip(race, truth, (0.15, 0.1, 0.02), strict=True):
+        assert got == pytest.approx(want, abs=tol)
+    brier = report["brier_out_of_fold"]
+    assert brier["margin+speed"]["binary_no_exit"][0] < brier["constant"]["binary_no_exit"][0] - 0.01
+    assert report["fitted_p_us_no_exit"] == pytest.approx(report["real_us_no_exit"], abs=0.02)

@@ -49,7 +49,7 @@ from halo_sport.movement import (
     random_weights,
     rollout,
 )
-from halo_sport.scene_future import PITCH_MARGIN, FrameFuture
+from halo_sport.scene_future import PITCH_MARGIN, BatchedFuture, FrameFuture, prefetch_times
 
 CONSTS = EngineConstants(reaction=0.0)
 TIMES = (0.05, 0.1, 0.2, 0.3, 0.45, 0.8, 1.3, 2.0, 2.7, 3.5, 4.0)
@@ -288,6 +288,19 @@ def test_a_shot_plan_gets_a_future_with_the_ball_loose(source):
     future = PassFutures(source, CONSTS)(scene, [plan])[0]
     later = future.at(1.0)
     assert len(later.attackers) == len(scene.attackers) and np.isfinite(later.defenders.pos).all()
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_a_learned_future_computes_the_times_it_is_given_in_one_batch(model, monkeypatch):
+    """``prefetch_times`` reaches the learned future: one batched check fills every time, and reads then hit it."""
+    scene = _scene(9)
+    future = model.futures(scene, [_path(scene, (70.0, 40.0))])[0]
+    assert isinstance(future, BatchedFuture)
+    prefetch_times(future, np.array([1.0, 0.3, 1.0, 2.5]))
+    assert sorted(future._cache) == [0.3, 1.0, 2.5]
+    batched = future.at(2.5)
+    monkeypatch.setattr("halo_sport.movement.prefetch", lambda *a: pytest.fail("a prefetched time is checked again"))
+    assert future.at(2.5) is batched and future.at(0.3) is not None
 
 
 @pytest.mark.parametrize("model", MODELS)

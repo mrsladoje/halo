@@ -23,7 +23,7 @@ from halo_sport.kscev import (
     xt_at,
     xt_opp_at,
 )
-from halo_sport.scene_future import SceneFuture
+from halo_sport.scene_future import SceneFuture, prefetch_times
 
 # A goal kick is taken from the goal area; 5.5 m is its depth.
 GOAL_AREA_DEPTH = 5.5
@@ -41,6 +41,7 @@ def cost_opp(
     ts = np.broadcast_to(np.asarray(times, float), (len(pts),))
     out = np.zeros(len(pts))
     by_scene: dict[int, tuple[Scene, list[float]]] = {}
+    prefetch_times(future, np.unique(ts))
     for t in np.unique(ts):
         scene = future.at(float(t))
         by_scene.setdefault(id(scene), (scene, []))[1].append(float(t))

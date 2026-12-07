@@ -2,7 +2,8 @@
 matches, measured on the tracking and the dynamic events, against the share the event trees simulate from the real
 release frame.
 
-    python -m halo_sport.event_shares [--future SPEC] [--shot-future SPEC] [--refit] [--workers N] [--out DIR]
+    python -m halo_sport.event_shares [--future SPEC] [--shot-future SPEC] [--refit] [--fit-clearance] [--fit-race]
+        [--workers N] [--out DIR]
 
 Each share is conditional on a measured branch (an interception, a loose ball, a blocked shot, ...): a real event
 counts toward a share only when it took that branch, and its simulated value is the tree's chance of the outcome
@@ -28,19 +29,24 @@ import numpy as np
 from halo_sport import gate1a_movement as gm
 from halo_sport import tracking_data as td
 from halo_sport.ball_events import column_of, idsse_clock, idsse_events
-from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES, usable
+from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES, match_folds, usable
+from halo_sport.contacts import deflected_paths
 from halo_sport.event_trees import (
     FITTED,
     EventTrees,
     LooseBallRace,
+    LooseBalls,
     PassTrees,
     ShotTree,
     TreeConstants,
     clearance_features,
+    race_claims,
+    race_share,
 )
 from halo_sport.fit_event_trees import first_touch, idsse_shots, is_kept, kick_row, touch_threshold
 from halo_sport.kscev import (
     GOAL_Y,
+    GRAVITY,
     PITCH_X,
     PITCH_Y,
     Engine,
@@ -48,6 +54,7 @@ from halo_sport.kscev import (
     Option,
     load_fitted_constants,
 )
+from halo_sport.pass_p_stack import TrueFuture
 from halo_sport.scene_future import FrameFuture, SceneFuture
 from halo_sport.validation_stats import paired_bootstrap, wilson
 
@@ -71,6 +78,9 @@ CONTACT_ACTION_S = 1.0
 REBOUND_GOAL_S = 10.0
 # A real shot leaves at this speed or faster: the power shot type.
 POWER_SPEED = 25.0
+# A step whose horizontal velocity differs from the first step's by more than this share of its speed is a contact:
+# a shot's launch is read before it.
+LAUNCH_TURN = 0.5
 OUT_OF_PLAY = frozenset(
     ("throw_in_for", "throw_in_against", "corner_for", "corner_against", "goal_kick_for", "goal_kick_against")
 )
@@ -169,7 +179,7 @@ def measured_contact(track: td.Tracking, f: int, team: int, sign: int) -> tuple[
     """``clearance_features`` of a reach by ``team`` at frame ``f``, its opponents attacking with ``sign``."""
     ball = track.ball[f]
     x, y = _turned(ball[:2], sign)
-    them = (track.team != team) & np.isfinite(track.pos[f, :, 0])
+    them = (track.team != team) & (track.team >= 0) & np.isfinite(track.pos[f, :, 0])
     nearest = float(np.linalg.norm(track.pos[f, them] - ball[:2], axis=1).min()) if them.any() else np.inf
     row = clearance_features(np.array([x]), np.array([y]), np.array([ball[2]]), np.array([nearest]))[0]
     return tuple(float(v) for v in row)
@@ -252,20 +262,31 @@ class FailedShot:
 
 
 def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[float, float]] | None:
-    """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its first 0.3 s of flight under
-    gravity. ``None`` when the ball does not move towards the goal."""
-    later = min(frame + max(1, round(0.3 * track.fps)), len(track.ball) - 1)
+    """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its flight under gravity over at most
+    its first 0.3 s, read before the first step that turns the ball in 3D after gravity (``LAUNCH_TURN``): a block
+    or a vertical deflection 0.08 s after the kick leaves the launch, not the rebound. ``None`` when the ball does
+    not move towards the goal."""
+    end = min(frame + max(1, round(0.3 * track.fps)), len(track.ball) - 1)
+    step = np.diff(track.ball[frame : end + 1].astype(float), axis=0)
+    if not len(step) or not np.isfinite(step[0]).all():
+        return None
+    # In free flight each step falls GRAVITY dt^2 further than the one before; what remains is a contact.
+    step[:, 2] += GRAVITY * np.arange(len(step)) / track.fps**2
+    turned = ~np.isfinite(step).all(axis=1) | (
+        np.linalg.norm(step - step[0], axis=1) > LAUNCH_TURN * np.linalg.norm(step[0])
+    )
+    later = frame + (int(np.argmax(turned)) if turned.any() else len(step))
     if track.period[later] != track.period[frame] or np.isnan(track.ball[[frame, later]]).any():
         return None
     a, b = track.ball[frame].astype(float), track.ball[later].astype(float)
     dt = (later - frame) / track.fps
     xy0, xy1 = _turned(a[:2], sign), _turned(b[:2], sign)
-    v = np.r_[(xy1 - xy0) / dt, (b[2] - a[2]) / dt + 0.5 * 9.81 * dt]
+    v = np.r_[(xy1 - xy0) / dt, (b[2] - a[2]) / dt + 0.5 * GRAVITY * dt]
     if v[0] <= 1.0:
         return None
     t = (PITCH_X - xy0[0]) / v[0]
     y = xy0[1] + v[1] * t
-    z = a[2] + v[2] * t - 0.5 * 9.81 * t**2
+    z = a[2] + v[2] * t - 0.5 * GRAVITY * t**2
     if abs(y - GOAL_Y) > 20.0:
         return None
     return float(np.linalg.norm(v)), (float(y), float(np.clip(z, 0.05, 4.0)))
@@ -415,7 +436,8 @@ def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
     """Option ``j``'s simulated shares: clean among interceptions, our recovery among loose balls in play, and out of
     play (clearances included) among all failures. ``touched_exit`` is the chance a defender's reach ends out of play
     through a touched ball, not a clearance, and ``clearable`` the share of it whose deflected paths can leave the
-    pitch (``None`` when none can); the clearance fit reads both. Per loose branch (``touched``, ``heavy``,
+    pitch (``None`` when none can); the clearance fit reads both. ``defender_touch``: the share of all failures that a
+    defender reaches first (a diagnostic). Per loose branch (``touched``, ``heavy``,
     ``unclaimed``), our recovery share and its in-play mass are diagnostics."""
     mine = trees.clean_owner == j
     clean = float(trees.clean_mass[mine].sum())
@@ -440,6 +462,7 @@ def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
         "out_of_play_pass": (out + cleared) / total if total > MIN_BRANCH else None,
         "touched_exit": touched_out / reached if reached > MIN_BRANCH else None,
         "clearable": trees.clearable[j] / reached if reached > MIN_BRANCH and trees.clearable[j] > 0 else None,
+        "defender_touch": reached / total if total > MIN_BRANCH else None,
     }
 
 
@@ -775,6 +798,219 @@ def fit_clearance(passes: list[tuple[dict, dict]]) -> tuple[tuple[float, float, 
     return tuple(float(v) for v in raw), report
 
 
+# The outgoing ball of a race contact: its mean velocity over this window after the reach (s).
+RACE_OUT_WINDOW_S = (0.2, 0.5)
+# Nested feature sets of the fitted race share (``race_share``), by position in ``(a, b, c)``: the two-fold log loss
+# picks one.
+RACE_MODELS = {
+    "intercept": (0,),
+    "margin": (0, 1),
+    "margin+speed": (0, 1, 2),
+}
+RACE_WINNERS = ("us", "them", "exit")
+
+
+@dataclass(frozen=True)
+class RaceContact:
+    """A loose ball after a real failed pass: the first reach by either team (``first_reach``) that the reaching
+    team did not keep (``is_kept``). ``winner``: ``us`` (the passing team had the next possession), ``them`` or
+    ``exit`` (out of play). ``new``, ``margin``, ``speed`` and ``exit``: the race's claims (``race_claims``) with the
+    measured players from the reach on, on the measured outgoing path; ``exit`` is the race's unclaimed mass that
+    leaves the pitch."""
+
+    match_id: str
+    frame: int
+    winner: str
+    new: tuple[float, ...]
+    margin: tuple[float, ...]
+    speed: float
+    exit: float
+
+
+def race_contacts(match_id: str, track: td.Tracking) -> list[RaceContact]:
+    """The loose balls of ``RaceContact`` on one match. The outgoing path flies the mean measured velocity over
+    ``RACE_OUT_WINDOW_S`` after the reach with the engine's ball physics; the players are the tracked ones
+    (``TrueFuture`` of the pass) at and after the reach, so only the race itself is under test."""
+    consts = load_fitted_constants()
+    cc = TreeConstants.fitted().contacts
+    a, b = (int(round(s * track.fps)) for s in RACE_OUT_WINDOW_S)
+    poss = possessions(match_id, track)
+    out = []
+    for i, p in enumerate(poss):
+        if p.end_type != "pass" or p.pass_outcome != "unsuccessful" or i + 1 >= len(poss):
+            continue
+        nxt, them = poss[i + 1], 1 - p.team
+        out_of_play = p.interruption_after in OUT_OF_PLAY
+        if out_of_play:
+            end = _on_pitch_until(track, p.frame_end + 1, nxt.frame_start)
+        else:
+            if p.interruption_after or (nxt.frame_start - p.frame_end) / track.fps > NEXT_WITHIN_S:
+                continue
+            if track.period[nxt.frame_start] != track.period[p.frame_end]:
+                continue
+            end = nxt.frame_start
+        reaches = [
+            (c, team)
+            for team, sign in ((them, p.attack_sign), (p.team, -p.attack_sign))
+            if (c := first_reach(track, p.frame_end + 1, end, team, sign, consts)) is not None
+        ]
+        if not reaches:
+            continue
+        c, toucher = min(reaches)
+        spans = [(q.frame_start, q.frame_end, q.team) for q in poss[i + 1 : i + 6]]
+        if not out_of_play and is_kept(spans, c, toucher, track.fps):
+            continue
+        if c + b >= len(track.ball) or not np.isfinite(track.ball[[c, c + a, c + b]]).all():
+            continue
+        try:
+            query = gm.query_at(match_id, p.frame_end, p.player, p.attack_sign)
+        except (IndexError, ValueError):
+            continue
+        v = (track.ball[c + b] - track.ball[c + a]).astype(float) * track.fps / (b - a)
+        v_out = np.array([v[0] * p.attack_sign, v[1] * p.attack_sign, v[2]])
+        b0 = np.r_[_turned(track.ball[c, :2], p.attack_sign), float(track.ball[c, 2])]
+        path = deflected_paths(b0[None], v_out[None], consts, cc)
+        balls = LooseBalls.from_deflection(path, [(c - p.frame_end) / track.fps], [1.0], toucher == p.team)
+        claims = race_claims(TrueFuture(query), balls, consts)
+        winner = "exit" if out_of_play else ("us" if nxt.team == p.team else "them")
+        out.append(
+            RaceContact(
+                match_id,
+                int(c),
+                winner,
+                tuple(float(x) for x in claims.new[0]),
+                tuple(float(x) for x in claims.margin[0]),
+                float(claims.speed[0]),
+                float(claims.rest[0]) if bool(claims.leaves[0]) else 0.0,
+            )
+        )
+    return out
+
+
+def _race_job(match_id: str) -> list[RaceContact]:
+    return race_contacts(match_id, gm.track(match_id))
+
+
+def _race_p_us(new: np.ndarray, share: np.ndarray) -> np.ndarray:
+    """``P(us | no exit)`` per contact: the share of each claim, weighted by the mass first claimed there."""
+    w = new.sum(axis=1)
+    return np.where(w > 1e-12, (new * share).sum(axis=1) / np.maximum(w, 1e-12), 0.5)
+
+
+def _fit_race_share(new: np.ndarray, margin: np.ndarray, speed: np.ndarray, y: np.ndarray, cols) -> np.ndarray:
+    """The maximum-likelihood ``(a, b, c)`` of ``race_share`` (zero outside ``cols``) on the contacts' winners
+    ``y`` (1: us), by Fisher scoring on the event likelihood of ``_race_p_us``; a small ridge keeps a column with
+    no signal finite."""
+    x = np.stack([np.ones_like(margin), margin, np.broadcast_to((speed - 10.0)[:, None], margin.shape)], -1)
+    x = x[..., list(cols)]
+    w = new / np.maximum(new.sum(axis=1, keepdims=True), 1e-12)
+    theta = np.zeros(len(cols))
+    for _ in range(100):
+        s = 0.5 + 0.5 * np.tanh(0.5 * (x @ theta))
+        p = np.clip((w * s).sum(axis=1), 1e-6, 1 - 1e-6)
+        dp = np.einsum("er,erk->ek", w * s * (1 - s), x)
+        grad = ((y - p) / (p * (1 - p))) @ dp - 1e-3 * theta
+        info = np.einsum("e,ek,el->kl", 1 / (p * (1 - p)), dp, dp) + 1e-3 * np.eye(len(cols))
+        step = np.linalg.solve(info, grad)
+        theta = theta + step
+        if np.abs(step).max() < 1e-8:
+            break
+    full = np.zeros(3)
+    full[list(cols)] = theta
+    return full
+
+
+def fit_race(contacts: list[RaceContact], consts: EngineConstants) -> tuple[tuple[float, float, float], dict]:
+    """The fitted race share ``TreeConstants.race`` on the calibration loose balls (``RaceContact``): the feature set
+    of ``RACE_MODELS`` with the lowest two-fold log loss of ``P(us | no exit)`` (folds by match), refitted on every
+    contact without an exit. The report holds the arrival logistic's ``P(us | no exit)`` against the real winner by
+    race-time margin, and the out-of-fold Brier of each forecast with match-cluster intervals: three-class on every
+    contact (the race's own exit mass), binary on contacts without an exit; the constant forecast is the training
+    fold's winner rates."""
+    # A margin past a minute changes no share; capping it keeps the Fisher information well scaled.
+    margin = np.clip(np.array([c.margin for c in contacts], float), -60.0, 60.0)
+    new = np.array([c.new for c in contacts], float)
+    speed = np.array([c.speed for c in contacts], float)
+    exit_ = np.array([c.exit for c in contacts], float)
+    winner = np.array([c.winner for c in contacts])
+    matches = np.array([c.match_id for c in contacts])
+    live, y = winner != "exit", (winner == "us").astype(float)
+    fold = match_folds(matches)
+    arrival = _race_p_us(new, race_share(margin, speed[:, None], consts, None))
+
+    # Out of fold: P(us | no exit) of every forecast, and the constant forecast's three rates.
+    oof = {name: np.zeros(len(contacts)) for name in ("constant", "arrival_logistic", *RACE_MODELS)}
+    rates = np.zeros((len(contacts), 3))
+    loss = dict.fromkeys(RACE_MODELS, 0.0)
+    for k in (0, 1):
+        train, test = fold != k, fold == k
+        rates[test] = [np.mean(winner[train] == w) for w in RACE_WINNERS]
+        oof["constant"][test] = rates[test, 0] / (rates[test, 0] + rates[test, 1])
+        oof["arrival_logistic"][test] = arrival[test]
+        for name, cols in RACE_MODELS.items():
+            abc = _fit_race_share(new[train & live], margin[train & live], speed[train & live], y[train & live], cols)
+            p = _race_p_us(new[test], race_share(margin[test], speed[test, None], consts, tuple(abc)))
+            oof[name][test] = p
+            q = np.clip(p[live[test]], 1e-6, 1 - 1e-6)
+            yt = y[test][live[test]]
+            loss[name] -= float(np.sum(yt * np.log(q) + (1 - yt) * np.log1p(-q)))
+    loss = {name: v / live.sum() for name, v in loss.items()}
+    best = min(loss, key=loss.get)
+    abc = _fit_race_share(new[live], margin[live], speed[live], y[live], RACE_MODELS[best])
+
+    onehot = np.stack([winner == w for w in RACE_WINNERS], -1).astype(float)
+    brier: dict[str, dict] = {}
+    for name, pu in oof.items():
+        three = rates if name == "constant" else np.stack([(1 - exit_) * pu, (1 - exit_) * (1 - pu), exit_], -1)
+        b3 = ((three - onehot) ** 2).sum(axis=1)
+        b2 = (pu[live] - y[live]) ** 2
+        i3 = paired_bootstrap(lambda idx, b=b3: float(b[idx].mean()), len(b3), matches)
+        i2 = paired_bootstrap(lambda idx, b=b2: float(b[idx].mean()), len(b2), matches[live])
+        brier[name] = {
+            "three_class": [i3.estimate, i3.low, i3.high],
+            "binary_no_exit": [i2.estimate, i2.low, i2.high],
+            "mean_p_us_no_exit": float(pu[live].mean()),
+        }
+    # The arrival logistic against the real winner, by the claim-weighted margin (positive: our best player first).
+    w = new / np.maximum(new.sum(axis=1, keepdims=True), 1e-12)
+    event_margin = (w * np.clip(margin, -5.0, 5.0)).sum(axis=1)
+    edges = (-np.inf, -1.0, -0.5, -0.2, 0.0, 0.2, 0.5, 1.0, np.inf)
+    bins = []
+    for lo, hi in itertools.pairwise(edges):
+        sel = live & (event_margin >= lo) & (event_margin < hi)
+        if sel.any():
+            bins.append({"margin_s": [lo, hi], "n": int(sel.sum()), "arrival_p_us": float(arrival[sel].mean()),
+                         "real_us": float(y[sel].mean())})  # fmt: skip
+    fitted_p = _race_p_us(new, race_share(margin, speed[:, None], consts, tuple(abc)))
+    report = {
+        "contacts": len(contacts),
+        "winners": {w: int((winner == w).sum()) for w in RACE_WINNERS},
+        "matches": len(set(matches.tolist())),
+        "arrival_by_margin": bins,
+        "race_exit_mean": float(exit_.mean()),
+        "real_exit_share": float((winner == "exit").mean()),
+        "two_fold_log_loss": loss,
+        "model": best,
+        "race": abc.tolist(),
+        "brier_out_of_fold": brier,
+        "fitted_p_us_no_exit": float(fitted_p[live].mean()),
+        "real_us_no_exit": float(y[live].mean()),
+    }
+    return tuple(float(v) for v in abc), report
+
+
+def share_line(name: str, share: dict) -> str:
+    """One share of ``_share`` for the log; a share with no real event in its branch is unavailable."""
+    if not share["measured_n"]:
+        return f"  {name}: unavailable (no real event in its branch)"
+    lo, hi = share["ci"]
+    state = "inside" if share["inside"] else "OUTSIDE"
+    return (
+        f"  {name}: simulated {share['simulated']:.3f}, measured {share['measured_k']}/{share['measured_n']} "
+        f"CI [{lo:.3f}, {hi:.3f}] {state}"
+    )
+
+
 def _say(text: str) -> None:
     sys.stderr.write(f"{text}\n")
     sys.stderr.flush()
@@ -787,6 +1023,9 @@ def main(argv=None) -> None:
     ap.add_argument("--refit", action="store_true", help="refit the contact constants on the shares first")
     ap.add_argument(
         "--fit-clearance", action="store_true", help="fit the clearance branch on the calibration contacts first"
+    )
+    ap.add_argument(
+        "--fit-race", action="store_true", help="fit the loose-ball race on the calibration loose balls first"
     )
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", type=Path, default=gm.OUT)
@@ -811,6 +1050,15 @@ def main(argv=None) -> None:
         data["event_trees"]["clearance"] = list(logit)
         FITTED.write_text(json.dumps(data, indent=1) + "\n")
         _say(f"clearance fit: {json.dumps(report)} ({time.time() - start:.0f}s)")
+    if args.fit_race:
+        with ProcessPoolExecutor(args.workers) as ex:
+            contacts = [c for part in ex.map(_race_job, td.SC_CALIBRATION) for c in part]
+        race, report = fit_race(contacts, load_fitted_constants())
+        (args.out / "race_fit.json").write_text(json.dumps(report, indent=1))
+        data = json.loads(FITTED.read_text())
+        data["event_trees"]["race"] = list(race)
+        FITTED.write_text(json.dumps(data, indent=1) + "\n")
+        _say(f"race fit: {json.dumps(report)} ({time.time() - start:.0f}s)")
     tc = TreeConstants.fitted()
     passes, near, shots = simulate([tc], [tc], args.future, args.shot_future, args.workers)
     passes, near, shots = [(r, s[0]) for r, s in passes], [(r, s[0]) for r, s in near], [(r, s[0]) for r, s in shots]
@@ -837,12 +1085,7 @@ def main(argv=None) -> None:
     )
     _say(f"wrote {path} ({len(passes)} passes, {len(shots)} shots, {time.time() - start:.0f}s)")
     for name, s in shares.items():
-        lo, hi = s["ci"]
-        state = "inside" if s["inside"] else "OUTSIDE"
-        _say(
-            f"  {name}: simulated {s['simulated']:.3f}, measured {s['measured_k']}/{s['measured_n']} "
-            f"CI [{lo:.3f}, {hi:.3f}] {state}"
-        )
+        _say(share_line(name, s))
     for name, s in nearness.items():
         _say(
             f"  {name} (nearness on failed passes): measured {s['measured_k']}/{s['measured_n']}, simulated {s['simulated']}"

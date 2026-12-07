@@ -10,8 +10,8 @@ implements ``SceneFuture``; the two simple futures here are the fallbacks and ba
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from typing import Protocol
+from dataclasses import dataclass, field, replace
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -19,12 +19,89 @@ from halo_sport.kscev import PITCH_X, PITCH_Y, Scene, Team
 
 # No predicted position lies more than this far outside the pitch (PRD §6.1, DEFAULT).
 PITCH_MARGIN = 2.0
+# The event trees read their futures through a grid of this many times per second: the 0.1 s step of the ball
+# path (PRD §6.1).
+TREE_TIMES_PER_S = 10
 
 
 class SceneFuture(Protocol):
     """One sampled future of a scene: the players' positions and velocities at ``t`` seconds after the kick."""
 
     def at(self, t: float) -> Scene: ...
+
+
+@runtime_checkable
+class BatchedFuture(Protocol):
+    """A ``SceneFuture`` whose scenes cost a check each: its class runs the checks of many of its futures, each at
+    its own times, at once."""
+
+    def at(self, t: float) -> Scene: ...
+
+    @classmethod
+    def prefetch_batch(cls, futures: list, times: list[np.ndarray]) -> None: ...
+
+
+def prefetch_each(futures, times) -> None:
+    """Compute ``futures[i].at(t)`` for every ``t`` of ``times[i]`` (a time or an array), one batch per class of
+    ``BatchedFuture``; any other future computes each scene when it is read."""
+    pairs: dict[int, tuple[BatchedFuture, list[np.ndarray]]] = {}
+    for f, ts in zip(futures, times, strict=True):
+        if isinstance(f, BatchedFuture):
+            pairs.setdefault(id(f), (f, []))[1].append(np.ravel(np.asarray(ts, float)))
+    by_class: dict[type, tuple[list, list]] = {}
+    for f, ts in pairs.values():
+        fs, tss = by_class.setdefault(type(f), ([], []))
+        fs.append(f)
+        tss.append(np.unique(np.concatenate(ts)))
+    for cls, (fs, tss) in by_class.items():
+        cls.prefetch_batch(fs, tss)
+
+
+def prefetch_times(future: SceneFuture, times) -> None:
+    """``prefetch_each`` of one future."""
+    prefetch_each([future], [times])
+
+
+def tree_grid_bracket(t) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """For each time of ``t``, the tree-grid times below and above it and its weight on the one above; a time on the
+    grid has weight 0 and is its own lower time. One grid time is always the same float, and times that differ only
+    by float error (``0.3`` and ``3 * 0.1``) get the same bracket and weight."""
+    x = np.round(np.maximum(np.asarray(t, float), 0.0) * TREE_TIMES_PER_S, 6)
+    k = np.floor(x)
+    w = x - k
+    return k / TREE_TIMES_PER_S, (k + 1) / TREE_TIMES_PER_S, w
+
+
+def _blend(a: Team, b: Team, w: float) -> Team:
+    return replace(a, pos=(1 - w) * a.pos + w * b.pos, vel=(1 - w) * a.vel + w * b.vel)
+
+
+@dataclass(frozen=True, eq=False)
+class GridFuture:
+    """``future`` read through the tree grid: the scene at a time between two grid times is the linear blend of
+    their scenes, so the branches share the scenes of the grid times and each keeps its own time."""
+
+    future: SceneFuture
+    blends: dict[tuple[float, float], Scene] = field(default_factory=dict, repr=False)
+
+    def at(self, t: float) -> Scene:
+        lo, hi, w = (float(v) for v in tree_grid_bracket(t))
+        if w == 0.0:
+            return self.future.at(lo)
+        if (lo, w) not in self.blends:
+            a, b = self.future.at(lo), self.future.at(hi)
+            self.blends[lo, w] = replace(
+                a, attackers=_blend(a.attackers, b.attackers, w), defenders=_blend(a.defenders, b.defenders, w)
+            )
+        return self.blends[lo, w]
+
+    @classmethod
+    def prefetch_batch(cls, futures: list[GridFuture], times: list[np.ndarray]) -> None:
+        grid = []
+        for ts in times:
+            lo, hi, w = tree_grid_bracket(ts)
+            grid.append(np.concatenate([lo, hi[w > 0.0]]))
+        prefetch_each([g.future for g in futures], grid)
 
 
 def clip_to_pitch(pos: np.ndarray, margin: float = PITCH_MARGIN) -> np.ndarray:

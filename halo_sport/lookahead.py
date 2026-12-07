@@ -28,30 +28,18 @@ from halo_sport.fit_value_shape import (
     real_scene,
 )
 from halo_sport.kscev import (
-    GOAL_Y,
-    PITCH_X,
-    PITCH_Y,
     Engine,
     EngineConstants,
-    Option,
     OptionLabel,
     Scene,
     ValueModel,
     pass_value,
 )
 from halo_sport.movement import CalibratedPhysics, MovementModel, PassFutures
+from halo_sport.options import SHOT, generate_options, option_count
 from halo_sport.validation_stats import auc_gain
 
 FITTED = Path(__file__).parent / "fitted" / "lookahead.json"
-SHOT_RANGE = 35.0  # m from the goal centre: SHOOT is an option (PRD §6.2)
-SHOT, SPACE = -2, -3  # ``who`` of the shot and of the open-space option
-AHEAD_MIN_SPEED = 2.0  # m/s: a teammate this fast gets a pass ahead of him along his run
-BOX_SPACE = np.array([PITCH_X - 9.0, GOAL_Y])  # open space in the box, aimed at no player
-BOX_SPACE_FROM_X = 70.0  # the receiver is in the attacking third
-BOX_SPACE_MIN_DIST = 10.0
-GROUND_MAX = 25.0
-DRIVEN_MAX = 40.0
-LEAD_SPEED = 13.0
 TEMPERATURES = (0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
 HOLD_LOGITS = tuple(np.linspace(-4.0, 6.0, 41))
 
@@ -98,39 +86,6 @@ def look_value(labels: list[OptionLabel], v_hold: float, policy: LookaheadPolicy
     if not np.isfinite(value):
         raise ValueError(f"non-finite V_look from weights {pi}")
     return min(cap, value)
-
-
-def _pass_option(origin: np.ndarray, aim: np.ndarray) -> Option:
-    aim = np.clip(aim, (0.5, 0.5), (PITCH_X - 0.5, PITCH_Y - 0.5))
-    dist = float(np.hypot(*(aim - origin)))
-    kind = "ground" if dist <= GROUND_MAX else "driven" if dist <= DRIVEN_MAX else "lofted:long"
-    return Option(kind, (float(aim[0]), float(aim[1])))
-
-
-def receiver_options(scene: Scene) -> tuple[list[Option], list[int]]:
-    """The receiver's candidate options by the generator rules of PRD §6.2: a pass at each teammate (``T``), ahead of
-    each running teammate along his run (``ahead:T``), into the open box (``space:box``) from the attacking third,
-    and SHOOT within 35 m of goal. Every candidate is kept: the 4-8 cut shapes prompts, not what a receiver can do.
-    Returns the options and, per option, the teammate index (``SHOT`` for the shot, ``SPACE`` for open space)."""
-    att = scene.attackers
-    origin = scene.ball
-    options, who = [], []
-    for j in range(len(att)):
-        if j == scene.passer:
-            continue
-        options.append(_pass_option(origin, att.pos[j]))
-        who.append(j)
-        if float(np.hypot(*att.vel[j])) >= AHEAD_MIN_SPEED:
-            dist = float(np.hypot(*(att.pos[j] - origin)))
-            options.append(_pass_option(origin, att.pos[j] + att.vel[j] * (0.1 + dist / LEAD_SPEED)))
-            who.append(j)
-    if origin[0] >= BOX_SPACE_FROM_X and float(np.hypot(*(BOX_SPACE - origin))) >= BOX_SPACE_MIN_DIST:
-        options.append(_pass_option(origin, BOX_SPACE))
-        who.append(SPACE)
-    if np.hypot(PITCH_X - origin[0], GOAL_Y - origin[1]) <= SHOT_RANGE:
-        options.append(Option("shot:placed"))
-        who.append(SHOT)
-    return options, who
 
 
 def real_choice(choice: int, scene_index: int | None, who: list[int], feasible: list[int]) -> tuple[str, list[int]]:
@@ -180,7 +135,7 @@ def receiver_row(job) -> dict | None:
     v = pass_value(rs.scene, rs.point, rs.t_end, consts, model, future)
     receiver = rs.taker
     scene = receiver_scene(future, rs.t_end, receiver, consts)
-    options, who = receiver_options(scene)
+    options, who = generate_options(scene, option_count(ev.match_id, ev.frame))
     labels = engine.label(scene, options)
     sm = td.scene_at(td.skillcorner_tracking(ev.match_id), ev.frame, ev.passer, ev.sign, consts, kin)
     feasible = [k for k, lab in enumerate(labels) if lab.feasible]
@@ -200,6 +155,8 @@ def fit_policy(rows: list[dict]) -> tuple[LookaheadPolicy, float]:
     """Grid search of the temperature and hold logit by the log-likelihood of the real choices; a choice that names
     a target with several options counts their summed weight. Unavailable actions are left out."""
     fit = [r for r in rows if r["choice"] != "unavailable"]
+    if not fit:
+        raise ValueError(f"the policy fit needs a hold or an offered option; all {len(rows)} choices are unavailable")
     best = None
     for t in TEMPERATURES:
         for h in HOLD_LOGITS:
