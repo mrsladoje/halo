@@ -553,10 +553,10 @@ def main(argv=None) -> None:
         result["start_values"] = report("start values", start, data, pool)
         result["current"] = report("current", current, data, pool)
         if args.fit:
-            result["match_fold"] = nested_score(current, data, pool, args.sweeps)
+            result["match_fold"] = nested_score(start, data, pool, args.sweeps)
             f = result["match_fold"]["foot"]
             _say(f"match-fold check: foot Brier {f['brier'][0]:.4f} AUC {f['auc'][0]:.3f}")
-            final, cal, trace = fit_shot_model(current, data, pool, args.sweeps)
+            final, cal, trace = fit_shot_model(start, data, pool, args.sweeps)
             result["trace"] = trace
             result["map"] = {
                 "pick": cal["pick"],

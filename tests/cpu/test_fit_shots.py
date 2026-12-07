@@ -3,12 +3,13 @@ curve of the fitted shot model."""
 
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from halo_sport import fit_shots as fs
-from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, Option, Scene, Team, load_fitted_constants
+from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, EngineConstants, Option, Scene, Team, load_fitted_constants
 
 
 def _shot(outcome: str, goal: bool) -> fs.RealShot:
@@ -64,3 +65,29 @@ def test_the_untouched_miss_is_what_the_keeper_leaves_of_the_spread_off_target(b
         keeper = Team.build([(20.0, 60.0), (PITCH_X - 1.0, GOAL_Y)], gk=1)
         label = engine.label_option(Scene(shooter, keeper, 0), Option(ball))
         assert 0.0 < label.fail_modes["off_target"] < label.spread_off_target
+
+
+def test_every_fit_starts_from_the_default_constants(monkeypatch, tmp_path):
+    """The match-fold fits and the final fit start from the defaults, never from the fitted constants they replace."""
+    starts = []
+    monkeypatch.setattr(fs, "load_shots", lambda: SimpleNamespace(shots=[], scenes=[]))
+    monkeypatch.setattr(fs, "counts", lambda data: {})
+    monkeypatch.setattr(fs, "references", lambda data: {})
+    monkeypatch.setattr(fs, "report", lambda *a, **k: {})
+    monkeypatch.setattr(fs, "write_fit", lambda consts: None)
+
+    def nested(start, data, pool, sweeps):
+        starts.append(start)
+        return {"foot": {"brier": [0.0], "auc": [0.5]}}
+
+    def model(start, data, pool, sweeps):
+        starts.append(start)
+        return start, {"pick": "identity", "families": {}}, []
+
+    monkeypatch.setattr(fs, "nested_score", nested)
+    monkeypatch.setattr(fs, "fit_shot_model", model)
+    fs.main(["--fit", "--workers", "1", "--out", str(tmp_path)])
+    defaults = EngineConstants()
+    assert len(starts) == 2
+    for start in starts:
+        assert all(getattr(start, k) == getattr(defaults, k) for k in (*fs.FIT_GRID, "shot_p_map"))
