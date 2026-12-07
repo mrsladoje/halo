@@ -53,9 +53,13 @@ def _clip(x: float, y: float) -> tuple[float, float]:
 def skillcorner_actions(match_id: str) -> Actions:
     rows = [r for r in td.skillcorner_possessions(match_id) if r["x_start"] and r["x_end"]]
     moves, shots, goals = [], [], []
+
+    def place(row: dict, end: str) -> tuple[float, float]:
+        x, y = td.skillcorner_xy(match_id, float(row[f"x_{end}"]), float(row[f"y_{end}"]))
+        return _clip(float(x), float(y))
+
     for cur, nxt in zip(rows, rows[1:] + [None], strict=True):
-        start = _clip(float(cur["x_start"]) + PITCH_X / 2, float(cur["y_start"]) + PITCH_Y / 2)
-        end = _clip(float(cur["x_end"]) + PITCH_X / 2, float(cur["y_end"]) + PITCH_Y / 2)
+        start, end = place(cur, "start"), place(cur, "end")
         if math.dist(start, end) >= MIN_CARRY_M:
             moves.append((*start, *end))
         if cur["end_type"] == "shot":
@@ -63,7 +67,7 @@ def skillcorner_actions(match_id: str) -> Actions:
             goals.append(cur["game_interruption_after"] == "goal_for")
         elif cur["end_type"] == "pass":
             if cur["pass_outcome"] == "successful" and nxt is not None and nxt["team_id"] == cur["team_id"]:
-                to = _clip(float(nxt["x_start"]) + PITCH_X / 2, float(nxt["y_start"]) + PITCH_Y / 2)
+                to = place(nxt, "start")
                 moves.append((*end, *to))
             else:
                 moves.append((*end, math.nan, math.nan))

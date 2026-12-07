@@ -157,13 +157,29 @@ def _sc_dir(match_id: str) -> Path:
     return SKILLCORNER / "matches" / match_id
 
 
+def skillcorner_pitch(match_id: str) -> tuple[float, float]:
+    """The match's pitch length and width in metres (104 to 106 by 68 across the SkillCorner matches)."""
+    meta = json.loads((_sc_dir(match_id) / f"{match_id}_match.json").read_text())
+    return float(meta["pitch_length"]), float(meta["pitch_width"])
+
+
+def skillcorner_xy(match_id: str, x, y) -> tuple[np.ndarray, np.ndarray]:
+    """SkillCorner coordinates (metres from the centre spot, on the match's own pitch) on the ``PITCH_X`` by
+    ``PITCH_Y`` pitch: each axis is scaled so the goal lines and touchlines land on its edges."""
+    length, width = skillcorner_pitch(match_id)
+    return (np.asarray(x, float) / length + 0.5) * PITCH_X, (np.asarray(y, float) / width + 0.5) * PITCH_Y
+
+
 def skillcorner_tracking(match_id: str) -> Tracking:
-    """SkillCorner tracking from the cache, parsing ``*_tracking_extrapolated.jsonl`` on the first call."""
-    cached = CACHE / f"skillcorner_{match_id}.npz"
+    """SkillCorner tracking from the cache, parsing ``*_tracking_extrapolated.jsonl`` on the first call. Positions
+    are scaled to the ``PITCH_X`` by ``PITCH_Y`` pitch (``skillcorner_xy``), so velocities taken from them are too."""
+    cached = CACHE / f"skillcorner_{match_id}_{PITCH_X:g}x{PITCH_Y:g}.npz"
     if cached.exists():
         return Tracking.load(cached)
     meta = json.loads((_sc_dir(match_id) / f"{match_id}_match.json").read_text())
-    half_x, half_y = meta["pitch_length"] / 2, meta["pitch_width"] / 2
+    length, width = skillcorner_pitch(match_id)
+    sx, sy = PITCH_X / length, PITCH_Y / width
+    half_x, half_y = length / 2, width / 2
     home = meta["home_team"]["id"]
     players = list(meta["players"])
     rows = [json.loads(line) for line in (_sc_dir(match_id) / f"{match_id}_tracking_extrapolated.jsonl").open()]
@@ -182,10 +198,10 @@ def skillcorner_tracking(match_id: str) -> Tracking:
         period[i] = row["period"] or 0
         b = row["ball_data"]
         if b["x"] is not None:
-            ball[i] = (b["x"] + half_x, b["y"] + half_y, b["z"] or 0.0)
+            ball[i] = ((b["x"] + half_x) * sx, (b["y"] + half_y) * sy, b["z"] or 0.0)
         for p in row["player_data"]:
             j = col[p["player_id"]]
-            pos[i, j] = (p["x"] + half_x, p["y"] + half_y)
+            pos[i, j] = ((p["x"] + half_x) * sx, (p["y"] + half_y) * sy)
             detected[i, j] = bool(p["is_detected"])
     acronym = [p["player_role"]["acronym"] for p in players]
     track = Tracking(
