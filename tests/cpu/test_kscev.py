@@ -29,6 +29,7 @@ from halo_sport.kscev import (
     Scene,
     Team,
     ValueModel,
+    _reach_one_capped,
     _spin_vectors,
     candidate_launches,
     defenders_beaten,
@@ -913,8 +914,6 @@ def test_the_offside_tolerance_does_not_move_the_halfway_line():
 
 
 def test_the_capped_reach_predicate_agrees_with_the_reference_reach_time():
-    from halo_sport.kscev import _reach_one_capped
-
     # Two shortcuts accepted these: a calibration defender (reference 0.10169 s, limit 0.100001 s) and a standing
     # player 4 mm from the point (reference 0.04 s, limit 0.01 s).
     cases = [
