@@ -29,6 +29,7 @@ from halo_sport.kscev import (
     Scene,
     Team,
     ValueModel,
+    _reach_lower_bound64,
     _reach_one_capped,
     _spin_vectors,
     candidate_launches,
@@ -959,3 +960,50 @@ def test_the_capped_reach_predicate_agrees_with_the_reference_reach_time():
             for i in range(n)
         ]
         np.testing.assert_array_equal(got, ref <= limit)
+
+
+def test_the_float32_reach_prefilter_keeps_the_float64_reach_bound():
+    # A defender at 1 m/s behind the passer, 0.5 mm beyond his straight-line reach bound at the first sample in play
+    # and farther at every later one: the float32 filter's 1 mm margin admitted him, and his interception chance at
+    # that sample moved P.
+    consts = EngineConstants(reaction=0.0)
+    origin, aim = np.array([30.0, 34.0]), np.array([60.0, 34.0])
+    idx = candidate_launches("ground", 30.0, consts)[:1]
+    placed = place_paths("ground", idx, origin, aim, consts)
+    t1 = SAMPLE_TIMES[PASS_SAMPLES[1]]
+    first = placed.pos[0, PASS_SAMPLES[1], :2]
+    behind = first - np.array([(t1 + 5.5 * consts.timing_scale) * 1.0 + 0.0005, 0.0])
+    att = Team.build([tuple(origin), (60.0, 34.0)])
+    far = Team.build([(100.0, 10.0), (104.0, GOAL_Y)], gk=1)
+    slow = Team(
+        np.array([behind]), np.zeros((1, 2)), np.array([1.0]), np.array([1.0]), np.array([7.0]), np.array([False])
+    )
+    control = np.array([BALL_TYPES["ground"].control])
+    p0 = evaluate_passes(Scene(att, far, 0), placed, control, consts, PASS_SAMPLES).p
+    p1 = evaluate_passes(Scene(att, slow + far, 0), placed, control, consts, PASS_SAMPLES).p
+    assert p1[0] == p0[0]
+
+
+def test_the_attack_score_lower_bound_holds_for_slow_players():
+    # A player at 1 m/s top speed already touches a point 4 mm away; the old bound said 3 ms.
+    rng = np.random.default_rng(5)
+    n = 4000
+    pos = rng.uniform(20, 80, (n, 2))
+    vel = rng.normal(0, 2, (n, 2))
+    team = Team(pos, vel, rng.uniform(1, 9, n), rng.uniform(2, 8, n), rng.uniform(3, 9, n), np.zeros(n, bool))
+    goal = pos + rng.normal(0, 1, (n, 2)) * rng.choice([0.002, 0.1, 3.0], (n, 1))
+    for reaction in (0.0, 0.2):
+        start = pos + vel * reaction
+        fastest = np.maximum(team.top_speed, np.hypot(*vel.T))
+        lb = _reach_lower_bound64(start, fastest, goal, reaction)
+        assert (lb <= reach_time_pairs(team, np.arange(n), goal, reaction) + 1e-12).all()
+    slow = Team(
+        np.array([[50.0, 30.0]]),
+        np.array([[1.0, 0.0]]),
+        np.array([1.0]),
+        np.array([5.0]),
+        np.array([7.0]),
+        np.array([False]),
+    )
+    lb = _reach_lower_bound64(slow.pos, np.array([1.0]), np.array([[50.004, 30.0]]), 0.0)
+    assert lb[0] <= reach_time_pairs(slow, np.array([0]), np.array([[50.004, 30.0]]), 0.0)[0]

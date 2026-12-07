@@ -1792,6 +1792,27 @@ def defender_can_play(dfn: Team, xy: np.ndarray, z: np.ndarray, in_play: np.ndar
     return (z[None] <= height) & in_play[None]
 
 
+def _within_reach64(start: np.ndarray, fastest: np.ndarray, xy: np.ndarray, max_t: np.ndarray, reaction: float):
+    """The float64 test of the float32 reach prefilter on its admitted entries: ``reaction + |xy - start| / fastest
+    <= max_t``, the straight-line lower bound of ``reach_time_lower_bound``."""
+    d = np.hypot(xy[:, 0] - start[:, 0], xy[:, 1] - start[:, 1])
+    return reaction + d / fastest <= max_t
+
+
+def _border2(lim: np.ndarray) -> np.ndarray:
+    """The squared float32 distance beyond which an entry the prefilter (limit ``lim``, which carries a 1 mm margin)
+    admits is less than 1 mm inside the true limit and goes to the float64 test; -1 where every entry does."""
+    inner = lim - np.float32(2e-3)
+    return np.where(inner > 0, inner * inner, np.float32(-1.0))
+
+
+def _reach_lower_bound64(start, fastest, xy, reaction: float) -> np.ndarray:
+    """A lower bound of ``reach_time_pairs``: the straight run at the faster of top and current speed to within the
+    contact radius of the point, in float64."""
+    d = np.hypot(xy[:, 0] - start[:, 0], xy[:, 1] - start[:, 1])
+    return reaction + np.maximum(d - _SIM_RADIUS, 0.0) / fastest
+
+
 def evaluate_passes(
     scene: Scene,
     placed: PlacedPaths,
@@ -1842,7 +1863,17 @@ def evaluate_passes(
     d_lim = max_t32[None] * d_fastest[:, None, None] + np.float32(1e-3)
     d_dx = xy32[None, :, :, 0] - d_start[:, None, None, 0]
     d_dy = xy32[None, :, :, 1] - d_start[:, None, None, 1]
-    def_rel = def_play & (d_dx * d_dx + d_dy * d_dy <= d_lim * d_lim)
+    d_d2 = d_dx * d_dx + d_dy * d_dy
+    def_rel = def_play & (d_d2 <= d_lim * d_lim)
+    # The float32 test with its 1 mm margin admits a superset; the float64 test decides each admitted entry within
+    # 2 mm of the float32 limit (float32 distances here are good to about 0.01 mm).
+    d_start64 = dfn.pos + dfn.vel * consts.reaction
+    d_fast64 = np.maximum(dfn.top_speed, _norm(dfn.vel))
+    w_, r_, c_ = np.nonzero(def_rel & (d_d2 > _border2(d_lim)))
+    if len(w_):
+        def_rel[w_, r_, c_] = _within_reach64(
+            d_start64[w_], d_fast64[w_], xy[r_, c_], max_t[0, c_], consts.reaction
+        )
 
     t_def = np.full((n_def, n, s), _NEVER)
     pi_def = np.zeros((n_def, n, s))
@@ -1913,6 +1944,13 @@ def evaluate_passes(
         a_dy = xy32[None, :, :, 1] - a_start[:, None, None, 1]
         a_d2 = a_dx * a_dx + a_dy * a_dy
         att_rel = (att_ok_grid & clear_ok)[None] & (a_d2 <= a_lim * a_lim)
+        a_start64 = att.pos + att.vel * consts.reaction
+        a_fast64 = np.maximum(att.top_speed, _norm(att.vel))
+        w_, r_, c_ = np.nonzero(att_rel & (a_d2 > _border2(a_lim)))
+        if len(w_):
+            att_rel[w_, r_, c_] = _within_reach64(
+                a_start64[w_], a_fast64[w_], xy[r_, c_], max_t[0, c_], consts.reaction
+            )
         att_rel[scene.passer] = False
         a_who, a_rows, a_cols = np.nonzero(att_rel)
         na = len(a_who)
@@ -1921,7 +1959,7 @@ def evaluate_passes(
         if na > 256:
             # Exact 2-pass branch-and-bound: ub_act = clear_before * pi_a_ub is a strict upper bound on score!
             # Evaluate 1 high-scoring seed per path first -> prune every (a, p, k) with ub_act < score_lb[p]!
-            t_lb = consts.reaction + np.sqrt(a_d2[a_who, a_rows, a_cols]).astype(float) / a_fastest[a_who] - 1e-3
+            t_lb = _reach_lower_bound64(a_start64[a_who], a_fast64[a_who], xy[a_rows, a_cols], consts.reaction)
             ub_act = clear_before[a_rows, a_cols] * _logistic(t_ball[0, a_cols] - t_lb, consts.timing_scale)
             def_at = np.prod(1.0 - pi_def, axis=0)
             heur = np.full((n_att, n, s), -1.0)
@@ -1969,13 +2007,18 @@ def evaluate_passes(
         a_dy = xy32[:, :, 1] - a_start[:, None, 1]
         a_d2 = a_dx * a_dx + a_dy * a_dy
         rec_rel = att_ok_grid & clear_ok & (receiver[:, None] != scene.passer) & (a_d2 <= a_lim * a_lim)
+        r_start64 = att.pos[receiver] + att.vel[receiver] * consts.reaction
+        r_fast64 = np.maximum(att.top_speed[receiver], _norm(att.vel[receiver]))
+        r_, c_ = np.nonzero(rec_rel & (a_d2 > _border2(a_lim)))
+        if len(r_):
+            rec_rel[r_, c_] = _within_reach64(r_start64[r_], r_fast64[r_], xy[r_, c_], max_t[0, c_], consts.reaction)
         r_rows, r_cols = np.nonzero(rec_rel)
         r_who = receiver[r_rows]
         nr = len(r_who)
 
         first_rec = np.zeros((n, s))
         if nr > 128:
-            t_lb = consts.reaction + np.sqrt(a_d2[r_rows, r_cols]).astype(float) / a_fastest[r_rows] - 1e-3
+            t_lb = _reach_lower_bound64(r_start64[r_rows], r_fast64[r_rows], xy[r_rows, r_cols], consts.reaction)
             ub_act = clear_before[r_rows, r_cols] * _logistic(t_ball[0, r_cols] - t_lb, consts.timing_scale)
             def_at = np.prod(1.0 - pi_def, axis=0)
             heur = np.full((n, s), -1.0)
