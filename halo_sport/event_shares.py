@@ -415,7 +415,8 @@ def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
     """Option ``j``'s simulated shares: clean among interceptions, our recovery among loose balls in play, and out of
     play (clearances included) among all failures. ``touched_exit`` is the chance a defender's reach ends out of play
     through a touched ball, not a clearance, and ``clearable`` the share of it whose deflected paths can leave the
-    pitch (``None`` when none can); the clearance fit reads both. Per loose branch (``touched``, ``heavy``,
+    pitch (``None`` when none can); the clearance fit reads both. ``defender_touch``: the share of all failures that a
+    defender reaches first (a diagnostic). Per loose branch (``touched``, ``heavy``,
     ``unclaimed``), our recovery share and its in-play mass are diagnostics."""
     mine = trees.clean_owner == j
     clean = float(trees.clean_mass[mine].sum())
@@ -440,6 +441,7 @@ def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
         "out_of_play_pass": (out + cleared) / total if total > MIN_BRANCH else None,
         "touched_exit": touched_out / reached if reached > MIN_BRANCH else None,
         "clearable": trees.clearable[j] / reached if reached > MIN_BRANCH and trees.clearable[j] > 0 else None,
+        "defender_touch": reached / total if total > MIN_BRANCH else None,
     }
 
 
