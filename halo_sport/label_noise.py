@@ -48,7 +48,7 @@ def _evs(engine, scenes, options) -> np.ndarray:
 
 def _job(args) -> dict | None:
     """EV of every option on the four sample sets of one decision, and the wall time of one label."""
-    event, seed = args
+    event, seed, anti_only = (*args, False)[:3]
     q = build_query(event)
     consts = PerceptionConstants()
     perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
@@ -59,16 +59,19 @@ def _job(args) -> dict | None:
     rng = np.random.default_rng(seed + 1)
     sets = {}
     start = time.perf_counter()
-    for name in ("plain_a", "plain_b"):
-        sets[name] = _evs(engine, [scene_from_noise(perception, scene_noise(perception, rng, consts))
-                                   for _ in range(SAMPLES)], options)
+    for name in () if anti_only else ("plain_a", "plain_b"):
+        sets[name] = _evs(
+            engine,
+            [scene_from_noise(perception, scene_noise(perception, rng, consts)) for _ in range(SAMPLES)],
+            options,
+        )
     for name in ("anti_a", "anti_b"):
         scenes = []
         for _ in range(SAMPLES // 2):
             noise = scene_noise(perception, rng, consts)
             scenes += [scene_from_noise(perception, noise), scene_from_noise(perception, -noise)]
         sets[name] = _evs(engine, scenes, options)
-    seconds = (time.perf_counter() - start) / (4 * SAMPLES)
+    seconds = (time.perf_counter() - start) / ((2 if anti_only else 4) * SAMPLES)
     return {
         "sets": {k: v.tolist() for k, v in sets.items()},
         "options": len(options),
@@ -119,7 +122,10 @@ def flip_table(rows: list[dict], seed: int = 0) -> list[dict]:
                     "flip_all_ci95": list(wilson(int(flip.sum()), n)),
                     "flip_kept": float(flip[kept].mean()) if nk else None,
                     "flip_kept_ci95_wilson": list(wilson(int(flip[kept].sum()), nk)),
-                    "flip_kept_ci95_bootstrap": [float(np.nanpercentile(boot, 2.5)), float(np.nanpercentile(boot, 97.5))],
+                    "flip_kept_ci95_bootstrap": [
+                        float(np.nanpercentile(boot, 2.5)),
+                        float(np.nanpercentile(boot, 97.5)),
+                    ],
                     "flip_kept_vs_reference": float(flip_ref[kept].mean()) if nk else None,
                     "flip_kept_hidden_speeds": float(flip[kept & hidden].mean()) if (kept & hidden).any() else None,
                     "flip_kept_shown_speeds": float(flip[kept & ~hidden].mean()) if (kept & ~hidden).any() else None,
@@ -130,22 +136,49 @@ def flip_table(rows: list[dict], seed: int = 0) -> list[dict]:
     return out
 
 
-def run(n: int, workers: int, out: Path, seed: int = 0) -> dict:
+def confirm_table(rows: list[dict], k: int = 48, mults: tuple[float, ...] = (2.0, 3.0, 4.0)) -> list[dict]:
+    """Antithetic ``k``: kept share and flip share on kept decisions (95% Wilson CI) per ``g_min`` multiplier of the
+    standard error, for a confirmation run on decisions that the setting was not chosen on."""
+    out = []
+    for mult in mults:
+        kept = flip = 0
+        for r in rows:
+            a = np.asarray(r["sets"]["anti_a"], float)[:k]
+            b = np.asarray(r["sets"]["anti_b"], float)[:k]
+            g, g_min = decision_gap(_keys(a), True, mult)
+            if g >= g_min:
+                kept += 1
+                flip += int(np.argmax(a.mean(axis=0)) != np.argmax(b.mean(axis=0)))
+        out.append({"se_mult": mult, "key_samples": k, "decisions": len(rows), "kept": kept,
+                    "kept_share": kept / len(rows), "flips": flip, "flip_kept": flip / kept if kept else None,
+                    "flip_kept_ci95_wilson": list(wilson(flip, kept))})  # fmt: skip
+    return out
+
+
+def run(n: int, workers: int, out: Path, seed: int = 0, skip: int = 0, anti_only: bool = False) -> dict:
     events = load_events(td.SC_CALIBRATION)
     order = np.random.default_rng(seed).permutation(len(events))
     rows: list[dict] = []
     start = 0
     with ProcessPoolExecutor(workers) as ex:
         while len(rows) < n and start < len(order):
-            batch = order[start : start + 4 * workers]
-            jobs = [(events[int(i)], 1000 * (start + j)) for j, i in enumerate(batch)]
+            batch = order[skip + start : skip + start + 4 * workers]
+            if not len(batch):
+                break
+            jobs = [(events[int(i)], 1000 * (skip + start + j), anti_only) for j, i in enumerate(batch)]
             rows += [r for r in ex.map(_job, jobs) if r is not None]
             start += len(batch)
             (out / "progress.txt").write_text(f"{len(rows)} decisions\n")
     rows = rows[:n]
     (out / "samples.json").write_text(json.dumps(rows))
-    report = {"decisions": len(rows), "samples_per_set": SAMPLES, "label": "label_engine (frame V and C)",
-              "matches": "SkillCorner calibration", "table": flip_table(rows)}
+    report = {
+        "decisions": len(rows),
+        "samples_per_set": SAMPLES,
+        "label": "label_engine (frame V and C)",
+        "matches": "SkillCorner calibration",
+        "skipped_events": skip,
+    }
+    report["table"] = confirm_table(rows) if anti_only else flip_table(rows)
     (out / "label_noise.json").write_text(json.dumps(report, indent=1) + "\n")
     return report
 
@@ -155,9 +188,14 @@ def main() -> None:
     ap.add_argument("--decisions", type=int, default=1000)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--skip", type=int, default=0, help="skip this many events of the shuffled order (disjoint runs)")
+    ap.add_argument("--anti-only", action="store_true", help="only the antithetic sets; report the g_min table")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    report = run(args.decisions, args.workers, args.out)
+    report = run(args.decisions, args.workers, args.out, skip=args.skip, anti_only=args.anti_only)
+    if args.anti_only:
+        sys.stdout.write(json.dumps(report["table"], indent=1) + "\n")
+        return
     for row in report["table"]:
         lo, hi = row["flip_kept_ci95_wilson"]
         sys.stdout.write(
