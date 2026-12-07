@@ -210,6 +210,13 @@ def skillcorner_tracking(match_id: str) -> Tracking:
     return track
 
 
+def skillcorner_possessions(match_id: str) -> list[dict]:
+    """The ``player_possession`` rows of a SkillCorner dynamic-events file, in time order."""
+    with (_sc_dir(match_id) / f"{match_id}_dynamic_events.csv").open() as f:
+        rows = [r for r in csv.DictReader(f) if r["event_type"] == "player_possession"]
+    return sorted(rows, key=lambda r: int(r["frame_start"]))
+
+
 def skillcorner_passes(match_id: str, track: Tracking) -> list[RealPass]:
     """Every pass in the dynamic events with a target and an outcome (successful, unsuccessful, or offside)."""
     col = {pid: i for i, pid in enumerate(track.player_ids)}
@@ -372,6 +379,18 @@ def idsse_tracking(match: str) -> Tracking:
     )
     track.save(cached)
     return track
+
+
+def idsse_signs(track: Tracking) -> dict[tuple[int, int], int]:
+    """``(period, team) -> sign``: a team whose goalkeeper stands in the left half attacks towards ``x = 105``."""
+    out = {}
+    for period in (1, 2):
+        rows = track.period == period
+        for team in (0, 1):
+            gk = np.flatnonzero(track.is_gk & (track.team == team))
+            x = np.nanmean(track.pos[rows][:, gk, 0])
+            out[(period, team)] = 1 if x < PITCH_X / 2 else -1
+    return out
 
 
 # --------------------------------------------------------------------------------------------------------------------
