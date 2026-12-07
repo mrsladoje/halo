@@ -31,8 +31,9 @@ GOAL_VALUE = 100.0
 BALL_MASS = 0.43
 BALL_RADIUS = 0.11
 BALL_AREA = math.pi * BALL_RADIUS**2
-# A ball crosses between the posts when its centre is this close to the goal centre.
+# The whole ball crosses between the posts and under the bar when its centre is inside these bounds.
 GOAL_INNER_HALF_WIDTH = GOAL_HALF_WIDTH - BALL_RADIUS
+GOAL_INNER_HEIGHT = CROSSBAR - BALL_RADIUS
 AIR_DENSITY = 1.2
 GRAVITY = 9.81
 
@@ -931,6 +932,13 @@ def in_own_box(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return (x >= PITCH_X - BOX_DEPTH) & (np.abs(y - GOAL_Y) <= BOX_HALF_WIDTH)
 
 
+def playable_heights(is_gk: np.ndarray, in_box: np.ndarray, consts: EngineConstants) -> np.ndarray:
+    """The highest ball a player can play: the defending keeper inside his own box ``keeper_playable_height``, every
+    other player ``playable_height``. A ball above it passes the player untouched, so a contested aerial ball is a
+    loose ball. One rule for the engine's interceptions and races and for the measured reaches of check 5."""
+    return np.where(is_gk & in_box, consts.keeper_playable_height, consts.playable_height)
+
+
 def second_last_defender_x(scene: Scene) -> float:
     """The offside line. With fewer than 2 defenders in the scene (a perceived scene can hide them) no line is known,
     so the line is the goal line and no receiver is offside."""
@@ -990,6 +998,15 @@ def _reach_where_relevant(team: Team, xy: np.ndarray, needed: np.ndarray, t_ball
     return out
 
 
+def defender_can_play(dfn: Team, xy: np.ndarray, z: np.ndarray, in_play: np.ndarray, consts: EngineConstants):
+    """``(n_def, *xy.shape[:-1])``: whether each defender may play the ball at each path point: in play and no
+    higher than ``playable_height``, or ``keeper_playable_height`` for a goalkeeper in his own box."""
+    box = in_own_box(xy[..., 0], xy[..., 1])
+    gk = dfn.is_gk.reshape((-1,) + (1,) * box.ndim)
+    height = np.where(gk & box[None], consts.keeper_playable_height, consts.playable_height)
+    return (z[None] <= height) & in_play[None]
+
+
 def evaluate_passes(
     scene: Scene,
     placed: PlacedPaths,
@@ -1023,9 +1040,7 @@ def evaluate_passes(
     t_att = _reach_where_relevant(att, xy, needed, t_ball, consts)
     t_def = _reach_where_relevant(dfn, xy, needed, t_ball, consts)
 
-    box = in_own_box(xy[..., 0], xy[..., 1])
-    def_height = np.where(dfn.is_gk[:, None, None] & box[None], consts.keeper_playable_height, consts.playable_height)
-    def_play = (z[None] <= def_height) & in_play[None]
+    def_play = defender_can_play(dfn, xy, z, in_play, consts)
     att_play = np.broadcast_to((z <= consts.playable_height) & in_play, (len(att), n, s)).copy()
     att_play[scene.passer] = False
 
@@ -1112,8 +1127,9 @@ def keeper_need_time(lateral: np.ndarray, consts: EngineConstants) -> np.ndarray
 @dataclass(frozen=True)
 class ShotOutcome:
     """Per path: ``P`` and the chance of each failure mode, plus where they happen. ``blocker`` is the defender
-    most likely to block and ``block_k`` the sample of his best chance; ``save_k`` is the sample where the ball crosses
-    the goalkeeper's line (``-1`` when it never does)."""
+    most likely to block and ``block_k`` the sample of his best chance; ``save_k`` is the first sample past the
+    goalkeeper's line (``-1`` when the ball never crosses it), and ``save_at`` and ``save_t`` the crossing point and
+    time, interpolated between the samples around it."""
 
     p: np.ndarray
     off_target: np.ndarray
@@ -1122,10 +1138,13 @@ class ShotOutcome:
     blocker: np.ndarray
     block_k: np.ndarray
     save_k: np.ndarray
+    save_at: np.ndarray
+    save_t: np.ndarray
 
 
 def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, keeper_delay=0.0) -> ShotOutcome:
-    """Per path ``(n, S, 3)``: on target, not blocked, not saved; also the chance of each failure mode.
+    """Per path ``(n, S, 3)``: on target, not blocked, not saved; also the chance of each failure mode. A path off
+    target is blocked and reached by the keeper by the same tests; only what nobody touches stays off target.
 
     ``keeper_delay`` (scalar or per path) is added to the goalkeeper's need time: a keeper still on the ground.
     """
@@ -1143,7 +1162,7 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
     frac = np.clip((PITCH_X - x0) / np.maximum(x1 - x0, 1e-9), 0, 1)
     y_goal = xy[rows, k0, 1] + frac * (xy[rows, k1, 1] - xy[rows, k0, 1])
     z_goal = z[rows, k0] + frac * (z[rows, k1] - z[rows, k0])
-    on_target = crosses & (np.abs(y_goal - GOAL_Y) <= GOAL_INNER_HALF_WIDTH) & (z_goal <= CROSSBAR)
+    on_target = crosses & (np.abs(y_goal - GOAL_Y) <= GOAL_INNER_HALF_WIDTH) & (z_goal <= GOAL_INNER_HEIGHT)
 
     t = SAMPLE_TIMES[None, : paths.shape[1]]
     before_goal = (np.arange(paths.shape[1])[None] < cross[:, None]) | ~crosses[:, None]
@@ -1166,22 +1185,30 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
 
     save = np.zeros(n)
     save_k = np.full(n, -1)
+    save_at = np.zeros((n, 3))
+    save_t = np.zeros(n)
     if dfn.is_gk.any():
         gk = dfn.pos[np.argmax(dfn.is_gk)]
         d_gk = gk[0] - xy[..., 0]
         g = np.argmax(d_gk <= 0, axis=1)
         reaches = (d_gk <= 0).any(axis=1) & (gk[0] > xy[:, 0, 0])
-        y_c = xy[rows, g, 1]
-        z_c = z[rows, g]
-        t_c = SAMPLE_TIMES[g]
-        need = keeper_need_time(y_c - gk[1], consts) + keeper_delay
+        # The crossing of the keeper's line, between the last sample before it and the first past it.
+        g0 = np.maximum(g - 1, 0)
+        before, after = d_gk[rows, g0], d_gk[rows, g]
+        frac = np.clip(before / np.maximum(before - after, 1e-9), 0, 1)[:, None]
+        save_at = paths[rows, g0] + frac * (paths[rows, g] - paths[rows, g0])
+        save_t = SAMPLE_TIMES[g0] + frac[:, 0] * (SAMPLE_TIMES[g] - SAMPLE_TIMES[g0])
+        need = keeper_need_time(save_at[:, 1] - gk[1], consts) + keeper_delay
         save = np.where(
-            reaches & (z_c <= consts.keeper_reach_height), _logistic(t_c - need, consts.keeper_timing_scale), 0.0
+            reaches & (save_at[:, 2] <= consts.keeper_reach_height),
+            _logistic(save_t - need, consts.keeper_timing_scale),
+            0.0,
         )
         save_k = np.where(reaches, g, -1)
+    # A shot going wide meets the same blockers and the same keeper: a touch deflects it, on target or not.
     p = on_target * (1 - block) * (1 - save)
     return ShotOutcome(
-        p, ~on_target * 1.0, on_target * block, on_target * (1 - block) * save, blocker, block_k, save_k
+        p, ~on_target * (1 - block) * (1 - save), block, (1 - block) * save, blocker, block_k, save_k, save_at, save_t
     )
 
 
@@ -1191,7 +1218,22 @@ def on_target_share(aim: tuple[float, float], sigma: float) -> float:
     lateral = normal_cdf((GOAL_Y + GOAL_INNER_HALF_WIDTH - aim[0]) / sigma) - normal_cdf(
         (GOAL_Y - GOAL_INNER_HALF_WIDTH - aim[0]) / sigma
     )
-    return float(lateral * normal_cdf((CROSSBAR - aim[1]) / sigma))
+    return float(lateral * normal_cdf((GOAL_INNER_HEIGHT - aim[1]) / sigma))
+
+
+def off_target_nodes(aim: tuple[float, float], sigma: float) -> list[tuple[tuple[float, float], float]]:
+    """The off-target share of a normal spread ``sigma`` around ``aim`` ``(y, z)`` on nodes ``((y, z), mass)``:
+    three lateral nodes in each tail beside the posts (at the aim's height) and three under the posts above the bar
+    (at the median height of that part). The masses sum to ``1 - on_target_share``."""
+    lo, hi = GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH
+    out = []
+    for a, b in ((-math.inf, lo), (hi, math.inf)):
+        ys, mass = truncated_nodes(aim[0], sigma, a, b)
+        out += [((float(y), aim[1]), float(w * mass)) for y, w in zip(ys, GH_WEIGHTS, strict=True)]
+    ys, inside = truncated_nodes(aim[0], sigma, lo, hi)
+    zs, over = truncated_nodes(aim[1], sigma, GOAL_INNER_HEIGHT, math.inf)
+    out += [((float(y), float(zs[1])), float(w * inside * over)) for y, w in zip(ys, GH_WEIGHTS, strict=True)]
+    return out
 
 
 def default_shot_aims() -> list[tuple[float, float]]:
@@ -1526,13 +1568,21 @@ def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, mo
 @dataclass(frozen=True)
 class PassPlan:
     """What a scene future needs from one labelled pass: its nominal path ``(N_SAMPLES, 3)``, the samples and loss
-    weights ``P`` used, the receiver and the arrival sample."""
+    weights ``P`` used, the receiver and the arrival sample. A shot has receiver ``-1``: the ball stays loose."""
 
     path: np.ndarray
     samples: np.ndarray
     fail_weights: np.ndarray
     receiver: int
     arrival: int
+
+
+def shot_plan(path: np.ndarray) -> PassPlan:
+    """The plan of a shot's nominal path for ``Engine.futures``: no receiver and no loss weights; it ends where the
+    ball crosses the goal line."""
+    over = path[:, 0] >= PITCH_X
+    arrival = int(np.argmax(over)) if over.any() else len(path) - 1
+    return PassPlan(path, np.zeros(0, int), np.zeros(0), -1, arrival)
 
 
 @dataclass(frozen=True)
@@ -1753,7 +1803,8 @@ class Engine:
         found = [(aim, idx, paths) for aim, idx, paths in found if len(idx)]
         if not found:
             return OptionLabel(0.0, 0.0, 0.0, 0.0, True, feasible=False)
-        nominal = evaluate_shots(scene, np.concatenate([paths for _, _, paths in found]), consts)
+        candidates = np.concatenate([paths for _, _, paths in found])
+        nominal = evaluate_shots(scene, candidates, consts)
         grid, _ = launch_table(ball.name, consts)
         pressed = under_pressure(scene, consts)
         aim_of = [aim for aim, idx, _ in found for _ in idx]
@@ -1767,13 +1818,18 @@ class Engine:
         pick = int(np.argmax(nominal.p * np.array(share)))
         aim, launch, sigma, on_target = aim_of[pick], grid[int(rows[pick])], spread[pick], share[pick]
 
-        # The spread over the goal mouth: the share off target in closed form, the rest on nodes inside the goal.
+        # The spread over the goal plane: nodes inside the goal mouth, and nodes on the share off target.
         ys, _ = truncated_nodes(aim[0], sigma, GOAL_Y - GOAL_INNER_HALF_WIDTH, GOAL_Y + GOAL_INNER_HALF_WIDTH)
-        zs, _ = truncated_nodes(aim[1], sigma, -math.inf, CROSSBAR)
+        zs, _ = truncated_nodes(aim[1], sigma, -math.inf, GOAL_INNER_HEIGHT)
+        # The off-target share on its own nodes, so blockers and the keeper can touch a shot going wide.
+        nodes = [
+            ((float(ys[i]), float(zs[j])), w) for (i, j), w in zip(QUAD_INDEX, QUAD_WEIGHTS * on_target, strict=True)
+        ]
+        nodes += off_target_nodes(aim, sigma)
         weights, q_paths = [], []
-        missed = 1.0 - on_target
-        for (i, j), w in zip(QUAD_INDEX, QUAD_WEIGHTS * on_target, strict=True):
-            idx, paths = self._shot_paths(ball, origin, (float(ys[i]), max(0.05, float(zs[j]))))
+        missed = 0.0
+        for (y, z), w in nodes:
+            idx, paths = self._shot_paths(ball, origin, (y, max(0.05, z)))
             if len(idx) == 0:
                 missed += w
                 continue
@@ -1805,6 +1861,8 @@ class Engine:
                 (float(aim[0]), float(aim[1])),
                 sigma,
             )
+            if future is None and self.futures is not None:
+                future = self.futures(scene, [shot_plan(candidates[pick])])[0]
             c = self.trees.shot_cost(self, scene, future, shot)
         return OptionLabel(
             p,

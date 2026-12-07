@@ -95,7 +95,9 @@ class Sample:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def _shot_within(shots: list[tuple[int, int]], team: int, row: int, rows: int, period: np.ndarray) -> bool:
+def shot_within(shots: list[tuple[int, int]], team: int, row: int, rows: int, period: np.ndarray) -> bool:
+    """Whether ``team`` shot (``shots`` holds ``(row, team)``) within ``rows`` tracking rows from ``row``, in its period:
+    the one shot window of every value fit, started at the reception or interception row."""
     return any(t == team and row <= r <= row + rows and period[r] == period[row] for r, t in shots)
 
 
@@ -129,7 +131,7 @@ def skillcorner_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample]
             kind, shot_team = "turnover", 1 - team
         else:
             continue
-        shot = _shot_within(shots, shot_team, end, window, track.period)
+        shot = shot_within(shots, shot_team, end, window, track.period)
         out.append(Sample("skillcorner", match_id, kind, kick, end, col[cur["player_id"]], col[nxt["player_id"]],
                           sign, shot))  # fmt: skip
     return out, why
@@ -198,7 +200,7 @@ def idsse_samples(match_id: str, track: td.Tracking) -> tuple[list[Sample], Coun
                 why["not a clean interception"] += 1
                 continue
             kind, shot_team = "turnover", 1 - team
-        shot = _shot_within(shots, shot_team, end, window, track.period)
+        shot = shot_within(shots, shot_team, end, window, track.period)
         out.append(Sample("idsse", match_id, kind, kick, end, passer, who, signs[(period, team)], shot))
     return out, why
 

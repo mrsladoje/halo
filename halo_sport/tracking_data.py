@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from halo_sport.kscev import PITCH_X, PITCH_Y, EngineConstants, Scene, Team
+from halo_sport.kscev import PITCH_X, PITCH_Y, EngineConstants, Scene, Team, in_own_box, playable_heights
 
 DATA = Path(os.environ.get("HALO_SPORT_DATA", Path.home() / "Projects/white/data"))
 CACHE = DATA / "cache"
@@ -275,6 +275,24 @@ LEAD_BALL_SPEED = 13.0  # m/s, a typical mean speed of a played pass
 LEAD_DELAY = 0.1  # s, from the decision to the kick
 
 
+# A player this close to a ball he can play (``kscev.playable_heights``) reaches it.
+REACH_RADIUS = 1.5
+
+
+def reaching(track: Tracking, f: int, defending: int, sign: int, consts: EngineConstants) -> np.ndarray:
+    """Per player, whether he reaches the ball at frame ``f``: within ``REACH_RADIUS`` of it, and the ball no higher
+    than he can play by the engine's rule (``kscev.playable_heights``: the keeper of ``defending``, whose opponents
+    attack with ``sign``, plays higher inside his box). An aerial ball over a player is not reached, so a header won
+    over the ball counts as a loose ball, as the engine's unclaimed branch counts it."""
+    b = track.ball[f]
+    if np.isnan(b).any():
+        return np.zeros(len(track.team), bool)
+    x, y = (b[:2] - (PITCH_X / 2, PITCH_Y / 2)) * sign + (PITCH_X / 2, PITCH_Y / 2)
+    keeper = track.is_gk & (track.team == defending)
+    d = np.linalg.norm(track.pos[f] - b[:2], axis=1)
+    return (d <= REACH_RADIUS) & (b[2] <= playable_heights(keeper, in_own_box(x, y), consts))
+
+
 def turned(track: Tracking, frame: int, attack_sign: int) -> tuple[np.ndarray, np.ndarray]:
     """Positions and velocities at ``frame`` turned so the team with ``attack_sign`` attacks towards ``x = 105``."""
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
@@ -467,6 +485,8 @@ def player_kinematics(
     peak = int(round(peak_window_s * fps))
     out = {}
     for j, pid in enumerate(track.player_ids):
+        if track.team[j] < 0:
+            continue
         xy = track.pos[:, j].astype(float)
         ok = ~np.isnan(xy[:, 0]) & (track.period > 0)
         if ok.sum() / fps / 60 < min_minutes:

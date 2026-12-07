@@ -6,6 +6,7 @@ import time
 import numpy as np
 import pytest
 
+from halo_sport import event_trees
 from halo_sport.contacts import (
     BALL_RADIUS,
     POST_RADIUS,
@@ -23,9 +24,12 @@ from halo_sport.event_trees import (
     loose_ball_race,
     race_cost,
     tree_engine,
+    woodwork_bands,
 )
 from halo_sport.kscev import (
     BALL_TYPES,
+    CROSSBAR,
+    GOAL_INNER_HEIGHT,
     GOAL_Y,
     PITCH_X,
     SAMPLE_TIMES,
@@ -104,8 +108,8 @@ def test_touched_pass_recovered_by_us_costs_less_than_a_clean_interception():
         def_gk=2,
     )
     option = Option("ground", (45.0, 34.0))
-    clean = tree_engine(tc=TreeConstants(q_ctrl_base=1.0)).label_option(scene, option)
-    touched = tree_engine(tc=TreeConstants(q_ctrl_base=0.0)).label_option(scene, option)
+    clean = tree_engine(tc=TreeConstants(q_ctrl=(50.0, 0.0, 0.0))).label_option(scene, option)
+    touched = tree_engine(tc=TreeConstants(q_ctrl=(-50.0, 0.0, 0.0))).label_option(scene, option)
     assert clean.p == pytest.approx(touched.p)
     assert clean.c > 0.3
     assert touched.c < clean.c
@@ -149,6 +153,38 @@ def test_an_attacker_on_the_parry_line_lowers_shot_cost_more_than_one_at_the_box
     on_line = engine.label_option(parry_line, option).c
     at_edge = engine.label_option(box_edge, option).c
     assert on_line < at_edge < label.c + 1e-9
+
+
+def test_a_shot_reads_the_engine_future_and_each_rebound_its_own_time_and_keeper(monkeypatch):
+    """With ``Engine.futures``, a shot asks for the future of its nominal path (no receiver: the ball stays loose).
+    Each rebound point is scored once, against the scene at its own recovery time and its own path's keeper."""
+    plans, reads, calls = [], [], []
+    shooter = (PITCH_X - 14.0, GOAL_Y)
+    scene = _keeper_scene(shooter, attackers=[(102.5, 42.5)], keeper=(PITCH_X - 1.5, GOAL_Y))
+
+    class Recorded(FrameFuture):
+        def at(self, t):
+            reads.append(float(t))
+            return super().at(t)
+
+    def futures(sc, ps):
+        plans.extend(ps)
+        return [Recorded(sc) for _ in ps]
+
+    def rebound(sc, points, times, keeper, consts):
+        calls.append((len(points), float(times[0]), keeper))
+        return np.full(len(points), 0.2)
+
+    monkeypatch.setattr(event_trees, "rebound_shot_p", rebound)
+    trees = event_trees.EventTrees(TreeConstants(held=(-20.0, 0.0, 0.0)))
+    engine = Engine(EngineConstants(), ValueModel(), trees, futures)
+    label = engine.label_option(scene, Option("shot:placed", (GOAL_Y + 1.6, 0.4)))
+    assert label.fail_modes["saved"] > 0.3
+    assert len(plans) == 1 and plans[0].receiver == -1 and plans[0].path[plans[0].arrival, 0] >= PITCH_X
+    assert calls and all(n == 1 for n, _, _ in calls) and {t for _, t, _ in calls} <= set(reads)
+    # The parried balls carry the keeper of their own dive: several distinct dives, not one for the whole branch.
+    dives = {round(k.lateral, 6) for _, _, k in calls if k is not None}
+    assert len(dives) > 1
 
 
 def test_keeper_state_machine_and_get_up_delay():
@@ -234,12 +270,62 @@ def test_a_post_reflection_into_the_goal_is_a_goal():
     assert race_cost(race, "shot", consts, model) == pytest.approx(-100.0, abs=1.0)
 
 
+def test_a_loose_ball_that_touches_the_crossbar_is_no_goal():
+    """A goal needs the whole ball under the bar; the woodwork band of the bar starts where the mouth ends."""
+    scene = _scene([(60.0, 34.0)], [(20.0, 60.0), (90.0, 60.0)], def_gk=1)
+
+    def exit_line(z):
+        x = np.linspace(PITCH_X - 2.0, PITCH_X + 2.0, 9)
+        pos = np.stack([x, np.full(9, GOAL_Y), np.full(9, z)], -1)[None]
+        return list(_race(pos, 1.0, True, scene).exit_line)
+
+    assert exit_line(GOAL_INNER_HEIGHT - 0.01) == ["goal_for"]
+    assert exit_line(CROSSBAR - 0.04) == ["far_line"]
+    _, zs, ms = woodwork_bands((GOAL_Y, 2.0), 0.5)
+    bar = zs > GOAL_INNER_HEIGHT - 1e-9
+    assert bar.sum() == 8 and ms[bar].sum() > 0
+    assert zs[bar].min() - (POST_RADIUS + BALL_RADIUS) / 8 == pytest.approx(GOAL_INNER_HEIGHT)
+
+
+def test_a_loose_ball_runs_on_until_it_leaves_the_pitch():
+    """A ball deflected towards the side line crosses it after 3 s, with nobody near: it goes out, not stops."""
+    consts = EngineConstants()
+    scene = _scene([(20.0, 10.0), (15.0, 5.0)], [(10.0, 10.0), (5.0, GOAL_Y)], def_gk=1)
+    paths = deflected_paths([[50.0, 40.0, 0.0]], [[0.0, 12.0, 0.0]], consts)
+    i_out = np.argmax(paths.pos[0, :, 1] > 68.0)
+    assert SAMPLE_TIMES[min(i_out, len(SAMPLE_TIMES) - 1)] > 2.4
+    race = loose_ball_race(FrameFuture(scene), LooseBalls.from_deflection(paths, [1.0], [1.0], False), consts)
+    assert list(race.exit_line) == ["side_line"] and race.exit_mass.sum() > 0.9
+
+
+def test_a_fast_ball_runs_on_past_the_horizon_until_it_rests():
+    paths = deflected_paths([[10.0, 34.0, 0.0]], [[30.0, 0.0, 0.0]], EngineConstants())
+    assert paths.pos.shape[1] > len(SAMPLE_TIMES) and paths.speed[0, len(SAMPLE_TIMES) - 1] > 5.0
+    assert paths.speed[0, -1] < paths.speed[0, len(SAMPLE_TIMES) - 1] / 2
+    steps = np.linalg.norm(np.diff(paths.pos[0], axis=0), axis=1)
+    assert steps.max() < 30.0 * 0.05 + 1e-6  # no jump where one lookup joins the next
+
+
+@pytest.mark.parametrize("end", ["far", "own"])
+def test_a_deflected_ball_bounces_off_the_post(end):
+    """A ball deflected straight at a post, at either goal, comes back off it instead of crossing the line."""
+    consts, cc = EngineConstants(), ContactConstants()
+    x0, vx = (PITCH_X - 5.0, 20.0) if end == "far" else (5.0, -20.0)
+    straight = deflected_paths([[x0, POST_Y[0], 1.0]], [[vx, 0.0, 0.0]], consts)
+    assert ((straight.pos[0, :, 0] > PITCH_X) | (straight.pos[0, :, 0] < 0)).any()
+    bounced = deflected_paths([[x0, POST_Y[0], 1.0]], [[vx, 0.0, 0.0]], consts, cc).pos[0]
+    reach = POST_RADIUS + BALL_RADIUS
+    assert bounced[:, 0].max() <= PITCH_X - reach + 0.05 and bounced[:, 0].min() >= reach - 0.05
+    back = bounced[-1, 0] - bounced[10, 0]
+    assert back * vx < 0  # it travels back into the pitch
+
+
 def test_deflection_table_matches_direct_integration():
     consts = EngineConstants()
     v = np.array([[12.0, 3.0, 4.0], [20.0, 0.0, -2.0], [5.0, -5.0, 0.0]])
     at = np.array([[50.0, 30.0, 1.0], [60.0, 20.0, 1.5], [10.0, 10.0, 0.0]])
     table = deflected_paths(at, v, consts)
-    two_s = SAMPLE_TIMES <= 2.0 + 1e-9
+    two_s = np.flatnonzero(SAMPLE_TIMES <= 2.0 + 1e-9)
     for i in range(len(v)):
         speed = np.linalg.norm(v[i])
         elev = math.degrees(math.atan2(v[i, 2], math.hypot(*v[i, :2])))
@@ -254,11 +340,11 @@ def test_deflection_table_matches_direct_integration():
 def test_fitted_tree_constants_load_from_the_constants_file(tmp_path):
     path = tmp_path / "constants.json"
     path.write_text(
-        '{"reaction": 0.0, "event_trees": {"q_ctrl_base": 0.8, "held": [-0.5, -0.1, -0.4], '
+        '{"reaction": 0.0, "event_trees": {"q_ctrl": [1.4, 0.0, 0.0], "held": [-0.5, -0.1, -0.4], '
         '"contacts": {"parry_lambda": 0.2}}}'
     )
     tc = TreeConstants.fitted(path)
-    assert tc.q_ctrl_base == 0.8 and tc.held == (-0.5, -0.1, -0.4)
+    assert tc.q_ctrl == (1.4, 0.0, 0.0) and tc.held == (-0.5, -0.1, -0.4)
     assert tc.contacts.parry_lambda == 0.2
     assert tc.contacts.block_restitution == ContactConstants().block_restitution
     assert tc.t_up == TreeConstants().t_up
@@ -318,6 +404,27 @@ def test_one_decision_with_eight_options_and_event_trees(engine):
 # about 58 ms (8 samples and 4 quantiles: about 70 ms), 1.2 to 1.5 times the plain engine. This bound guards against
 # regressions until the target is met or changed.
 TREE_COST_RATIO = 1.75
+
+
+def test_a_pass_cost_stays_within_the_value_cap(monkeypatch):
+    """A loose ball raced into our own net costs 100; the conditional pass cost is still at most ``value_cap``."""
+    scene = _scene(
+        [(20.0, 34.0), (45.0, 34.0), (31.0, 37.0), (31.0, 31.0), (1.0, GOAL_Y)],
+        [(30.0, 34.5), (100.0, 60.0), (104.0, GOAL_Y)],
+        att_gk=4,
+        def_gk=2,
+    )
+    monkeypatch.setattr(event_trees, "race_cost", lambda *a, **k: 100.0)
+    monkeypatch.setattr(event_trees.branch_costs, "cost_opp", lambda f, pts, *a, **k: np.full(len(pts), 100.0))
+    label = tree_engine().label_option(scene, Option("ground", (45.0, 34.0)))
+    assert label.c == pytest.approx(EngineConstants().value_cap)
+
+
+def test_a_pass_with_no_defender_in_view_is_labelled():
+    """Perception can hide every defender: the touched branch has no mass and the race has an empty team."""
+    scene = Scene(Team.build([(20.0, 34.0), (45.0, 34.0), (1.0, GOAL_Y)], gk=2), Team.build([]), 0)
+    label = tree_engine().label_option(scene, Option("ground", (45.0, 34.0)))
+    assert label.feasible and 0.9 < label.p <= 1.0 and label.c == 0.0
 
 
 if __name__ == "__main__":

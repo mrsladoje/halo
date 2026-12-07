@@ -34,8 +34,17 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import oracle
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc, brier, scene_pass_p, usable
-from halo_sport.decision import DEFENDERS, Frame, PerceptionConstants, perceive, sample_scene
-from halo_sport.fit_value_shape import QueryFuture
+from halo_sport.decision import (
+    DEFENDERS,
+    Frame,
+    PerceptionConstants,
+    movement_draw,
+    perceive,
+    sample_scene,
+    with_draw,
+)
+from halo_sport.event_trees import tree_engine
+from halo_sport.fit_value_shape import QueryFuture, load_value_shape
 from halo_sport.kscev import (
     GOAL_Y,
     PITCH_X,
@@ -45,7 +54,7 @@ from halo_sport.kscev import (
     Option,
     OptionLabel,
     Scene,
-    fitted_constants,
+    load_fitted_constants,
 )
 from halo_sport.movement import Draw, MovementModel, PassFutures
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
@@ -193,9 +202,20 @@ def fitted_engine() -> Engine:
     if not _ENGINE:
         consts = EngineConstants()
         if FITTED.exists():
-            consts = fitted_constants(json.loads(FITTED.read_text()))
+            consts = load_fitted_constants()
         _ENGINE.append(Engine(consts))
     return _ENGINE[0]
+
+
+_LABEL_ENGINE: list[Engine] = []
+
+
+def label_engine() -> Engine:
+    """The full label engine: fitted constants, the learned value shape, the event trees."""
+    if not _LABEL_ENGINE:
+        model, betas = load_value_shape("learned")
+        _LABEL_ENGINE.append(tree_engine(replace(load_fitted_constants(), **betas), model))
+    return _LABEL_ENGINE[0]
 
 
 def _turn(xy: np.ndarray, attack_sign: int) -> np.ndarray:
@@ -218,11 +238,18 @@ class MovementQuery:
     ball_times: np.ndarray
     ball_xyz: np.ndarray
 
+    @property
+    def mirror_y(self) -> float:
+        """The mirror line of the unplayed option: the tracked ball at the release (the passer when it is missing),
+        so the mirrored path starts where the played one does."""
+        y = float(self.ball_xyz[0, 1]) if len(self.ball_xyz) else math.nan
+        return y if math.isfinite(y) else float(self.scene.ball[1])
+
     def mirrored_ball(self) -> MovementQuery:
-        """The same query with the ball path mirrored across the line ``y = y_passer``: an unplayed destination at
-        the same distance and the mirrored angle."""
+        """The same query with the ball path mirrored across ``y = mirror_y``: an unplayed destination at the same
+        distance and the mirrored angle."""
         xyz = self.ball_xyz.copy()
-        xyz[:, 1] = 2 * self.scene.ball[1] - xyz[:, 1]
+        xyz[:, 1] = 2 * self.mirror_y - xyz[:, 1]
         return MovementQuery(**{**self.__dict__, "ball_xyz": xyz})
 
 
@@ -448,9 +475,9 @@ def run_movement_accuracy(events, specs: dict[str, str | None], workers: int) ->
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def decide_movement_p(p_pass, p_move, y, groups=None) -> tuple[str, dict, list[str]]:
+def decide_movement_p(p_pass, p_move, y, groups) -> tuple[str, dict, list[str]]:
     """The movement-based ``P`` replaces the pass ``P`` only if its AUC gain and its Brier cut each have a paired
-    bootstrap 95% CI above 0."""
+    match-cluster bootstrap 95% CI above 0."""
     gain = auc_gain(p_move, p_pass, y, groups)
     cut = brier_cut(p_move, p_pass, y, groups)
     numbers = {"auc_gain": gain, "brier_cut": cut, "n": len(y)}
@@ -458,8 +485,9 @@ def decide_movement_p(p_pass, p_move, y, groups=None) -> tuple[str, dict, list[s
     return _state(gain.above_zero and cut.above_zero), numbers, lines
 
 
-def decide_lookahead(v, v_look, own_shot, groups=None) -> tuple[str, dict, list[str]]:
-    """Go when ``V_look`` beats ``V`` on AUC for an own shot within 10 s with a paired bootstrap 95% CI above 0."""
+def decide_lookahead(v, v_look, own_shot, groups) -> tuple[str, dict, list[str]]:
+    """Go when ``V_look`` beats ``V`` on AUC for an own shot within 10 s with a paired match-cluster bootstrap 95% CI
+    above 0."""
     gain = auc_gain(v_look, v, own_shot, groups)
     return _state(gain.above_zero), {"auc_gain": gain, "n": len(own_shot)}, [f"AUC gain {gain.as_list()}"]
 
@@ -496,7 +524,17 @@ def run_movement_p(events, model: str | None, movement_p: str | None, workers: i
     with ProcessPoolExecutor(workers) as ex:
         pairs = np.array(list(ex.map(_movement_p_job, [(e, model, movement_p) for e in events], chunksize=16)))
     y = np.array([e.rp.completed for e in events], float)
-    state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y)
+    groups = np.array([e.match_id for e in events])
+    state, numbers, lines = decide_movement_p(pairs[:, 0], pairs[:, 1], y, groups)
+    numbers["by_match"] = {
+        str(m): {
+            "n": int(k.sum()),
+            "auc_gain": safe_auc(pairs[k, 1], y[k]) - safe_auc(pairs[k, 0], y[k]),
+            "brier_cut": brier(pairs[k, 0], y[k]) - brier(pairs[k, 1], y[k]),
+        }
+        for m in np.unique(groups)
+        for k in [groups == m]
+    }
     numbers["model"] = model
     numbers["auc"] = {"pass": safe_auc(pairs[:, 0], y), "movement": safe_auc(pairs[:, 1], y)}
     numbers["brier"] = {"pass": brier(pairs[:, 0], y), "movement": brier(pairs[:, 1], y)}
@@ -509,8 +547,8 @@ def run_lookahead(path: Path) -> CheckResult:
         return CheckResult(
             9, "lookahead go/no-go", "waits", bar, log=[f"waits for {path.name} (V_look is unassigned)"]
         )
-    d = json.loads(path.read_text())
-    state, numbers, lines = decide_lookahead(d["v"], d["v_look"], d["own_shot_10s"], d.get("groups"))
+    d = json.loads(path.read_text())["development"]
+    state, numbers, lines = decide_lookahead(d["v"], d["v_look"], d["own_shot_10s"], d["groups"])
     return CheckResult(9, "lookahead go/no-go", state, bar, numbers, lines)
 
 
@@ -560,11 +598,12 @@ def run_value_gain(path: Path) -> CheckResult:
 
 
 def decide_event_shares(shares: dict[str, dict]) -> tuple[str, dict, list[str]]:
-    """Pass when every simulated share lies inside the Wilson 95% CI of its measured share."""
+    """Pass when every simulated share lies inside the match-cluster bootstrap 95% CI of its measured share (the
+    ``ci`` that ``event_shares`` writes)."""
     numbers, lines, ok = {}, [], True
     for name, s in sorted(shares.items()):
-        lo, hi = wilson(int(s["measured_k"]), int(s["measured_n"]))
-        inside = lo <= s["simulated"] <= hi
+        lo, hi = s["ci"]
+        inside = lo is not None and lo <= s["simulated"] <= hi
         ok &= inside
         numbers[name] = {
             "simulated": s["simulated"],
@@ -572,6 +611,7 @@ def decide_event_shares(shares: dict[str, dict]) -> tuple[str, dict, list[str]]:
             "ci": [lo, hi],
             "n": s["measured_n"],
             "inside": inside,
+            "by_match": s.get("by_match"),
         }
         lines.append(
             f"{name}: simulated {s['simulated']:.3f}, measured CI [{lo:.3f}, {hi:.3f}] {'ok' if inside else 'OUT'}"
@@ -668,17 +708,14 @@ def _realism_job(args) -> tuple[np.ndarray, np.ndarray]:
     return real, pred
 
 
-def realism_features(events, spec: str, workers: int, block_s: float | None = None) -> dict[str, np.ndarray]:
+def realism_features(events, spec: str, workers: int) -> dict[str, np.ndarray]:
     """Shape features of the real arrival frame (label 1) and the predicted one (label 0) of every event. Folds group
-    by match, or by match and ``block_s`` time block when a scope holds fewer matches than folds."""
+    by whole match, so a scope of ``k < 5`` matches runs ``k`` folds."""
     with ProcessPoolExecutor(workers) as ex:
         pairs = list(ex.map(_realism_job, [(e, spec) for e in events], chunksize=16))
     real = np.array([p[0] for p in pairs])
     pred = np.array([p[1] for p in pairs])
-    if block_s is None:
-        groups = np.array([e.match_id for e in events])
-    else:
-        groups = np.array([f"{e.match_id}:{int(e.rp.frame / track(e.match_id).fps // block_s)}" for e in events])
+    groups = np.array([e.match_id for e in events])
     return {
         "x": np.concatenate([real, pred]),
         "y": np.concatenate([np.ones(len(real)), np.zeros(len(pred))]),
@@ -706,18 +743,15 @@ def run_probe(features: dict[str, np.ndarray], future: str, out_json: Path) -> P
 
 
 def decide_realism(oof_scores, labels, cv_auc: float | None) -> tuple[str, dict, list[str]]:
-    """Pass when the pooled out-of-fold AUC of the real-vs-predicted classifier is at most 0.65 and at least 0.05
-    below constant velocity's on the same passes. Without constant velocity's AUC the check waits."""
+    """Pass when the pooled out-of-fold AUC of the real-vs-predicted classifier is at most 0.65 (PRD). The margin
+    below constant velocity's AUC is reported, never decides."""
     a = auc(np.asarray(oof_scores, float), np.asarray(labels, bool))
     numbers = {"auc": a, "constant_velocity_auc": cv_auc, "n": len(labels)}
-    if cv_auc is None:
-        return "waits", numbers, [f"classifier AUC {a:.3f}; constant velocity's AUC is missing"]
-    ok = a <= bars.REALISM_MAX_AUC and a <= cv_auc - bars.REALISM_MIN_MARGIN_VS_CONSTANT_VELOCITY
-    lines = [
-        f"classifier AUC {a:.3f} (bar <= {bars.REALISM_MAX_AUC} and <= constant velocity {cv_auc:.3f} - "
-        f"{bars.REALISM_MIN_MARGIN_VS_CONSTANT_VELOCITY})"
-    ]
-    return _state(ok), numbers, lines
+    lines = [f"classifier AUC {a:.3f} (bar <= {bars.REALISM_MAX_AUC})"]
+    if cv_auc is not None:
+        numbers["exploratory_margin_vs_constant_velocity"] = cv_auc - a
+        lines.append(f"exploratory: {cv_auc - a:.3f} below constant velocity's {cv_auc:.3f} (no bar)")
+    return _state(a <= bars.REALISM_MAX_AUC), numbers, lines
 
 
 def realism_path(out: Path, future: str, tag: str = "gate") -> Path:
@@ -732,10 +766,7 @@ def realism_auc(path: Path) -> float | None:
 
 
 def run_realism(out: Path, future: str) -> CheckResult:
-    bar = (
-        "gradient-boosted classifier on the 5 non-training matches, 5-fold grouped by match: AUC <= 0.65 and >= 0.05 "
-        "below constant velocity's"
-    )
+    bar = "gradient-boosted classifier on the 5 non-training matches, 5-fold grouped by match: AUC <= 0.65"
     path = realism_path(out, future)
     if not path.exists():
         return CheckResult(6, "realism", "waits", bar, log=[f"run realism-features and the probe first: {path.name}"])
@@ -808,49 +839,74 @@ def _write_pair(path_a: Path, a, path_b: Path, b) -> tuple[Path, Path]:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def anticipation_gap(event: MovementEvent, factory: Factory) -> float | None:
-    """Mean over defenders of (reaction to the played option) minus (reaction to the mirrored, unplayed option).
+def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, float] | None:
+    """The PRD probe and an exploratory variant, each a mean over defenders; ``None`` when the mirrored destination is
+    off the pitch.
 
     From the same frame, each defender's predicted displacement over ``ANTICIPATION_WINDOW_S`` under the played ball
-    path and under the path mirrored across ``y = y_passer``. His reaction to an option is that displacement minus the
-    mean of the two, projected toward the option's destination, so everything both options share (the frame
-    velocities, a static or constant-velocity future) cancels exactly. ``None`` when the mirrored destination is off
-    the pitch.
+    path and under the path mirrored across ``y = y_passer``. PRD: displacement toward the real destination minus
+    displacement toward the mirrored destination, each under its own option's future. Exploratory: each displacement
+    minus the mean of the two, projected toward its own destination, so what both options share cancels.
     """
     q = build_query(event)
     dest = _ball_at(q, event.end_frame)
-    mirrored = np.array([dest[0], 2 * q.scene.ball[1] - dest[1]])
+    mirrored = np.array([dest[0], 2 * q.mirror_y - dest[1]])
     if not (0 <= mirrored[1] <= PITCH_Y) or not np.isfinite(dest).all():
         return None
     t = bars.ANTICIPATION_WINDOW_S
     start = q.scene.defenders.pos
     moved = [factory(query).at(t).defenders.pos - start for query in (q, q.mirrored_ball())]
     mean = (moved[0] + moved[1]) / 2
-    reaction = []
+    toward, reaction = [], []
     for move, target in zip(moved, (dest, mirrored), strict=True):
         u = target - start
         u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9)
+        toward.append(np.sum(move * u, axis=1))
         reaction.append(np.sum((move - mean) * u, axis=1))
-    return float(np.mean(reaction[0] - reaction[1]))
+    return float(np.mean(toward[0] - toward[1])), float(np.mean(reaction[0] - reaction[1]))
 
 
-def decide_anticipation(gaps, groups=None) -> tuple[str, dict, list[str]]:
-    """Pass when the 95% CI of the mean gap (played minus unplayed reaction) contains 0."""
+def by_match_means(values, groups) -> dict[str, float]:
+    values, groups = np.asarray(values, float), np.asarray(groups)
+    return {str(m): float(values[groups == m].mean()) for m in np.unique(groups)}
+
+
+def decide_anticipation(gaps, groups, centred=None) -> tuple[str, dict, list[str]]:
+    """Pass when the match-cluster bootstrap 95% CI of the PRD mean gap (toward the real minus toward the mirrored
+    destination) contains 0. The centred variant is reported, never decides."""
     gaps = np.asarray(gaps, float)
     ci = paired_bootstrap(lambda i: float(gaps[i].mean()), len(gaps), groups)
-    return _state(ci.contains_zero), {"mean_gap_m": ci, "n": len(gaps)}, [f"mean gap {ci.as_list()} m"]
+    numbers = {"mean_gap_m": ci, "by_match": by_match_means(gaps, groups), "n": len(gaps)}
+    lines = [f"PRD mean gap {ci.as_list()} m (match-cluster CI)"]
+    if centred is not None:
+        centred = np.asarray(centred, float)
+        exp = paired_bootstrap(lambda i: float(centred[i].mean()), len(centred), groups)
+        numbers["exploratory_centred_gap_m"] = exp
+        numbers["exploratory_centred_by_match"] = by_match_means(centred, groups)
+        lines.append(f"exploratory centred gap {exp.as_list()} m (no bar)")
+    return _state(ci.contains_zero), numbers, lines
 
 
-def _anticipation_job(args) -> float | None:
+def _anticipation_job(args) -> tuple[float, float] | None:
     event, spec = args
-    return anticipation_gap(event, resolve(spec))
+    return anticipation_gaps(event, resolve(spec))
+
+
+def anticipation_rows(events, spec: str, ex: ProcessPoolExecutor) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """PRD gaps, centred gaps and match ids of the events with an on-pitch mirrored destination."""
+    got = list(ex.map(_anticipation_job, [(e, spec) for e in events], chunksize=16))
+    keep = [i for i, g in enumerate(got) if g is not None]
+    return (
+        np.array([got[i][0] for i in keep]),
+        np.array([got[i][1] for i in keep]),
+        np.array([events[i].match_id for i in keep]),
+    )
 
 
 def run_anticipation(events, spec: str, workers: int) -> CheckResult:
     with ProcessPoolExecutor(workers) as ex:
-        gaps = list(ex.map(_anticipation_job, [(e, spec) for e in events], chunksize=16))
-    keep = [i for i, g in enumerate(gaps) if g is not None]
-    state, numbers, lines = decide_anticipation([gaps[i] for i in keep])
+        gaps, centred, groups = anticipation_rows(events, spec, ex)
+    state, numbers, lines = decide_anticipation(gaps, groups, centred)
     numbers["future"] = spec
     return CheckResult(
         7,
@@ -923,11 +979,15 @@ def learned_label(engine: Engine, scene: Scene, options: list[Option], seed: int
     per-player noise ``z``) that every option of this call shares."""
     if not _MOVERS:
         _MOVERS.append(MovementModel.load(consts=engine.consts))
-    rng = np.random.default_rng(seed)
-    n = len(scene.attackers.pos) + len(scene.defenders.pos)
-    draw = Draw(float(rng.random()), rng.standard_normal((n, 2)))
-    futures = PassFutures(_MOVERS[0], engine.consts, draw=draw)
-    return Engine(engine.consts, engine.model, engine.trees, futures).label(scene, options)
+    return labels_with_draw(engine, scene, options, movement_draw(scene, np.random.default_rng(seed)))
+
+
+def labels_with_draw(engine: Engine, scene: Scene, options: list[Option], draw: Draw) -> list[OptionLabel]:
+    """The engine's labels with the learned movement future of one hidden-state draw, shared by every option."""
+    if not _MOVERS:
+        _MOVERS.append(MovementModel.load(consts=engine.consts))
+    learned = Engine(engine.consts, engine.model, engine.trees, PassFutures(_MOVERS[0], engine.consts))
+    return with_draw(learned, draw).label(scene, options)
 
 
 def decision_options(scene: Scene, k: int = bars.SPEED_OPTIONS) -> list[Option]:
@@ -981,11 +1041,11 @@ def ev_samples(engine, perception, options, label: LabelFn, seed: int, consts: P
     return np.array(rows)
 
 
-def crn_standard_errors(shared: np.ndarray, independent: np.ndarray) -> tuple[float, float]:
+def crn_standard_errors(shared: np.ndarray, independent: np.ndarray, select: np.ndarray) -> tuple[float, float]:
     """Monte Carlo standard errors of ``EV_best - EV_second`` with common random numbers (both options from the
     ``shared`` draws) and without (the second option from the ``independent`` draws). Best and second come from the
-    shared means."""
-    order = np.argsort(shared.mean(axis=0))[::-1]
+    means of a third, separate set of draws, ``select``, so the choice does not favour either estimate."""
+    order = np.argsort(select.mean(axis=0))[::-1]
     b, s = order[0], order[1]
     n = len(shared)
     se_crn = float(np.std(shared[:, b] - shared[:, s], ddof=1) / math.sqrt(n))
@@ -993,9 +1053,9 @@ def crn_standard_errors(shared: np.ndarray, independent: np.ndarray) -> tuple[fl
     return se_crn, se_ind
 
 
-def decide_crn(se_crn, se_ind) -> tuple[str, dict, list[str]]:
+def decide_crn(se_crn, se_ind, flips=None) -> tuple[str, dict, list[str]]:
     """Pass when the root-mean-square standard error over decisions falls by at least 30% with common random
-    numbers."""
+    numbers. ``flips`` (the best option differs between two independent labels of a decision) is reported."""
     se_crn, se_ind = np.asarray(se_crn, float), np.asarray(se_ind, float)
     rms_crn, rms_ind = math.sqrt(np.mean(se_crn**2)), math.sqrt(np.mean(se_ind**2))
     cut = 1 - rms_crn / rms_ind if rms_ind > 0 else 0.0
@@ -1007,37 +1067,53 @@ def decide_crn(se_crn, se_ind) -> tuple[str, dict, list[str]]:
         "median_per_decision_cut": float(np.median(per)) if len(per) else None,
         "decisions": len(se_crn),
     }
-    return _state(cut >= bars.CRN_MIN_CUT), numbers, [f"RMS standard error cut {cut:.3f} (bar >= {bars.CRN_MIN_CUT})"]
+    lines = [f"RMS standard error cut {cut:.3f} (bar >= {bars.CRN_MIN_CUT})"]
+    if flips is not None:
+        k = int(np.sum(flips))
+        numbers["best_option_flip_share"] = k / len(flips)
+        numbers["flip_ci95"] = list(wilson(k, len(flips)))
+        lines.append(f"best option flips in {k} of {len(flips)} decisions")
+    return _state(cut >= bars.CRN_MIN_CUT), numbers, lines
 
 
-def _crn_job(args) -> tuple[float, float] | None:
+def _crn_job(args) -> tuple[float, float, bool] | None:
+    """Standard errors with and without common random numbers, and whether the best option of two independent
+    labels differs; ``None`` for a decision with fewer than 2 options."""
     event, seed, label_spec = args
     q = build_query(event)
-    engine = fitted_engine()
+    engine = label_engine()
     label = resolve(label_spec) or engine_label
     options = decision_options(q.scene)
     if len(options) < 2:
         return None
     consts = PerceptionConstants()
     perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
-    # The engine needs two defenders for the offside line; a passer who sees fewer is left out (and counted).
-    if sum(p.team == DEFENDERS for p in perception.players) < 2:
-        return None
     shared = ev_samples(engine, perception, options, label, seed + 1, consts)
     independent = ev_samples(engine, perception, options, label, seed + 2, consts)
-    return crn_standard_errors(shared, independent)
+    select = ev_samples(engine, perception, options, label, seed + 3, consts)
+    flip = bool(np.argmax(shared.mean(axis=0)) != np.argmax(independent.mean(axis=0)))
+    return (*crn_standard_errors(shared, independent, select), flip)
 
 
 def run_crn(events, label_spec: str | None, workers: int, seed: int = 0) -> CheckResult:
-    rng = np.random.default_rng(seed)
-    picks = rng.choice(len(events), size=min(bars.CRN_DECISIONS, len(events)), replace=False)
-    jobs = [(events[int(i)], 1000 * k, label_spec) for k, i in enumerate(picks)]
+    """Check 8 on exactly ``CRN_DECISIONS`` decisions with at least 2 options, drawn in a fixed random order."""
+    order = np.random.default_rng(seed).permutation(len(events))
+    got, skipped, start = [], 0, 0
     with ProcessPoolExecutor(workers) as ex:
-        every = list(ex.map(_crn_job, jobs, chunksize=4))
-    got = [g for g in every if g is not None]
-    state, numbers, lines = decide_crn([g[0] for g in got], [g[1] for g in got])
-    numbers["skipped_fewer_than_two_seen_defenders_or_options"] = len(every) - len(got)
-    numbers["label"] = label_spec or "engine (frame scene, no movement future yet)"
+        while len(got) < bars.CRN_DECISIONS and start < len(order):
+            batch = order[start : start + 2 * workers]
+            jobs = [(events[int(i)], 1000 * (start + k), label_spec) for k, i in enumerate(batch)]
+            for r in ex.map(_crn_job, jobs):
+                if r is None:
+                    skipped += 1
+                elif len(got) < bars.CRN_DECISIONS:
+                    got.append(r)
+            start += len(batch)
+    if len(got) < bars.CRN_DECISIONS:
+        raise ValueError(f"only {len(got)} decisions with 2+ options; check 8 needs {bars.CRN_DECISIONS}")
+    state, numbers, lines = decide_crn([g[0] for g in got], [g[1] for g in got], [g[2] for g in got])
+    numbers["skipped_fewer_than_two_options"] = skipped
+    numbers["label"] = label_spec or "engine (frame scene)"
     return CheckResult(
         8,
         "label noise (common random numbers)",
@@ -1062,7 +1138,7 @@ def decide_speed(seconds) -> tuple[str, dict, list[str]]:
 
 
 def run_speed(events, label_spec: str | None, decisions: int = 200, seed: int = 0) -> CheckResult:
-    engine = fitted_engine()
+    engine = label_engine()
     label = resolve(label_spec) or engine_label
     rng = np.random.default_rng(seed)
     times = []
@@ -1080,6 +1156,95 @@ def run_speed(events, label_spec: str | None, decisions: int = 200, seed: int = 
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# Check 8 follow-up: where the label noise comes from
+# --------------------------------------------------------------------------------------------------------------------
+
+
+def _noise_job(args) -> dict | None:
+    """For one decision, ``EV`` of every option on ``key_samples`` samples in four sets: the movement draw alone
+    varies (one perceived scene), the perceived scene alone varies (one draw), and two independent sets where both
+    vary."""
+    event, seed = args
+    q = build_query(event)
+    engine = label_engine()
+    options = decision_options(q.scene)
+    if len(options) < 2:
+        return None
+    consts = PerceptionConstants()
+    perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
+    if sum(p.team == DEFENDERS for p in perception.players) < 2:
+        return None
+    rng = np.random.default_rng(seed + 1)
+    k = consts.key_samples
+
+    def ev(scene, draw):
+        return [lab.ev for lab in labels_with_draw(engine, scene, options, draw)]
+
+    scene0 = sample_scene(perception, rng, consts)
+    draw0 = movement_draw(scene0, rng)
+    start = time.perf_counter()
+    sets = {
+        "movement": [ev(scene0, movement_draw(scene0, rng)) for _ in range(k)],
+        "scene": [ev(sample_scene(perception, rng, consts), draw0) for _ in range(k)],
+    }
+    for name in ("both_1", "both_2"):
+        rows = []
+        for _ in range(k):
+            scene = sample_scene(perception, rng, consts)
+            rows.append(ev(scene, movement_draw(scene, rng)))
+        sets[name] = rows
+    seconds = (time.perf_counter() - start) / (4 * k)
+    return {"sets": {n: np.array(v).tolist() for n, v in sets.items()}, "seconds_per_label": seconds}
+
+
+def decompose_noise(rows: list[dict]) -> dict:
+    """Per decision, the variance of ``EV_best - EV_second`` (best and second from the mean of both full sets) in
+    each set; the shares of the movement draw and the perceived scene; how often the best option of one full set
+    differs from the other's; the RMS standard error of a ``key_samples`` label over the median gap."""
+    var = {n: [] for n in ("movement", "scene", "both")}
+    flips, gaps = [], []
+    for r in rows:
+        s = {n: np.asarray(v, float) for n, v in r["sets"].items()}
+        both = np.concatenate([s["both_1"], s["both_2"]])
+        order = np.argsort(both.mean(axis=0))[::-1]
+        b, c = order[0], order[1]
+        for n, x in (("movement", s["movement"]), ("scene", s["scene"]), ("both", both)):
+            var[n].append(float(np.var(x[:, b] - x[:, c], ddof=1)))
+        flips.append(int(np.argmax(s["both_1"].mean(axis=0)) != np.argmax(s["both_2"].mean(axis=0))))
+        gaps.append(float(both[:, b].mean() - both[:, c].mean()))
+    k = len(rows[0]["sets"]["both_1"])
+    mean_var = {n: float(np.mean(v)) for n, v in var.items()}
+    parts = mean_var["movement"] + mean_var["scene"]
+    rms_se = math.sqrt(mean_var["both"] / k)
+    return {
+        "decisions": len(rows),
+        "key_samples": k,
+        "mean_variance": mean_var,
+        "share_movement_draw": mean_var["movement"] / parts if parts > 0 else None,
+        "share_perceived_scene": mean_var["scene"] / parts if parts > 0 else None,
+        "share_event_tree_draws": 0.0,
+        "additivity_both_over_sum": mean_var["both"] / parts if parts > 0 else None,
+        "best_option_flip_share": float(np.mean(flips)),
+        "flip_ci95": list(wilson(int(np.sum(flips)), len(flips))),
+        "rms_se_of_label": rms_se,
+        "median_gap": float(np.median(gaps)),
+        "rms_se_over_median_gap": rms_se / float(np.median(gaps)) if np.median(gaps) > 0 else None,
+        "seconds_per_label_mean": float(np.mean([r["seconds_per_label"] for r in rows])),
+    }
+
+
+def run_noise(events, n: int, workers: int, out: Path, seed: int = 0) -> dict:
+    rng = np.random.default_rng(seed)
+    picks = rng.choice(len(events), size=min(n, len(events)), replace=False)
+    with ProcessPoolExecutor(workers) as ex:
+        rows = [r for r in ex.map(_noise_job, [(events[int(i)], 1000 * j) for j, i in enumerate(picks)]) if r]
+    report = decompose_noise(rows)
+    report["note"] = "event trees draw nothing (fixed quantile points), so their share is 0 by construction"
+    (out / "noise_decomposition.json").write_text(json.dumps(report, indent=1) + "\n")
+    return report
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # Scoreboard: every movement metric for every future, on one scope
 # --------------------------------------------------------------------------------------------------------------------
 
@@ -1088,7 +1253,6 @@ INNER_MATCHES = ("J03WR9", "2006229")
 SCOPES = {"inner": INNER_MATCHES, "dev": td.SC_DEVELOPMENT}
 REALISM_MATCHES = INNER_MATCHES + td.SC_DEVELOPMENT  # no movement model trains on these
 SCOREBOARD_BASELINES = ("static", "constant_velocity", "calibrated_physics")
-REALISM_BLOCK_S = 300.0  # fold groups inside a scope: 5-minute blocks of each match
 GATE_FILES = (3, 4, 5, 8, 9, 10)
 
 
@@ -1112,8 +1276,8 @@ def future_row(events, spec: str, ex: ProcessPoolExecutor, workers: int, realism
     summary = summarize_errors(rows)
     lo, hi = bars.FDE_BAR_BAND
     band = [r for r in rows if lo < r.horizon <= hi]
-    gaps = [g for g in ex.map(_anticipation_job, [(e, spec) for e in events], chunksize=16) if g is not None]
-    _, anticipation, _ = decide_anticipation(gaps)
+    gaps, centred, groups = anticipation_rows(events, spec, ex)
+    _, anticipation, _ = decide_anticipation(gaps, groups, centred)
     row = {
         "fde_1_3s": summary["fde_bar_band"],
         "ade_1_3s": float(np.mean([r.ade for r in band])) if band else math.nan,
@@ -1121,10 +1285,12 @@ def future_row(events, spec: str, ex: ProcessPoolExecutor, workers: int, realism
         "fde_by_role_1_3s": _role_fde(band),
         "coverage_2_sigma": summary["coverage"],
         "anticipation_gap_m": anticipation["mean_gap_m"].as_list(),
+        "anticipation_by_match": anticipation["by_match"],
+        "exploratory_centred_gap_m": anticipation["exploratory_centred_gap_m"].as_list(),
         "players_1_3s": summary["players_in_bar_band"],
     }
     if realism_json is not None:
-        feats = realism_features(events, spec, workers, REALISM_BLOCK_S)
+        feats = realism_features(events, spec, workers)
         got = run_probe(feats, spec, realism_json)
         row["realism_auc"] = realism_auc(got) if got else None
     return row
@@ -1148,10 +1314,12 @@ def scoreboard_verdicts(table: dict, model: str) -> dict:
     out = {"2_movement_accuracy": {"state": acc, "log": acc_lines}}
     low, high = m["anticipation_gap_m"][1:]
     out["7_anticipation"] = {"state": _state(low <= 0.0 <= high), "log": [f"gap CI [{low:.3f}, {high:.3f}] m"]}
-    if m.get("realism_auc") is not None and cv.get("realism_auc") is not None:
-        a, c = m["realism_auc"], cv["realism_auc"]
-        ok = a <= bars.REALISM_MAX_AUC and a <= c - bars.REALISM_MIN_MARGIN_VS_CONSTANT_VELOCITY
-        out["6_realism"] = {"state": _state(ok), "log": [f"AUC {a:.3f} vs constant velocity {c:.3f}"]}
+    if m.get("realism_auc") is not None:
+        a, c = m["realism_auc"], cv.get("realism_auc")
+        log = [f"AUC {a:.3f} (bar <= {bars.REALISM_MAX_AUC})"]
+        if c is not None:
+            log.append(f"exploratory: constant velocity {c:.3f}")
+        out["6_realism"] = {"state": _state(a <= bars.REALISM_MAX_AUC), "log": log}
     return out
 
 
@@ -1190,17 +1358,27 @@ def scoreboard_markdown(board: dict) -> str:
         "fde_1_3s": "≤ 0.60 × constant velocity and ≤ 0.80 × calibrated physics",
         "ade_1_3s": "reported",
         "coverage_2_sigma": "0.86 ± 0.04",
-        "realism_auc": "≤ 0.65 and ≤ constant velocity − 0.05",
-        "anticipation_gap_m": "95% CI contains 0",
+        "realism_auc": "≤ 0.65",
+        "anticipation_gap_m": "95% CI contains 0 (match clusters)",
+        "exploratory_centred_gap_m": "exploratory, no bar",
     }
     names = {
         "fde_1_3s": "FDE 1–3 s (m)",
         "ade_1_3s": "ADE 1–3 s (m)",
         "coverage_2_sigma": "2-σ coverage",
         "realism_auc": "Realism AUC",
-        "anticipation_gap_m": "Anticipation gap (m)",
+        "anticipation_gap_m": "Anticipation gap, PRD (m)",
+        "exploratory_centred_gap_m": "Anticipation gap, centred (m)",
     }
-    for key in ("fde_1_3s", "ade_1_3s", "coverage_2_sigma", "realism_auc", "anticipation_gap_m"):
+    rows = (
+        "fde_1_3s",
+        "ade_1_3s",
+        "coverage_2_sigma",
+        "realism_auc",
+        "anticipation_gap_m",
+        "exploratory_centred_gap_m",
+    )
+    for key in rows:
         lines.append(f"| {names[key]} | " + " | ".join(cell(f, key) for f in futures) + f" | {bar_text[key]} |")
     for b in board["futures"][futures[0]]["fde_by_band"]:
         values = " | ".join(f"{t[f]['fde_by_band'][b]:.3f}" if t[f]["fde_by_band"][b] else "–" for f in futures)
@@ -1261,7 +1439,8 @@ def _say(text: str) -> None:
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument(
-        "check", choices=["2", "3", "4", "5", "6", "7", "8", "9", "10", "realism-features", "exports", "scoreboard"]
+        "check",
+        choices=["2", "3", "4", "5", "6", "7", "8", "9", "10", "realism-features", "exports", "scoreboard", "noise"],
     )
     ap.add_argument("--model", help="movement future for checks 2 and 3: a name (learned) or module:callable")
     ap.add_argument("--calibrated", default="calibrated_physics", help="calibrated-physics future for check 2")
@@ -1286,6 +1465,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         board = run_scoreboard(args.scope, args.future, args.workers, args.out, args.limit)
         sys.stdout.write(scoreboard_markdown(board))
         _say(f"scoreboard written to {args.out} ({time.time() - start:.0f}s)")
+        return
+    if c == "noise":
+        report = run_noise(load_events(td.SC_CALIBRATION), args.limit or bars.CRN_DECISIONS, args.workers, args.out)
+        _say(json.dumps(report, indent=1))
         return
     if c == "2":
         specs = {

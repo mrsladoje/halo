@@ -18,11 +18,14 @@ from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
     SAMPLE_TIMES,
+    Engine,
     EngineConstants,
+    Option,
     PassPlan,
     Scene,
     Team,
     _logistic,
+    defender_can_play,
     loss_query_times,
     reach_time,
     reach_time_pairs,
@@ -52,12 +55,17 @@ GOAL_LEAD = 0.5
 CLOCK_CAP = 10.0
 MIN_EFFORT = 0.05
 MIN_SPREAD = 0.1
+# The intent noise is one standard normal draw per player, shared by every knot (``Draw.z``). Its effect on positions
+# is read from rollouts at these sigma points (no noise, then +-1 on each axis).
+SIGMA_POINTS = np.array([[0.0, 0.0], [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
+OBS_NOISE = 0.15  # m, the tracking error added to every predicted position's covariance (DEFAULT)
 _REACH_SLACK = 1e-6
 _BISECT_ROUNDS = 12
 
 # Feature columns that change sign under the left-right mirror (y -> 68 - y).
 PLAYER_FEATURES = 14
 PLAYER_MIRROR = (1, 3, 11, 13)
+SIDE_FEATURE = 4  # the player-token column that is +1 for an attacker and -1 for a defender
 HISTORY_S = 1.0  # each player's displacement over the last second, an optional feature (config "history")
 HISTORY_MIRROR = (1,)
 BALL_FEATURES = 7
@@ -69,6 +77,24 @@ PATH_MIRROR = (1, 4)
 # --------------------------------------------------------------------------------------------------------------------
 # Inputs
 # --------------------------------------------------------------------------------------------------------------------
+
+
+def past_interp(times: np.ndarray, t_src: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Rows of ``x`` (sampled at increasing ``t_src``) at ``times``, from samples at or before each time only: the
+    latest such sample, moved on with the slope from the one before it. Exact on the sample times."""
+    times = np.asarray(times, float)
+    j = np.clip(np.searchsorted(t_src, times + 1e-9, side="right") - 1, 0, len(t_src) - 1)
+    i = np.maximum(j - 1, 0)
+    span = np.where(j > i, t_src[j] - t_src[i], 1.0)
+    slope = np.where((j > i)[:, None], (x[j] - x[i]) / span[:, None], 0.0)
+    return x[j] + slope * (times - t_src[j])[:, None]
+
+
+def backward_velocity(pos: np.ndarray, dt: float) -> np.ndarray:
+    """Per row, ``(pos[k] - pos[k - 1]) / dt``; zero at the first row, which has no past."""
+    vel = np.zeros_like(pos)
+    vel[1:] = np.diff(pos, axis=0) / dt
+    return vel
 
 
 @dataclass(frozen=True)
@@ -92,15 +118,14 @@ class BallPath:
             raise ValueError("a ball path sample is NaN or infinite: fill tracking gaps before building the path")
         t_src = np.arange(len(xyz)) * sample_dt
         times = np.arange(N_PATH) * PATH_DT
-        pos = np.stack([np.interp(times, t_src, xyz[:, j]) for j in range(3)], axis=1)
+        pos = past_interp(times, t_src, xyz)
         possession = np.full(N_PATH, POSSESSION_LOOSE, np.int64)
         if control_time is not None:
             held = times >= control_time - 1e-9
             k = int(np.argmax(held)) if held.any() else N_PATH
-            pos[k:] = np.array([np.interp(control_time, t_src, xyz[:, j]) for j in range(3)])
+            pos[k:] = past_interp(np.array([control_time]), t_src, xyz)[0]
             possession[held] = owner
-        vel = np.gradient(pos, PATH_DT, axis=0)
-        return cls(times, pos, vel, possession)
+        return cls(times, pos, backward_velocity(pos, PATH_DT), possession)
 
     def mirrored(self) -> BallPath:
         return BallPath(self.times, _flip_xyz(self.xyz, PITCH_Y), _flip_xyz(self.vel, 0.0), self.possession)
@@ -559,7 +584,7 @@ class PlannedFuture:
         self.track_pos = pos
         self.track_vel = vel
         self.plan = plan  # (goal (K, n, 2), effort (K, n), chase (n,)): rolls the tracks on past their end
-        self.mixture: tuple | None = None  # (mode tracks (M, S + 1, n, 2), prob (M,), spread (M, K, n, 2))
+        self.mixture: tuple | None = None  # (mode tracks (M, P, S + 1, n, 2) at the sigma points, prob (M,))
         self._cache: dict[float, Scene] = {}
 
     def at(self, t: float) -> Scene:
@@ -570,19 +595,22 @@ class PlannedFuture:
         return self._cache[t]
 
     def covariance(self, t: float) -> np.ndarray:
-        """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``:
-        every scene mode's rolled-out position and spread, weighted by its probability. Only for futures built with
-        ``covariance=True``."""
+        """The predictive position covariance ``(n_att + n_def, 2, 2)`` around this future's positions at ``t``: per
+        scene mode, the intent noise carried through the kinematics (rollouts at ``SIGMA_POINTS``, after the contest
+        overrides) plus ``OBS_NOISE``, and the spread of the mode positions, weighted by the mode probabilities. Only
+        for futures built with ``covariance=True``."""
         if self.mixture is None:
             raise ValueError("build the future with MovementModel.futures(..., covariance=True)")
-        tracks, prob, spread = self.mixture
-        centre = self.raw(t)[0]
-        knot = int(np.searchsorted(np.asarray(KNOTS), t + 1e-9, side="right") - 1)
-        mu = np.stack([_interp_steps(tr, min(t, (len(tr) - 1) * DT)) for tr in tracks]) - centre
-        var = spread[:, knot] ** 2
+        tracks, prob = self.mixture
+        tt = min(t, (tracks.shape[2] - 1) * DT)
+        at = np.stack([[_interp_steps(tr, tt) for tr in mode] for mode in tracks])  # (M, P, n, 2)
+        dx = (at[:, 1] - at[:, 2]) / 2
+        dy = (at[:, 3] - at[:, 4]) / 2
+        mu = at[:, 0] - self.raw(t)[0]
         cov = np.einsum("m,mni,mnj->nij", prob, mu, mu)
-        cov[:, 0, 0] += prob @ var[..., 0]
-        cov[:, 1, 1] += prob @ var[..., 1]
+        cov += np.einsum("m,mni,mnj->nij", prob, dx, dx) + np.einsum("m,mni,mnj->nij", prob, dy, dy)
+        cov[:, 0, 0] += OBS_NOISE**2
+        cov[:, 1, 1] += OBS_NOISE**2
         return cov
 
     def raw(self, t: float) -> tuple[np.ndarray, np.ndarray]:
@@ -642,7 +670,10 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
     team = _joint_team(scene)
     n = len(team)
     raw = [f.raw(t) for f, t in rows]
-    pos = _clip_pitch(np.stack([r[0] for r in raw])).reshape(-1, 2)
+    free = np.stack([r[0] for r in raw]).reshape(-1, 2)
+    pos = _clip_pitch(free)
+    # A player held at the pitch margin on an axis has no velocity along it.
+    vel = np.where(pos == free, np.stack([r[1] for r in raw]).reshape(-1, 2), 0.0).reshape(len(rows), n, 2)
     t_of = np.repeat([t for _, t in rows], n)
     who = np.tile(np.arange(n), len(rows))
     late = reach_time_pairs(team, who, pos, consts.reaction) > t_of + _REACH_SLACK
@@ -660,7 +691,7 @@ def prefetch(futures: list[PlannedFuture], times: list[list[float]]) -> None:
         pos[idx] = anchor + lo[:, None] * (pos[idx] - anchor)
     pos = pos.reshape(len(rows), n, 2)
     for j, (f, t) in enumerate(rows):
-        f._store(t, pos[j], raw[j][1])
+        f._store(t, pos[j], vel[j])
 
 
 def _clip_pitch(p: np.ndarray) -> np.ndarray:
@@ -685,8 +716,9 @@ def _drift_point(team: Team, who: np.ndarray, t: np.ndarray, reaction: float) ->
     p0, v0 = team.pos[who], team.vel[who]
     speed = np.hypot(v0[:, 0], v0[:, 1])
     scale = np.minimum(1.0, team.top_speed[who] / np.maximum(speed, 1e-9))
-    start = p0 + v0 * reaction
-    step = v0 * (scale * np.maximum(np.asarray(t) - reaction, 0.0))[:, None]
+    t = np.asarray(t, float)
+    start = p0 + v0 * np.minimum(t, reaction)[:, None]
+    step = v0 * (scale * np.maximum(t - reaction, 0.0))[:, None]
     lo = np.array([-PITCH_MARGIN, -PITCH_MARGIN])
     hi = np.array([PITCH_X + PITCH_MARGIN, PITCH_Y + PITCH_MARGIN])
     frac = np.ones(len(who))
@@ -749,7 +781,7 @@ class MovementModel:
     ) -> list[PlannedFuture]:
         """One future per ball path, all with the same draw (common random numbers): ``draw.u`` picks the scene
         mode (the most likely without a draw), and ``draw.z`` times the spread moves every knot's intent.
-        ``covariance=True`` also rolls out every mode, for ``PlannedFuture.covariance``."""
+        ``covariance=True`` also rolls out every mode at every sigma point, for ``PlannedFuture.covariance``."""
         encoded = encoded or self.encode(scene, context)
         contests = contests or [None] * len(paths)
         intents = self.intents(encoded, paths)
@@ -762,12 +794,32 @@ class MovementModel:
         futures = plan_futures(scene, np.stack(goals), np.stack(efforts), np.stack(chases), self.consts, t_max)
         if covariance:
             for f, it, contest in zip(futures, intents, contests, strict=True):
-                modes = [_contest_arrays(scene, it.goal[m], it.effort[m], contest) for m in range(N_MODES)]
+                runs = [
+                    _contest_arrays(scene, it.goal[m] + it.spread[m] * z, it.effort[m], contest)
+                    for m in range(N_MODES)
+                    for z in SIGMA_POINTS
+                ]
                 rolled = plan_futures(
-                    scene, *(np.stack([x[j] for x in modes]) for j in range(3)), self.consts, max(t_max, HORIZON_END)
+                    scene, *(np.stack([x[j] for x in runs]) for j in range(3)), self.consts, max(t_max, HORIZON_END)
                 )
-                f.mixture = (np.stack([r.track_pos for r in rolled]), it.prob, it.spread)
+                tracks = np.stack([r.track_pos for r in rolled])
+                f.mixture = (tracks.reshape(N_MODES, len(SIGMA_POINTS), *tracks.shape[1:]), it.prob)
         return futures
+
+    def sampled_futures(
+        self,
+        scene: Scene,
+        path: BallPath,
+        draws: list[Draw],
+        context: SceneContext | None = None,
+        contest: list[Contest] | None = None,
+        t_max: float = HORIZON_END,
+    ) -> list[PlannedFuture]:
+        """One future of one ball path per draw, rolled out in one batch: the futures ``futures`` gives for each
+        draw."""
+        it = self.intents(self.encode(scene, context), [path])[0]
+        runs = [_contest_arrays(scene, *_pick(it, d), contest) for d in draws]
+        return plan_futures(scene, *(np.stack([x[j] for x in runs]) for j in range(3)), self.consts, t_max)
 
     def future(self, scene: Scene, path: BallPath, **kwargs) -> PlannedFuture:
         contest = kwargs.pop("contest", None)
@@ -817,9 +869,11 @@ class CalibratedPhysics:
     def centroid_shift(self, path: BallPath, side: int, t_target: float, t_seen: float) -> np.ndarray:
         """The centroid's displacement at ``t_target`` from the ball seen up to ``t_seen``."""
         out = np.zeros(2)
+        seen = path.times <= max(t_seen, 0.0) + 1e-9
         for j in range(2):
             t_ball = float(np.clip(min(t_target - self.delay[side, j], t_seen), 0.0, path.times[-1]))
-            out[j] = self.gain[side, j] * (np.interp(t_ball, path.times, path.xyz[:, j]) - path.xyz[0, j])
+            ball = np.interp(t_ball, path.times[seen], path.xyz[seen, j])
+            out[j] = self.gain[side, j] * (ball - path.xyz[0, j])
         return out
 
     def futures(
@@ -887,7 +941,10 @@ def contest_players(
     dfn = scene.defenders
     k_arr = int(np.searchsorted(samples, arrival_sample))
     arr_xy = path[arrival_sample, :2]
-    playable = (z <= max(consts.playable_height, consts.keeper_playable_height))[None]
+    on_pitch = (xy[:, 0] >= 0) & (xy[:, 0] <= PITCH_X) & (xy[:, 1] >= 0) & (xy[:, 1] <= PITCH_Y)
+    in_play = np.logical_and.accumulate(on_pitch)
+    in_play[0] = False  # the passer's own foot, as in evaluate_passes
+    playable = defender_can_play(dfn, xy, z, in_play, consts)
     t_def = reach_time(dfn, xy, consts.reaction)
     chance = np.where(playable, _logistic(t_ball[None] - t_def, consts.timing_scale), 0.0)
     total = chance.sum(axis=0)
@@ -895,7 +952,7 @@ def contest_players(
     owned[:, k_arr + 1 :] = 0.0
     inter_share = owned.sum(axis=1)
     t_rec = float(reach_time(_single(scene.attackers, receiver), arr_xy[None], consts.reaction)[0, 0])
-    first_share = 1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)
+    first_share = (1.0 - _logistic(t_def[:, k_arr] - t_rec, consts.timing_scale)) * playable[:, k_arr]
     out = [Contest(0, receiver, (float(arr_xy[0]), float(arr_xy[1])))]
     for d in np.flatnonzero((inter_share >= share) | (first_share >= share)):
         point = arr_xy if first_share[d] >= inter_share[d] else xy[int(np.argmax(owned[d]))]
@@ -927,9 +984,15 @@ class PassFutures:
 
     def __call__(self, scene: Scene, plans: list[PassPlan]) -> list[PlannedFuture]:
         arrivals = [float(SAMPLE_TIMES[p.arrival]) for p in plans]
-        paths = [BallPath.from_samples(p.path, DT, t, POSSESSION_OURS) for p, t in zip(plans, arrivals, strict=True)]
+        # A shot (receiver -1) has no receiver to control the ball and no contest.
+        paths = [
+            BallPath.from_samples(p.path, DT, t if p.receiver >= 0 else None, POSSESSION_OURS)
+            for p, t in zip(plans, arrivals, strict=True)
+        ]
         contests = [
             contest_players(scene, p.path, p.samples, p.fail_weights, p.receiver, p.arrival, self.consts)
+            if p.receiver >= 0
+            else None
             for p in plans
         ]
         t_max = max(arrivals + [DT])
@@ -939,6 +1002,31 @@ class PassFutures:
             futures = self.source.futures(scene, paths, self.context, contests, self.consts, t_max)
         prefetch(futures, [_query_times(p, t) for p, t in zip(plans, arrivals, strict=True)])
         return futures
+
+
+class _PlanRecorder:
+    """An engine ``futures`` callable that keeps the plans it is given and answers with no future."""
+
+    def __init__(self):
+        self.plans: list[PassPlan] = []
+
+    def __call__(self, scene: Scene, plans: list[PassPlan]) -> list[None]:
+        self.plans.extend(plans)
+        return [None] * len(plans)
+
+
+def pass_plan(consts: EngineConstants, scene: Scene, aim, ball_types) -> tuple[float, PassPlan] | None:
+    """The engine's ``P`` of the best feasible pass to ``aim`` over ``ball_types`` and its nominal plan (the path and
+    contest inputs ``PassFutures`` reads live); ``None`` when no ball type reaches the aim."""
+    rec = _PlanRecorder()
+    labels = Engine(consts, futures=rec).label(scene, [Option(t, tuple(aim)) for t in ball_types])
+    best = max((lab for lab in labels if lab.feasible), key=lambda lab: lab.p, default=None)
+    if best is None:
+        return None
+    for plan in rec.plans:
+        if plan.receiver == best.receiver and np.allclose(plan.path[plan.arrival, :2], best.arrival):
+            return best.p, plan
+    raise RuntimeError("no recorded plan matches the chosen pass label")
 
 
 def _query_times(plan: PassPlan, arrival: float) -> list[float]:

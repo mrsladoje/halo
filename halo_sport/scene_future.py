@@ -54,4 +54,7 @@ class ConstantVelocityFuture:
 
 
 def _moved(team: Team, t: float) -> Team:
-    return replace(team, pos=clip_to_pitch(team.pos + team.vel * t))
+    """The team at ``t``: a player held at the pitch margin on an axis has no velocity along it."""
+    free = team.pos + team.vel * t
+    pos = clip_to_pitch(free)
+    return replace(team, pos=pos, vel=np.where(pos == free, team.vel, 0.0))

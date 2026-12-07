@@ -6,7 +6,15 @@ import pytest
 
 from halo_sport import event_shares as es
 from halo_sport import tracking_data as td
-from halo_sport.event_trees import EventTrees, LooseBalls, ShotTree, TreeConstants, loose_ball_race
+from halo_sport.event_trees import (
+    EventTrees,
+    LooseBalls,
+    ShotTree,
+    TreeConstants,
+    clearance_chance,
+    clearance_features,
+    loose_ball_race,
+)
 from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, EngineConstants, Option, Scene, Team
 from halo_sport.scene_future import FrameFuture
 from halo_sport.validation_stats import wilson
@@ -46,19 +54,35 @@ def _rebound_track(attacker_at: float, defender_at: float) -> td.Tracking:
 
 def test_the_first_player_to_reach_a_rebound_wins_it():
     tr = _rebound_track(attacker_at=55.0, defender_at=60.0)
-    assert es._recovery(tr, np.ones(100, bool), 0, 2) == 0
+    assert es._recovery(tr, np.ones(100, bool), 0, 2, 1, 1, EngineConstants()) == 0
     tr = _rebound_track(attacker_at=60.0, defender_at=55.0)
-    assert es._recovery(tr, np.ones(100, bool), 0, 2) == 1
+    assert es._recovery(tr, np.ones(100, bool), 0, 2, 1, 1, EngineConstants()) == 1
 
 
 def test_the_blocker_counts_only_after_his_own_contact_and_a_dead_ball_ends_the_race():
     tr = _rebound_track(attacker_at=90.0, defender_at=90.0)
     # The ball starts at the blocker: his reach in the first CONTACT_ACTION_S is his contact, not a recovery.
-    assert es._recovery(tr, np.ones(100, bool), 0, 2) is None
+    assert es._recovery(tr, np.ones(100, bool), 0, 2, 1, 1, EngineConstants()) is None
     tr = _rebound_track(attacker_at=60.0, defender_at=90.0)
     alive = np.ones(100, bool)
     alive[10:] = False
-    assert es._recovery(tr, alive, 0, 2) is None
+    assert es._recovery(tr, alive, 0, 2, 1, 1, EngineConstants()) is None
+
+
+def test_a_ball_above_the_playable_height_is_not_reached_except_by_the_keeper_in_his_box():
+    """The engine's height rule on the measured side: at 2.4 m only the defending keeper inside his own box reaches
+    the ball; the same ball outside the box, or at an outfield player, passes over."""
+    consts = EngineConstants()
+    pos = np.array([[[PITCH_X - 5.0, GOAL_Y]] * 3, [[60.0, GOAL_Y]] * 3], float)  # all three players at the ball
+    ball = np.array([[PITCH_X - 5.0, GOAL_Y, 2.4], [60.0, GOAL_Y, 2.4]])
+    tr = _track(ball, pos)
+    tr.is_gk[1] = True
+    assert td.reaching(tr, 0, 1, 1, consts).tolist() == [False, True, False]
+    assert not td.reaching(tr, 1, 1, 1, consts).any()
+    # Attacking towards x = 0, the same spot is the far end: the keeper is outside his box.
+    assert not td.reaching(tr, 0, 1, -1, consts).any()
+    tr.ball[:, 2] = 1.9
+    assert td.reaching(tr, 0, 1, 1, consts).all()
 
 
 def test_shot_aim_projects_the_first_flight_to_the_goal_line():
@@ -82,17 +106,20 @@ def test_shot_aim_projects_the_first_flight_to_the_goal_line():
 
 def test_summarize_counts_each_share_inside_its_branch():
     passes = [
-        ({"intercepted": True, "clean": True, "loose": False, "recovered_own": None, "out_of_play": False},
+        ({"match_id": "a", "intercepted": True, "clean": True, "loose": False, "recovered_own": None,
+          "out_of_play": False},
          {"clean_interception": 0.8, "loose_recovery_own": 0.3, "out_of_play_pass": 0.1}),
-        ({"intercepted": True, "clean": False, "loose": True, "recovered_own": True, "out_of_play": False},
+        ({"match_id": "b", "intercepted": True, "clean": False, "loose": True, "recovered_own": True,
+          "out_of_play": False},
          {"clean_interception": 0.6, "loose_recovery_own": 0.5, "out_of_play_pass": 0.2}),
-        ({"intercepted": False, "clean": None, "loose": False, "recovered_own": None, "out_of_play": True},
+        ({"match_id": "b", "intercepted": False, "clean": None, "loose": False, "recovered_own": None,
+          "out_of_play": True},
          {"clean_interception": None, "loose_recovery_own": 0.4, "out_of_play_pass": 0.3}),
     ]  # fmt: skip
     shots = [
-        ({"branch": "blocked", "near": True, "corner": False, "attacker_recovery": True, "rebound_goal": True},
+        ({"match_id": "a", "branch": "blocked", "near": True, "corner": False, "attacker_recovery": True, "rebound_goal": True},
          {"corner_after_shot": 0.1, "recovery_blocked": 0.4, "rebound_goal_blocked": 0.2}),
-        ({"branch": "saved", "near": False, "corner": True, "attacker_recovery": None, "rebound_goal": None},
+        ({"match_id": "b", "branch": "saved", "near": False, "corner": True, "attacker_recovery": None, "rebound_goal": None},
          {"corner_after_shot": 0.3, "recovery_parried": 0.2, "rebound_goal_parried": 0.1}),
     ]  # fmt: skip
     s = es.summarize(passes, shots)
@@ -105,9 +132,19 @@ def test_summarize_counts_each_share_inside_its_branch():
     assert s["attacker_recovery_block_near"]["measured_n"] == 1
     assert s["attacker_recovery_save_far"]["measured_n"] == 0  # a held or dead-ball save has no recovery
     assert (s["rebound_goal"]["measured_k"], s["rebound_goal"]["simulated"]) == (1, pytest.approx(0.2))
-    lo, hi = wilson(1, 2)
-    assert s["clean_interception"]["ci"] == [lo, hi]
-    assert s["clean_interception"]["inside"] == (lo <= 0.7 <= hi)
+    assert s["clean_interception"]["ci_wilson"] == list(wilson(1, 2))
+    # Two matches, one clean (a) and one not (b): resampling whole matches gives shares 0, 0.5 or 1 only.
+    assert s["clean_interception"]["ci"] == [0.0, 1.0]
+    assert s["clean_interception"]["by_match"] == {"a": [1, 1], "b": [0, 1]}
+    assert s["clean_interception"]["inside"]
+
+
+def test_share_ci_resamples_whole_matches():
+    rows = [(True, 0.5, "a")] * 50 + [(False, 0.5, "b")] * 50
+    one_match_each = es._share(rows)
+    assert one_match_each["ci"] == [0.0, 1.0]  # the matches disagree completely
+    lo, hi = one_match_each["ci_wilson"]
+    assert hi - lo < 0.25  # the event-level interval ignores that
 
 
 def test_the_refit_score_prefers_the_measured_share():
@@ -130,6 +167,57 @@ def test_pass_shares_split_the_tree_masses():
     us, them = tree.race.p_us.sum(), tree.race.p_them.sum()
     assert got["loose_recovery_own"] == pytest.approx(us / (us + them))
     assert 0.0 <= got["out_of_play_pass"] <= 1.0
+    # The per-branch diagnostics split the same in-play loose mass, and our share is its mass-weighted mean.
+    names = ("touched", "heavy", "unclaimed")
+    masses = np.array([got[f"loose_mass_{b}"] for b in names])
+    assert masses.sum() == pytest.approx(us + them)
+    shares = [got[f"loose_us_{b}"] or 0.0 for b in names]
+    assert float(np.dot(shares, masses)) == pytest.approx(us)
+
+
+def test_a_clearance_takes_its_share_of_the_reach_and_counts_as_out_of_play():
+    """The clearance takes ``c`` of each interception sample; the clean and touched parts keep their ratio, so the
+    clean share is unchanged, and the cleared mass is out of play."""
+    scene = Scene(
+        Team.build([(50.0, 34.0), (70.0, 34.0)]), Team.build([(60.0, 35.0), (100.0, 60.0), (104.0, GOAL_Y)], gk=2), 0
+    )
+    trees = es.RecordedTrees(TreeConstants())
+    Engine(EngineConstants(), trees=trees).label_option(scene, Option("ground", (70.0, 34.0)))
+    bare = EventTrees(TreeConstants()).pass_trees(*trees.pass_inputs[0])
+    clearing = TreeConstants(clearance=(-1.0, 0.0, 0.0, 0.0))
+    tree = EventTrees(clearing).pass_trees(*trees.pass_inputs[0])
+    c = 1.0 / (1.0 + np.exp(1.0))
+    w = bare.clean_mass.sum() + bare.loose_mass[0][0]
+    assert tree.clear_mass.sum() == pytest.approx(c * w)
+    assert tree.clean_mass.sum() == pytest.approx((1 - c) * bare.clean_mass.sum())
+    assert tree.loose_mass[0][0] == pytest.approx((1 - c) * bare.loose_mass[0][0])
+    got, before = es.pass_shares(tree), es.pass_shares(bare)
+    assert got["clean_interception"] == pytest.approx(before["clean_interception"])
+    assert got["out_of_play_pass"] > before["out_of_play_pass"]
+
+
+def test_the_clearance_fit_recovers_a_known_logit_and_keeps_the_touched_exits():
+    rng = np.random.default_rng(0)
+    n = 4000
+    goal = rng.uniform(5.0, 60.0, n)
+    feats = np.stack([goal, rng.uniform(0.0, 2.0, n), rng.uniform(0.5, 10.0, n)], -1)
+    truth = (1.0, -0.08, 0.0, 0.0)
+    c = clearance_chance(feats, TreeConstants(clearance=truth))
+    u = np.full(n, 0.1)
+    out = rng.random(n) < c + (1 - c) * u
+    passes = [
+        ({"cleared": bool(o), "contact": tuple(f), "match_id": f"m{i % 6}"}, {"touched_exit": 0.1})
+        for i, (o, f) in enumerate(zip(out, feats, strict=True))
+    ]
+    logit, report = es.fit_clearance(passes)
+    assert report["model"] in ("goal", "goal+height", "goal+height+pressure")
+    assert logit[0] == pytest.approx(1.0, abs=0.3) and logit[1] == pytest.approx(-0.08, abs=0.015)
+    assert report["fitted_out_share"] == pytest.approx(out.mean(), abs=0.01)
+
+
+def test_clearance_features_measure_from_the_defenders_own_goal():
+    f = clearance_features(np.array([PITCH_X - 3.0]), np.array([GOAL_Y + 4.0]), np.array([0.5]), np.array([30.0]))
+    np.testing.assert_allclose(f, [[5.0, 0.5, 10.0]])
 
 
 def test_a_block_over_the_goal_line_is_a_corner_share():

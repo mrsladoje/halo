@@ -23,10 +23,12 @@ from halo_sport.kscev import (
     pass_value,
     place_paths,
     reach_time_pairs,
+    shot_plan,
 )
 from halo_sport.movement import (
     DEFAULT_CONFIG,
     DT,
+    OBS_NOISE,
     WEIGHTS,
     BallPath,
     CalibratedPhysics,
@@ -264,6 +266,19 @@ def test_value_and_cost_read_the_predicted_scene():
         assert 0.0 <= label.v <= 95.0 and 0.0 <= label.c <= 95.0
 
 
+@pytest.mark.parametrize("source", [*MODELS, CalibratedPhysics()])
+def test_a_shot_plan_gets_a_future_with_the_ball_loose(source):
+    """A shot plan ends where the ball crosses the goal line, and its future builds with no receiver or contest."""
+    scene = _scene(3)
+    t = SAMPLE_TIMES[:, None]
+    path = np.column_stack([scene.ball + t * np.array([25.0, 0.0]), np.full(len(t), 0.3)])
+    plan = shot_plan(path)
+    assert plan.receiver == -1 and path[plan.arrival, 0] >= PITCH_X > path[plan.arrival - 1, 0]
+    future = PassFutures(source, CONSTS)(scene, [plan])[0]
+    later = future.at(1.0)
+    assert len(later.attackers) == len(scene.attackers) and np.isfinite(later.defenders.pos).all()
+
+
 @pytest.mark.parametrize("model", MODELS)
 def test_covariance_is_a_valid_covariance_that_covers_the_mode_spread(model):
     scene = _scene(9)
@@ -273,7 +288,7 @@ def test_covariance_is_a_valid_covariance_that_covers_the_mode_spread(model):
         cov = future.covariance(t)
         assert cov.shape == (22, 2, 2)
         np.testing.assert_allclose(cov, cov.transpose(0, 2, 1), atol=1e-12)
-        assert np.linalg.eigvalsh(cov).min() >= 0.1**2 - 1e-9  # every mode's spread is at least 0.1 m
+        assert np.linalg.eigvalsh(cov).min() >= OBS_NOISE**2 - 1e-9  # the tracking noise is the floor
     with pytest.raises(ValueError):
         model.future(scene, path).covariance(1.0)
 
@@ -347,7 +362,8 @@ def test_pytorch_twin_matches_the_numpy_network(history):
                 feats, np.ones(22, bool), ball_features(scene, context), path_features(path),
                 np.concatenate([scene.attackers.pos, scene.defenders.pos]),
                 np.concatenate([scene.attackers.vel, scene.defenders.vel]),
-                np.ones((22, 3)), np.zeros((22, 40, 2)), np.ones((22, 40), bool), hist, np.zeros((), int),
+                np.ones((22, 3)), np.zeros((22, 40, 2)), np.ones((22, 40), bool), hist, np.ones(22, bool),
+                np.zeros(22, bool), np.zeros((), bool), np.zeros((), int),
             )
         )
     )  # fmt: skip

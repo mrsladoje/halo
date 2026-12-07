@@ -21,7 +21,9 @@ from pathlib import Path
 
 import numpy as np
 
+from halo_sport import oracle
 from halo_sport import tracking_data as td
+from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES
 from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
@@ -48,12 +50,14 @@ from halo_sport.movement import (
     Contest,
     MovementModel,
     SceneContext,
+    contest_players,
+    pass_plan,
+    past_interp,
 )
 from halo_sport.movement_data import HZ, VEL_FRAMES, idsse_roster, last_owner, load_match, slot_offsets
-from halo_sport.oracle import fit_beta
 
 OUT = Path(__file__).parent / "fitted" / "value_shape.json"
-SHOT_WINDOW = 100  # frames at 10 Hz: 10 s
+SAMPLES = td.CACHE / "oracle" / "samples.json"
 MIN_CELL = 30
 SOURCES = ("frame", "physics", "learned")
 
@@ -83,8 +87,9 @@ class Possession:
 @dataclass(frozen=True)
 class PassEvent:
     """A real pass and what came of it. ``end`` is the frame where the next player takes the ball (``taker``, on our
-    team when ``completed``); ``choice`` is the receiver's next action: a teammate's column, ``-2`` for a shot, or
-    ``-1`` for anything else (he kept the ball or lost it)."""
+    team when ``completed``); ``shot_for`` and ``shot_against`` are shots within ``oracle.SHOT_WINDOW_S`` of ``end``;
+    ``choice`` is the receiver's next action: a teammate's column, ``-2`` for a shot, or ``-1`` for anything else (he
+    kept the ball or lost it)."""
 
     match_id: str
     frame: int
@@ -125,6 +130,7 @@ def possessions(match_id: str, track: td.Tracking) -> list[Possession]:
 def pass_events(match_id: str, track: td.Tracking) -> list[PassEvent]:
     poss = possessions(match_id, track)
     shots = [(p.frame_end, p.team) for p in poss if p.end_type == "shot"]
+    window = round(oracle.SHOT_WINDOW_S * track.fps)
     out = []
     for i, p in enumerate(poss[:-1]):
         if p.end_type != "pass" or p.outcome not in ("successful", "unsuccessful"):
@@ -151,8 +157,8 @@ def pass_events(match_id: str, track: td.Tracking) -> list[PassEvent]:
                 completed,
                 nxt.frame_start,
                 nxt.player,
-                any(t == p.team and p.frame_end < f <= p.frame_end + SHOT_WINDOW for f, t in shots),
-                any(t != p.team and nxt.frame_start < f <= nxt.frame_start + SHOT_WINDOW for f, t in shots),
+                oracle.shot_within(shots, p.team, nxt.frame_start, window, track.period),
+                oracle.shot_within(shots, 1 - p.team, nxt.frame_start, window, track.period),
                 choice,
             )
         )
@@ -195,7 +201,8 @@ def engine_constants() -> tuple[EngineConstants, dict]:
 @dataclass(frozen=True)
 class RealScene:
     """A real pass as the engine sees it: the scene at the release, its context, the real ball path from the
-    release, and the end point (reception or interception) in the turned frame."""
+    release, the end point (reception or interception) in the turned frame, the contest players the engine picks
+    live for a pass to that point, and the real taker's scene index (``-1`` when not in the scene)."""
 
     scene: object
     context: SceneContext
@@ -203,6 +210,7 @@ class RealScene:
     point: np.ndarray
     t_end: float
     contest: list[Contest]
+    taker: int
 
 
 def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) -> SceneContext:
@@ -210,7 +218,7 @@ def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) ->
     columns are tracking columns in scene order."""
     track, slots, clock, to_m = match_state(match_id)
     factor = track.fps / HZ
-    f10 = min(int(round(frame / factor)), len(slots) - 1)
+    f10 = min(int(np.floor(frame / factor + 1e-9)), len(slots) - 1)
     prev = max(frame - int(round(VEL_FRAMES * factor)), 0)
     ball_vel = (track.ball[frame] - track.ball[prev]).astype(float) * track.fps / max(frame - prev, 1)
     ball_vel = np.nan_to_num(ball_vel) * np.array([sign, sign, 1.0])
@@ -233,26 +241,43 @@ def scene_context(match_id: str, frame: int, sign: float, att_cols, def_cols) ->
 
 
 def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene | None:
+    """The engine's view of a real pass (any frame rate); ``None`` when the passer or the ball is missing up to the
+    end, or no ball type reaches the end point. The ball path reads only detected samples at or before each token."""
     track, slots, clock, to_m = match_state(ev.match_id)
     f = ev.frame
     if np.isnan(track.pos[[f, ev.end], ev.passer, 0]).any() or np.isnan(track.ball[f : ev.end + 1, 0]).any():
         return None
     sm = td.scene_at(track, f, ev.passer, ev.sign, consts, kin)
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
-    ball = track.ball[f : f + N_PATH].astype(float)
-    ball = np.concatenate([ball, np.repeat(ball[-1:], N_PATH - len(ball), axis=0)])
-    ball = np.where(np.isnan(ball), ball[ev.end - f], ball)
+    last = int(np.flatnonzero(track.period == track.period[f])[-1])
+    rows = np.arange(f, min(f + int(np.ceil((N_PATH - 1) * PATH_DT * track.fps)), last) + 1)
+    ball = track.ball[rows].astype(float)
     xyz = np.column_stack([(ball[:, :2] - centre) * ev.sign + centre, ball[:, 2]])
-    t_end = (ev.end - f) * PATH_DT
+    seen = np.isfinite(xyz).all(axis=1)
+    grid = np.arange(N_PATH) * PATH_DT
+    xyz = past_interp(grid, (rows[seen] - f) / track.fps, xyz[seen])
+    t_end = (ev.end - f) / track.fps
     owner = POSSESSION_OURS if ev.completed else POSSESSION_THEIRS
     path = BallPath.from_samples(xyz, PATH_DT, t_end, owner)
-    point = path.xyz[int(round(t_end / PATH_DT)), :2].copy()
-    point = np.clip(point, (0.0, 0.0), (PITCH_X, PITCH_Y))
+    end_ball = track.ball[ev.end, :2].astype(float)
+    point = np.clip((end_ball - centre) * ev.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
+    found = pass_plan(consts, sm.scene, point, GROUND_TYPES + HIGH_TYPES)
+    if found is None:
+        return None
+    plan = found[1]
+    contest = contest_players(
+        sm.scene, plan.path, plan.samples, plan.fail_weights, plan.receiver, plan.arrival, consts
+    )
     context = scene_context(ev.match_id, f, ev.sign, sm.att_cols, sm.def_cols)
-    side, cols = (0, sm.att_cols) if ev.completed else (1, sm.def_cols)
-    taker = np.flatnonzero(cols == ev.taker)
-    contest = [Contest(side, int(taker[0]), (float(point[0]), float(point[1])))] if len(taker) else []
-    return RealScene(sm.scene, context, path, point, t_end, contest)
+    taker = np.flatnonzero((sm.att_cols if ev.completed else sm.def_cols) == ev.taker)
+    return RealScene(sm.scene, context, path, point, t_end, contest, int(taker[0]) if len(taker) else -1)
+
+
+def sample_event(s: oracle.Sample) -> PassEvent:
+    """An oracle sample as a ``PassEvent``: its shot outcome is the oracle's (from the reception or interception)."""
+    done = s.kind == "pass"
+    return PassEvent(s.match_id, s.kick_row, s.passer, s.sign, done, s.end_row, s.end_col, done and s.shot,
+                     not done and s.shot, -1)  # fmt: skip
 
 
 _MODELS: dict = {}
@@ -271,14 +296,17 @@ def real_future(source: str, rs: RealScene, consts: EngineConstants):
 
 
 def resolve_query_ball(query, grid: np.ndarray) -> np.ndarray:
-    """The query's ball on ``grid``, interpolated over the detected samples only (held flat past them); with no
-    detected sample, the ball stays at the scene's ball."""
+    """The query's ball on ``grid`` from the detected samples at or before each grid time only (``past_interp``);
+    before the first detected sample, and with none, the ball is at the scene's ball."""
     times = np.asarray(query.ball_times, float)
     xyz = np.asarray(query.ball_xyz, float)
     seen = np.isfinite(xyz).all(axis=1)
+    start = np.append(query.scene.ball, 0.0)
     if not seen.any():
-        return np.tile(np.append(query.scene.ball, 0.0), (len(grid), 1))
-    return np.column_stack([np.interp(grid, times[seen], xyz[seen, k]) for k in range(3)])
+        return np.tile(start, (len(grid), 1))
+    out = past_interp(grid, times[seen], xyz[seen])
+    out[grid < times[seen][0] - 1e-9] = start
+    return out
 
 
 class QueryFuture:
@@ -303,7 +331,7 @@ class QueryFuture:
 
 def shape_counts(job) -> dict | None:
     """``DefendersBeaten`` and ``PC_att`` (completed passes) or ``DefendersOutOfPosition`` (turnovers) for each
-    source of the scene."""
+    source of the scene, with the contest players picked live from the pass's plan."""
     ev, consts, kin = job
     rs = real_scene(ev, consts, kin)
     if rs is None:
@@ -347,7 +375,7 @@ def fit_shape(counts: np.ndarray, offset: np.ndarray, y: np.ndarray) -> tuple[fl
         raise ValueError(f"{int((~np.isfinite(offset)).sum())} offsets are not finite (log of a zero xT or PC)")
     if np.std(counts) < 1e-9 or y.min() == y.max():
         raise ValueError("beta is not identified: the centred counts or the outcomes are constant")
-    return fit_beta(counts, offset, y)
+    return oracle.fit_beta(counts, offset, y)
 
 
 def fit_source(rows: list[dict], source: str, xt: np.ndarray) -> dict:
@@ -390,22 +418,40 @@ def load_value_shape(source: str = "learned", path: Path = OUT) -> tuple[ValueMo
     return model, {"beta_v": fit["beta_v"], "beta_c": fit["beta_c"]}
 
 
+def load_samples() -> list[oracle.Sample]:
+    """The oracle's completed passes and turnovers of the 18 calibration matches (``SAMPLES``), without any a
+    referee passed or took; raises when the cache is missing or covers other matches."""
+    if not SAMPLES.exists():
+        raise FileNotFoundError(f"{SAMPLES} is missing: run python -m halo_sport.oracle to write the oracle samples")
+    samples = [oracle.Sample(**d) for d in json.loads(SAMPLES.read_text())]
+    matches = {s.match_id for s in samples}
+    calibration = set(td.IDSSE_MATCHES) | set(td.SC_CALIBRATION)
+    if matches != calibration:
+        raise ValueError(f"the oracle samples cover {sorted(matches)}, not the {len(calibration)} calibration matches")
+    # The cache may predate referees getting team -1: a referee is never a passer or a taker.
+    team = {s.match_id: oracle.load_track(s.source, s.match_id).team for s in samples}
+    kept = [s for s in samples if team[s.match_id][s.passer] >= 0 and team[s.match_id][s.end_col] >= 0]
+    _say(f"{len(samples) - len(kept)} oracle samples dropped: a referee passed or took the ball")
+    return kept
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default=str(OUT))
     args = ap.parse_args()
     consts, kin = engine_constants()
-    events = []
-    for m in td.SC_CALIBRATION:
-        events += pass_events(m, td.skillcorner_tracking(m))
+    samples = load_samples()
+    matches = sorted({s.match_id for s in samples})
+    events = [sample_event(s) for s in samples]
     _say(f"{len(events)} passes, {sum(not e.completed for e in events)} turnovers")
     with ProcessPoolExecutor(args.workers) as ex:
         rows = [r for r in ex.map(shape_counts, [(e, consts, kin) for e in events], chunksize=32) if r is not None]
     xt = ValueModel().xt
     report = {
-        "matches": list(td.SC_CALIBRATION),
-        "note": "SkillCorner calibration matches only; Ŝ is the most likely mode with no per-player noise",
+        "matches": matches,
+        "note": "oracle samples of the 18 calibration matches; shots within 10 s of the reception or interception; "
+        "contest players picked live; Ŝ is the most likely mode with no per-player noise",
         "touch_time": consts.touch_time,
         "sources": {s: fit_source(rows, s, xt) for s in SOURCES},
     }

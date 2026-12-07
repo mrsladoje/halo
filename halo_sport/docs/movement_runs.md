@@ -41,3 +41,16 @@ positions at 1-3 s): FDE 1-3 s static 3.689, constant velocity 2.073, calibrated
 | Run | Change | Epochs | FDE 1-3 s model | FDE 1-3 s mean | ADE 0-3 s mean | Att / Def / GK FDE (mean) | Verdict |
 |---|---|---|---|---|---|---|---|
 | 1 | Width 64, 3+2 layers, 6 modes, tau_obs 0.15 s, NLL + 0.1 velocity L1, WTA epoch 1, lr 3e-4 cosine, batch 512, checkpoint by NLL | 30 | 1.638 | 1.603 | 1.161 | 1.664 / 1.632 / 0.945 | Mode: 26% below physics (bar 20%, pass), 37% below constant velocity (bar 40%, fail). Mean: 27% and 38%. Committed as the first weights |
+
+## Movement-based pass P (check 3 input)
+
+`python -m halo_sport.movement_p --step 2`: every defender starts from his learned-model state at the delay, and the
+engine's reaction equals the delay. Two-fold log loss by match on every second SkillCorner calibration pass (4,585
+passes), after the fitted pass `P` map.
+
+| Delay (s) | 0.10 | 0.15 | 0.20 | 0.25 | 0.30 | Frame pass P |
+|---|---|---|---|---|---|---|
+| Mean log loss | 0.306 | 0.310 | 0.311 | 0.312 | 0.312 | 0.300 |
+
+Both folds choose 0.10 s, the edge of the grid. On calibration the movement `P` is worse than the frame pass `P` at
+every delay. Fitted value: `fitted/movement_p.json`.
