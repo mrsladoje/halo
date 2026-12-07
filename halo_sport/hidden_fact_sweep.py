@@ -49,7 +49,7 @@ def changed_frame(frame: Frame, perception: Perception, rng, consts: PerceptionC
     view_deg = perception.view_deg
     back = math.atan2(-math.sin(math.radians(view_deg)), -math.cos(math.radians(view_deg)))
     zone = {(p.team, p.index): p.age_s > 0 for p in perception.players}
-    radius = frame.past_age * consts.memory_top_speed / 2
+    radius = frame.past_age * consts.memory_top_speed
     moved_unseen = moved_remembered = 0
     out = {}
     for team, pos, vel, past, past_vel in (

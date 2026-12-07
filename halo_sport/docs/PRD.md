@@ -475,7 +475,7 @@ xT values a pass by what average teams do next from its cell. The lookahead valu
 - **View direction:** the passer's direction of motion, blended with the direction to the ball's last position when he is nearly still (ASSUMPTION: tracking data has no head direction).
 - **Focus zone (±20° around the view direction, 40° in total):** exact position and speed.
 - **Peripheral zone (up to ±100°):** position and speed with an uncertainty radius that grows with angle and distance. Start values: position ±0.5 m at 20°, rising to ±3.0 m at 100°, plus 0.05 m per metre of distance; speed ±0.3 m/s rising to ±2.0 m/s (DEFAULTS).
-- **Behind the player:** the position from the last scan, 1–2 s old, with uncertainty `±(age × top speed / 2)` (DEFAULT). A player not seen in the last 2 s is not listed.
+- **Behind the player:** the position from the last scan, 1–2 s old, unchanged, with uncertainty `±(age × top speed)` (DEFAULT): the farthest the player can have run since the scan, so the radius is honest without reading his current position. The speed shown is the one from the same scan. A player not seen in the last 2 s is not listed.
 - The shown position is the true position plus an error drawn inside the stated radius, so the stated radius is honest.
 - **Bayes-optimal answer key:** for each prompt, sample 12 plausible hidden states conditioned on the visible state (drawing uncertain player positions and speeds inside the stated uncertainty radii) and evaluate true physics on each sample `i` (DEFAULT count). The labels are expectations over the samples:
   - `P = mean_i P_i`.

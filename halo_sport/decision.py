@@ -212,15 +212,13 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
                 if past is None or not consts.memory_age[0] <= frame.past_age <= consts.memory_age[1]:
                     continue
                 age = frame.past_age
-                p_err = age * consts.memory_top_speed / 2
+                # The radius is the farthest he can have run since the scan at top speed, so it is honest by
+                # physics; the shown position is the scan itself and never looks at where he is now.
+                p_err = age * consts.memory_top_speed
                 v_err = consts.memory_vel_err
-                # The remembered position, kept inside the stated radius of the true one so the radius is honest.
                 shown_pos = np.asarray(past[i], float)
                 if not np.isfinite(shown_pos).all():
                     continue
-                off = shown_pos - pos[i]
-                if np.hypot(*off) > p_err:
-                    shown_pos = pos[i] + off * (p_err / np.hypot(*off))
                 # The velocity of the same scan, never the hidden current one; with no measured scan velocity, the
                 # still prior inside the stated radius.
                 scan_vel = None if past_vel is None else np.asarray(past_vel[i], float)

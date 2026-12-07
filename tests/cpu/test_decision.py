@@ -233,3 +233,16 @@ def test_a_tiny_positive_weight_keeps_the_weighted_mean_and_the_identity():
     key = aggregate_samples(p_i, v_i, np.ones(12), False)
     assert key.v == pytest.approx(95.0)
     assert abs(key.ev - (key.p * key.v - (1 - key.p) * key.c)) < 1e-12
+
+
+def test_a_remembered_player_shows_his_scan_and_a_radius_he_cannot_outrun():
+    frame = _frame()
+    past = frame.att_pos + 3.0
+    remembered = replace(frame, past_att_pos=past, past_def_pos=frame.def_pos + 3.0, past_age=1.5)
+    elsewhere = replace(remembered, att_pos=remembered.att_pos.copy())
+    for p in perceive(remembered, np.random.default_rng(2)).players:
+        if p.age_s > 0:
+            scan = (past if p.team == ATTACKERS else remembered.past_def_pos)[p.index]
+            assert (p.x, p.y) == (round(scan[0], 1), round(scan[1], 1))
+            assert p.pos_err == round(1.5 * PerceptionConstants().memory_top_speed, 1)
+    assert perceive(remembered, np.random.default_rng(2)) == perceive(elsewhere, np.random.default_rng(2))
