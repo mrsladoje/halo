@@ -999,8 +999,9 @@ def keeper_need_time(lateral: np.ndarray, consts: EngineConstants) -> np.ndarray
 @dataclass(frozen=True)
 class ShotOutcome:
     """Per path: ``P`` and the chance of each failure mode, plus where they happen. ``blocker`` is the defender
-    most likely to block and ``block_k`` the sample of his best chance; ``save_k`` is the sample where the ball crosses
-    the goalkeeper's line (``-1`` when it never does)."""
+    most likely to block and ``block_k`` the sample of his best chance; ``save_k`` is the first sample past the
+    goalkeeper's line (``-1`` when the ball never crosses it), and ``save_at`` and ``save_t`` the crossing point and
+    time, interpolated between the samples around it."""
 
     p: np.ndarray
     off_target: np.ndarray
@@ -1009,6 +1010,8 @@ class ShotOutcome:
     blocker: np.ndarray
     block_k: np.ndarray
     save_k: np.ndarray
+    save_at: np.ndarray
+    save_t: np.ndarray
 
 
 def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, keeper_delay=0.0) -> ShotOutcome:
@@ -1054,22 +1057,31 @@ def evaluate_shots(scene: Scene, paths: np.ndarray, consts: EngineConstants, kee
 
     save = np.zeros(n)
     save_k = np.full(n, -1)
+    save_at = np.zeros((n, 3))
+    save_t = np.zeros(n)
     if dfn.is_gk.any():
         gk = dfn.pos[np.argmax(dfn.is_gk)]
         d_gk = gk[0] - xy[..., 0]
         g = np.argmax(d_gk <= 0, axis=1)
         reaches = (d_gk <= 0).any(axis=1) & (gk[0] > xy[:, 0, 0])
-        y_c = xy[rows, g, 1]
-        z_c = z[rows, g]
-        t_c = SAMPLE_TIMES[g]
-        need = keeper_need_time(y_c - gk[1], consts) + keeper_delay
+        # The crossing of the keeper's line, between the last sample before it and the first past it.
+        g0 = np.maximum(g - 1, 0)
+        before, after = d_gk[rows, g0], d_gk[rows, g]
+        frac = np.clip(before / np.maximum(before - after, 1e-9), 0, 1)[:, None]
+        save_at = paths[rows, g0] + frac * (paths[rows, g] - paths[rows, g0])
+        save_t = SAMPLE_TIMES[g0] + frac[:, 0] * (SAMPLE_TIMES[g] - SAMPLE_TIMES[g0])
+        need = keeper_need_time(save_at[:, 1] - gk[1], consts) + keeper_delay
         save = np.where(
-            reaches & (z_c <= consts.keeper_reach_height), _logistic(t_c - need, consts.keeper_timing_scale), 0.0
+            reaches & (save_at[:, 2] <= consts.keeper_reach_height),
+            _logistic(save_t - need, consts.keeper_timing_scale),
+            0.0,
         )
         save_k = np.where(reaches, g, -1)
     # A shot going wide meets the same blockers and the same keeper: a touch deflects it, on target or not.
     p = on_target * (1 - block) * (1 - save)
-    return ShotOutcome(p, ~on_target * (1 - block) * (1 - save), block, (1 - block) * save, blocker, block_k, save_k)
+    return ShotOutcome(
+        p, ~on_target * (1 - block) * (1 - save), block, (1 - block) * save, blocker, block_k, save_k, save_at, save_t
+    )
 
 
 def on_target_share(aim: tuple[float, float], sigma: float) -> float:

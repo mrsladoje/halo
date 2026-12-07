@@ -868,14 +868,14 @@ class EventTrees:
             speed = np.linalg.norm(
                 np.stack([_velocity(shot.paths[i], k) for i, k in zip(rows, ks, strict=True)]), axis=1
             )
-            held = held_share(speed, shot.paths[rows, ks, 2], tc)
+            held = held_share(speed, out.save_at[rows, 2], tc)
             settled.append(("held", float(saved[rows] @ held), keeper_kick))
             parried = np.zeros_like(saved)
             parried[rows] = saved[rows] * (1 - held)
             if parried.sum() > 1e-6:
                 pick = stratified_rows(parried, n)
                 ks = out.save_k[pick]
-                ball = shot.paths[pick, ks]
+                ball = out.save_at[pick]
                 lateral = ball[:, 1] - gk[1]
                 v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
                 dive = np.stack([np.zeros(n), np.where(lateral >= 0, 1.0, -1.0)], -1)
@@ -883,7 +883,7 @@ class EventTrees:
                 keepers = [KeeperState((float(gk[0]), float(gk[1])), float(lat), consts, tc.t_up) for lat in lateral]
                 mass = float(parried.sum())
                 b = LooseBalls.from_deflection(
-                    deflected_paths(ball, v_out, consts), SAMPLE_TIMES[ks], np.full(n, mass / n), False, keepers
+                    deflected_paths(ball, v_out, consts), out.save_t[pick], np.full(n, mass / n), False, keepers
                 )
                 add("parried", b, mass, keepers[int(np.argmax(np.abs(lateral)))])
 

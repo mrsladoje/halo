@@ -29,6 +29,7 @@ from halo_sport.kscev import (
     evaluate_shots,
     fit_cell_normalizer,
     integrate_flight,
+    keeper_need_time,
     launch_table,
     load_fitted_constants,
     normal_quantile,
@@ -255,6 +256,20 @@ def test_a_ball_that_touches_the_crossbar_is_not_on_target(engine):
     assert at_height(GOAL_INNER_HEIGHT - 0.01).p[0] == pytest.approx(1.0)
     wide_open = on_target_share((GOAL_Y, GOAL_INNER_HEIGHT), 0.1)
     assert wide_open == pytest.approx(0.5, abs=1e-6)
+
+
+def test_the_keeper_meets_the_ball_where_and_when_it_crosses_his_line(engine):
+    """The crossing is interpolated between samples, and the save chance uses that point and time."""
+    t = SAMPLE_TIMES[:N_SAMPLES]
+    x = 90.0 + 30.0 * t
+    path = np.stack([x, GOAL_Y + 0.1 * (x - 90.0), np.full(N_SAMPLES, 0.5)], -1)[None]
+    scene = Scene(Team.build([(90.0, GOAL_Y)]), Team.build([(20.0, 60.0), (104.0, GOAL_Y)], gk=1), 0)
+    out = evaluate_shots(scene, path, engine.consts)
+    assert out.save_t[0] == pytest.approx(14.0 / 30.0)
+    np.testing.assert_allclose(out.save_at[0], [104.0, GOAL_Y + 1.4, 0.5], atol=1e-9)
+    margin = 14.0 / 30.0 - float(keeper_need_time(np.array([1.4]), engine.consts)[0])
+    expected = 1.0 / (1.0 + math.exp(-math.pi / math.sqrt(3) * margin / engine.consts.keeper_timing_scale))
+    assert out.saved[0] == pytest.approx(expected * (1 - out.blocked[0]))
 
 
 def test_shot_probability_bounds(engine):
