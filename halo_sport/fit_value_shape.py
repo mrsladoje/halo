@@ -8,13 +8,18 @@ xT-cell mean, with ``ln(xT × PC_att)`` as a fixed offset, on completed passes; 
 (opponent shot within 10 s, ``DefendersOutOfPosition``, offset ``ln xT_opp``); then ``Z_v`` and ``Z_c``. Writes
 ``halo_sport/fitted/value_shape.json``.
 
-A completed pass is featured where label generation values it: at the plan's reception point, time and xT cell (``kscev`` ``_pass_label``), not at the observed endpoint; its observed shot outcome stays the supervision. A turnover needs the pass's intended target: without one (or with no plan to it) the turnover is excluded and counted. Every fit pools its rows with their exact left-right reflection (cell column ``iy -> XT_SHAPE[1] - 1 - iy``), so ``Z_v`` and ``Z_c`` are symmetric by construction.
+A completed pass is featured where label generation values it: at the plan's reception point, time and xT cell
+(``kscev`` ``_pass_label``), not at the observed endpoint; its observed shot outcome stays the supervision. A turnover
+needs the pass's intended target: without one (or with no plan to it) the turnover is excluded and counted. Every fit
+pools its rows with their exact left-right reflection (cell column ``iy -> XT_SHAPE[1] - 1 - iy``), so ``Z_v`` and
+``Z_c`` are symmetric by construction. The artifact records the SHA-256 of its inputs, weights and code.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import sys
 import zlib
@@ -45,8 +50,11 @@ from halo_sport.movement import (
     HISTORY_S,
     N_PATH,
     PATH_DT,
+    PHYSICS,
     POSSESSION_OURS,
     POSSESSION_THEIRS,
+    SPREAD,
+    WEIGHTS,
     BallPath,
     CalibratedPhysics,
     Contest,
@@ -521,6 +529,37 @@ def load_samples() -> list[oracle.Sample]:
     return kept
 
 
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+FITTED = Path(__file__).parent / "fitted"
+
+
+def provenance(matches: list[str]) -> dict[str, dict[str, str]]:
+    """SHA-256 of what the fit reads: the oracle samples, the fitted constants and xT grid, each match's tracking
+    cache (``inputs``); the movement weights, physics and spread (``weights``); and the code that computes the
+    features (``code``)."""
+    inputs = {
+        "samples.json": SAMPLES,
+        "constants.json": FITTED / "constants.json",
+        "xt_grid.json": FITTED / "xt_grid.json",
+    }
+    for m in matches:
+        name = f"idsse_{m}.npz" if m in td.IDSSE_MATCHES else f"skillcorner_{m}_{PITCH_X:g}x{PITCH_Y:g}.npz"
+        if (td.CACHE / name).exists():
+            inputs[name] = td.CACHE / name
+    here = Path(__file__).parent
+    code = {name: here / name for name in ("kscev.py", "movement.py", "decision.py", "fit_value_shape.py")}
+    weights = {p.name: p for p in (WEIGHTS, PHYSICS, SPREAD)}
+    return {kind: {name: file_sha256(p) for name, p in group.items()}
+            for kind, group in (("inputs", inputs), ("weights", weights), ("code", code))}  # fmt: skip
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=8)
@@ -551,6 +590,7 @@ def main() -> None:
         "touch_time": consts.touch_time,
         "events": len(events),
         "excluded": dict(sorted(excluded.items())),
+        "sha256": provenance(matches),
         "sources": {s: fit_source(rows, s, xt) for s in SOURCES},
     }
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n")

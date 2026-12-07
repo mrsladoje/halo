@@ -18,6 +18,7 @@ IDSSE plays give a pass plus the receiver's carry (play to the next event of the
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import xml.etree.ElementTree as ET
@@ -226,12 +227,44 @@ def leave_one_out_grids() -> dict[str, np.ndarray]:
     return {m: fit_grid(merge_actions([a for k, a in acts.items() if k != m]))[0] for m in acts}
 
 
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def input_files() -> dict[str, Path]:
+    """Every file the fit reads, by name: the IDSSE event and match files with the tracking and clock caches, and the
+    SkillCorner dynamic events and match files. A cache missing before the fit is written by it."""
+    out = {}
+    for m in td.IDSSE_MATCHES:
+        for kind in ("02_01", "03_02"):
+            path = td._idsse_file(kind, m)
+            out[path.name] = path
+        for path in (td.CACHE / f"idsse_{m}.npz", td.CACHE / f"idsse_{m}_clock.npz"):
+            out[path.name] = path
+    for m in td.SC_CALIBRATION:
+        for name in (f"{m}_dynamic_events.csv", f"{m}_match.json"):
+            out[name] = td._sc_dir(m) / name
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=OUT)
     path = ap.parse_args().out
     grid, info = fit_grid(calibration_actions())
-    path.write_text(json.dumps({"shape": list(XT_SHAPE), "xt": np.round(grid, 6).tolist(), "fit": info}, indent=1))
+    inputs = {name: file_sha256(p) for name, p in sorted(input_files().items())}
+    report = {
+        "shape": list(XT_SHAPE),
+        "xt": np.round(grid, 6).tolist(),
+        "fit": info,
+        "matches": [*td.IDSSE_MATCHES, *td.SC_CALIBRATION],
+        "input_sha256": inputs,
+    }
+    path.write_text(json.dumps(report, indent=1) + "\n")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,8 @@
 """The xT fit (``xt_fit``): the grid is fitted on the actions pooled with their exact left-right reflection, so it
-equals its reflection."""
+equals its reflection, and the artifact records the SHA-256 of every input file."""
+
+import hashlib
+import json
 
 import numpy as np
 
@@ -32,3 +35,19 @@ def test_xt_grid_equals_its_reflection():
     on_edge = np.isclose(np.mod(acts.moves[:, 1], PITCH_Y / 8), 0)
     inner = xt_fit.Actions(acts.moves[~on_edge], acts.shots, acts.goals)
     np.testing.assert_allclose(xt_fit.fit_grid(xt_fit.mirror_actions(inner))[0], xt_fit.fit_grid(inner)[0], rtol=1e-9)
+
+
+def test_xt_artifact_records_input_hashes(monkeypatch, tmp_path):
+    inputs = {name: tmp_path / name for name in ("a.xml", "b.csv")}
+    for name, path in inputs.items():
+        path.write_text(name)
+    acts = _lopsided_actions(6)
+    monkeypatch.setattr(xt_fit, "calibration_actions", lambda: acts)
+    monkeypatch.setattr(xt_fit, "input_files", lambda: inputs)
+    out = tmp_path / "xt.json"
+    monkeypatch.setattr("sys.argv", ["xt_fit", "--out", str(out)])
+    xt_fit.main()
+    data = json.loads(out.read_text())
+    assert data["input_sha256"] == {n: hashlib.sha256(n.encode()).hexdigest() for n in inputs}
+    grid = np.array(data["xt"])
+    np.testing.assert_array_equal(grid, grid[:, ::-1])

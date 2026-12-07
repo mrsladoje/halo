@@ -1,6 +1,7 @@
 """The value-shape fit (``fit_value_shape``): a planted dataset gives a finite beta near the truth; the fit reads
 every calibration match, one shot window from the reception, and contest players picked live."""
 
+import hashlib
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -332,3 +333,20 @@ def test_turnover_without_intended_target_is_excluded_not_aimed_at_the_intercept
     monkeypatch.setattr(fvs, "pass_plan", lambda c, sc, aim, types: aims.append(tuple(np.asarray(aim, float))))
     assert fvs.real_scene_or_reason(ev, consts, {}) == fvs.NO_PLAN_TO_TARGET
     assert aims == [(65.0, 34.0)]
+
+
+def test_value_shape_provenance_hashes_inputs_weights_and_code(monkeypatch, tmp_path):
+    files = {}
+    for name in ("samples.json", "constants.json", "xt_grid.json", "w.npz", "p.json", "s.json"):
+        files[name] = tmp_path / name
+        files[name].write_text(name)
+    monkeypatch.setattr(fvs, "SAMPLES", files["samples.json"])
+    monkeypatch.setattr(fvs, "FITTED", tmp_path)
+    monkeypatch.setattr(fvs, "WEIGHTS", files["w.npz"])
+    monkeypatch.setattr(fvs, "PHYSICS", files["p.json"])
+    monkeypatch.setattr(fvs, "SPREAD", files["s.json"])
+    got = fvs.provenance([])
+    assert got["inputs"]["samples.json"] == hashlib.sha256(b"samples.json").hexdigest()
+    assert got["inputs"]["xt_grid.json"] == hashlib.sha256(b"xt_grid.json").hexdigest()
+    assert got["weights"] == {n: hashlib.sha256(n.encode()).hexdigest() for n in ("w.npz", "p.json", "s.json")}
+    assert set(got["code"]) >= {"kscev.py", "movement.py", "fit_value_shape.py"}
