@@ -153,7 +153,7 @@ def _samples(match_id: str) -> list[oracle.Sample]:
     """The oracle's completed passes and clean interceptions of one match, cached as JSON (IDSSE parses its XML)."""
     cached = OUT / "events" / f"{match_id}.json"
     if cached.exists():
-        return [oracle.Sample(**d) for d in json.loads(cached.read_text())]
+        return oracle.load_samples(cached)
     tr = track(match_id)
     found = (
         oracle.idsse_samples(match_id, tr)

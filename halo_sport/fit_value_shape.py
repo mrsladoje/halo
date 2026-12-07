@@ -265,9 +265,7 @@ def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene |
     if found is None:
         return None
     plan = found[1]
-    contest = contest_players(
-        sm.scene, plan.path, plan.samples, plan.intercept, plan.receiver, plan.arrival, consts
-    )
+    contest = contest_players(sm.scene, plan.path, plan.samples, plan.intercept, plan.receiver, plan.arrival, consts)
     context = scene_context(ev.match_id, f, ev.sign, sm.att_cols, sm.def_cols)
     taker = np.flatnonzero((sm.att_cols if ev.completed else sm.def_cols) == ev.taker)
     return RealScene(sm.scene, context, path, point, t_end, contest, int(taker[0]) if len(taker) else -1)
@@ -423,7 +421,7 @@ def load_samples() -> list[oracle.Sample]:
     referee passed or took; raises when the cache is missing or covers other matches."""
     if not SAMPLES.exists():
         raise FileNotFoundError(f"{SAMPLES} is missing: run python -m halo_sport.oracle to write the oracle samples")
-    samples = [oracle.Sample(**d) for d in json.loads(SAMPLES.read_text())]
+    samples = oracle.load_samples(SAMPLES)
     matches = {s.match_id for s in samples}
     calibration = set(td.IDSSE_MATCHES) | set(td.SC_CALIBRATION)
     if matches != calibration:

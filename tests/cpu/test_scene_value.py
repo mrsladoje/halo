@@ -1,5 +1,6 @@
 """The fitted scene-value model on top of xT: features, leave-one-match-out scores, the gain over xT."""
 
+import json
 from dataclasses import replace
 
 import numpy as np
@@ -21,7 +22,7 @@ from halo_sport.kscev import (
     space_ahead,
 )
 from halo_sport.movement_data import TRAIN_MATCHES, VAL_MATCHES
-from halo_sport.oracle import Sample, end_point
+from halo_sport.oracle import Sample, end_point, load_samples
 from halo_sport.scene_value import (
     MOVEMENT_UNSEEN,
     PREDICTED_SOURCES,
@@ -335,6 +336,25 @@ def test_the_added_report_gives_the_true_gain_and_each_share_of_it():
     assert got["frame+nothing"]["gain"] == 0.0
     assert got["frame+nothing"]["share_of_true"]["share"] == 0.0
     assert "share_of_true" not in got["frame+true"]
+
+
+def test_samples_an_older_oracle_wrote_without_a_target_are_refused(tmp_path):
+    """A row without ``target`` would take the default -1: every release estimate fails and the report is empty."""
+    full = {"source": "skillcorner", "match_id": "m", "kind": "pass", "kick_row": 1, "end_row": 9, "passer": 0,
+            "end_col": 1, "sign": 1, "shot": False, "target": 1}  # fmt: skip
+    path = tmp_path / "samples.json"
+    path.write_text(json.dumps([full, full]))
+    assert load_samples(path) == [Sample(**full)] * 2
+    path.write_text(json.dumps([full, {k: v for k, v in full.items() if k != "target"}]))
+    with pytest.raises(ValueError, match=r"1 of 2 rows lack the Sample fields \['target'\]"):
+        load_samples(path)
+
+
+def test_the_release_report_is_undefined_without_any_release_estimate():
+    n = 6
+    v = {"all": {"release:db": np.full(n, np.nan)}, "J03WMX": {"release:db": np.full(n, np.nan)}}
+    got = sv.release_report(v, np.array(["a", "b"] * 3), np.zeros(n, bool), {"frame": np.zeros(n)}, 10)
+    assert got["events"] == 0 and "undefined" in got
 
 
 if __name__ == "__main__":

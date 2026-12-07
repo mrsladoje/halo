@@ -22,7 +22,7 @@ import json
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from functools import cache
 from pathlib import Path
 
@@ -95,6 +95,21 @@ class Sample:
 # --------------------------------------------------------------------------------------------------------------------
 # Samples
 # --------------------------------------------------------------------------------------------------------------------
+
+
+def load_samples(path: Path) -> list[Sample]:
+    """The samples ``main`` wrote to ``path``; raises when a row lacks a ``Sample`` field (a file an older oracle wrote,
+    whose rows would silently take the field's default)."""
+    rows = json.loads(Path(path).read_text())
+    need = {f.name for f in fields(Sample)}
+    stale = [i for i, d in enumerate(rows) if need - d.keys()]
+    if stale:
+        missing = sorted(need - rows[stale[0]].keys())
+        raise ValueError(
+            f"{path}: {len(stale)} of {len(rows)} rows lack the Sample fields {missing}; an older oracle wrote them, "
+            "so rerun python -m halo_sport.oracle with this --out to rewrite the samples"
+        )
+    return [Sample(**d) for d in rows]
 
 
 def shot_within(shots: list[tuple[int, int]], team: int, row: int, rows: int, period: np.ndarray) -> bool:
