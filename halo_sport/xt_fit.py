@@ -8,6 +8,9 @@ in our possession (a failed move adds nothing). Thin cells borrow from their nei
 ``s`` and the rows of ``T`` with fewer than ``MIN_MOVES`` moves are smoothed with a Gaussian of one cell, and ``g``
 is a logistic of shot distance and angle fitted on all shots, because a cell holds only a few goals.
 
+The fit pools every action with its exact left-right reflection (``y -> PITCH_Y - y``, the reflected cell
+``XT_SHAPE[1] - 1 - iy``), so the grid is symmetric by construction: a mirrored scene reads the same threat.
+
 Moves: SkillCorner player possessions give a carry (start to end) and a pass (end to the next possession's start);
 IDSSE plays give a pass plus the receiver's carry (play to the next event of the same team).
 """
@@ -131,11 +134,31 @@ def shot_features(pos: np.ndarray) -> np.ndarray:
     return np.stack([dist, np.mod(angle, np.pi)], axis=1)
 
 
+def mirror_iy(iy: np.ndarray) -> np.ndarray:
+    """The column of the reflected cell: ``y -> PITCH_Y - y`` maps column ``iy`` to ``XT_SHAPE[1] - 1 - iy``. Pooling
+    reflected cells (not reflected coordinates) keeps a point on a cell edge from landing in a non-mirror cell."""
+    return XT_SHAPE[1] - 1 - np.asarray(iy)
+
+
+def mirror_actions(acts: Actions) -> Actions:
+    """The exact left-right reflection of ``acts`` (``y -> PITCH_Y - y``); failed moves keep their NaN end."""
+    moves = acts.moves.copy()
+    moves[:, [1, 3]] = PITCH_Y - moves[:, [1, 3]]
+    shots = acts.shots.copy()
+    shots[:, 1] = PITCH_Y - shots[:, 1]
+    return Actions(moves, shots, acts.goals.copy())
+
+
 def fit_grid(acts: Actions) -> tuple[np.ndarray, dict]:
-    """The xT grid ``(12, 8)`` and the fit's counts."""
+    """The xT grid ``(12, 8)`` and the fit's counts (of ``acts``, before pooling), fitted on ``acts`` pooled with its
+    exact reflection, so ``grid == grid[:, ::-1]``."""
     ncell = XT_SHAPE[0] * XT_SHAPE[1]
+    n_moves = len(acts.moves)
     sx, sy = xt_cell(acts.shots[:, 0], acts.shots[:, 1])
     mx, my = xt_cell(acts.moves[:, 0], acts.moves[:, 1])
+    sx, sy = np.concatenate([sx, sx]), np.concatenate([sy, mirror_iy(sy)])
+    mx, my = np.concatenate([mx, mx]), np.concatenate([my, mirror_iy(my)])
+    pooled = merge_actions([acts, mirror_actions(acts)])
     shots = np.zeros(XT_SHAPE)
     moves = np.zeros(XT_SHAPE)
     np.add.at(shots, (sx, sy), 1)
@@ -145,13 +168,14 @@ def fit_grid(acts: Actions) -> tuple[np.ndarray, dict]:
     s = s_shots / np.maximum(total, 1e-12)
     m = s_moves / np.maximum(total, 1e-12)
 
-    g_model = fit_logistic(shot_features(acts.shots), acts.goals.astype(float))
+    g_model = fit_logistic(shot_features(pooled.shots), pooled.goals.astype(float))
     gx, gy = np.meshgrid((np.arange(XT_SHAPE[0]) + 0.5) * PITCH_X / XT_SHAPE[0],
                          (np.arange(XT_SHAPE[1]) + 0.5) * PITCH_Y / XT_SHAPE[1], indexing="ij")  # fmt: skip
     g = g_model.predict(shot_features(np.stack([gx.ravel(), gy.ravel()], axis=1))).reshape(XT_SHAPE)
 
-    ok = np.isfinite(acts.moves[:, 2])
-    ex, ey = xt_cell(acts.moves[ok, 2], acts.moves[ok, 3])
+    ok = np.isfinite(pooled.moves[:, 2])
+    ex, ey = xt_cell(acts.moves[ok[:n_moves], 2], acts.moves[ok[:n_moves], 3])
+    ex, ey = np.concatenate([ex, ex]), np.concatenate([ey, mirror_iy(ey)])
     counts = np.zeros(XT_SHAPE + XT_SHAPE)
     np.add.at(counts, (mx[ok], my[ok], ex, ey), 1)
     raw = counts / np.maximum(moves, 1e-12)[..., None, None]
@@ -165,9 +189,13 @@ def fit_grid(acts: Actions) -> tuple[np.ndarray, dict]:
         xt = new
         if done:
             break
-    info = {"moves": int(len(acts.moves)), "successful_moves": int(ok.sum()), "shots": int(len(acts.shots)),
-            "goals": int(acts.goals.sum()), "thin_cells": int((moves < MIN_MOVES).sum())}  # fmt: skip
-    return xt.reshape(XT_SHAPE), info
+    grid = xt.reshape(XT_SHAPE)
+    # The pooled counts are exactly symmetric; this removes only the last-bit float noise of the sums.
+    grid = (grid + grid[:, ::-1]) / 2
+    info = {"moves": n_moves, "successful_moves": int(ok[:n_moves].sum()), "shots": int(len(acts.shots)),
+            "goals": int(acts.goals.sum()), "thin_cells": int((moves < MIN_MOVES).sum()),
+            "pooled_with_reflection": True}  # fmt: skip
+    return grid, info
 
 
 def merge_actions(parts: list[Actions]) -> Actions:

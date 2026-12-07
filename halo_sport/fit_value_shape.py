@@ -7,6 +7,8 @@ learned movement model): ``β_v`` by logistic regression of an own shot within 1
 xT-cell mean, with ``ln(xT × PC_att)`` as a fixed offset, on completed passes; ``β_c`` the same way on turnovers
 (opponent shot within 10 s, ``DefendersOutOfPosition``, offset ``ln xT_opp``); then ``Z_v`` and ``Z_c``. Writes
 ``halo_sport/fitted/value_shape.json``.
+
+Every fit pools its rows with their exact left-right reflection (cell column ``iy -> XT_SHAPE[1] - 1 - iy``), so ``Z_v`` and ``Z_c`` are symmetric by construction.
 """
 
 from __future__ import annotations
@@ -35,12 +37,9 @@ from halo_sport.kscev import (
     ValueModel,
     attackers_out_of_position,
     defenders_beaten,
-    fit_cell_normalizer,
     fitted_constants,
     pitch_control_disc,
-    xt_at,
     xt_cell,
-    xt_opp_at,
 )
 from halo_sport.movement import (
     HISTORY_S,
@@ -387,9 +386,32 @@ def shape_counts(job) -> dict | None:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def cell_centred(x, y, counts) -> np.ndarray:
-    """Each count minus the mean count of its xT cell (cells with fewer than ``MIN_CELL`` events use the mean of all)."""
+def pooled_cells(x, y) -> tuple[np.ndarray, np.ndarray]:
+    """The xT cells of ``n`` points followed by the cells of their exact left-right reflections (``2n``). The
+    reflected cell is the mirror column ``XT_SHAPE[1] - 1 - iy``, so a point on a cell edge still pools with its mirror
+    cell."""
     ix, iy = xt_cell(np.asarray(x, float), np.asarray(y, float))
+    return np.concatenate([ix, ix]), np.concatenate([iy, XT_SHAPE[1] - 1 - iy])
+
+
+def cell_normalizer(ix, iy, counts, beta: float, min_count: int = MIN_CELL) -> np.ndarray:
+    """``kscev.fit_cell_normalizer`` on given cells: ``Z(cell)`` = mean of ``exp(beta * count)`` over the events in
+    each cell; cells with fewer than ``min_count`` events use the mean of all."""
+    ix, iy = np.asarray(ix), np.asarray(iy)
+    term = np.exp(beta * np.asarray(counts, float))
+    total = np.zeros(XT_SHAPE)
+    n = np.zeros(XT_SHAPE)
+    np.add.at(total, (ix, iy), term)
+    np.add.at(n, (ix, iy), 1)
+    out = np.full(XT_SHAPE, term.mean())
+    dense = n >= min_count
+    out[dense] = total[dense] / n[dense]
+    return out
+
+
+def cell_centred(ix, iy, counts) -> np.ndarray:
+    """Each count minus the mean count of its xT cell (cells with fewer than ``MIN_CELL`` events use the mean of all)."""
+    ix, iy = np.asarray(ix), np.asarray(iy)
     counts = np.asarray(counts, float)
     total = np.zeros(XT_SHAPE)
     n = np.zeros(XT_SHAPE)
@@ -410,23 +432,33 @@ def fit_shape(counts: np.ndarray, offset: np.ndarray, y: np.ndarray) -> tuple[fl
 
 
 def fit_source(rows: list[dict], source: str, xt: np.ndarray) -> dict:
+    """``beta``, intercept and ``Z`` of one source for ``V`` (completed passes) and ``C`` (turnovers, in the
+    opponent's frame), each fitted on its rows pooled with their exact left-right reflections."""
     done = [r for r in rows if r["completed"]]
     lost = [r for r in rows if not r["completed"]]
     xv, yv = np.array([r["x"] for r in done]), np.array([r["y"] for r in done])
     db = np.array([r[f"db_{source}"] for r in done], float)
     pc = np.clip(np.array([r[f"pc_{source}"] for r in done]), 1e-6, 1.0)
+    iv, jv = pooled_cells(xv, yv)
+    db2 = np.tile(db, 2)
     c_v, beta_v = fit_shape(
-        cell_centred(xv, yv, db), np.log(xt_at(xt, xv, yv) * pc), np.array([r["y_for"] for r in done], float)
+        cell_centred(iv, jv, db2),
+        np.log(xt[iv, jv] * np.tile(pc, 2)),
+        np.tile(np.array([r["y_for"] for r in done], float), 2),
     )
     xc, yc = np.array([r["x"] for r in lost]), np.array([r["y"] for r in lost])
     oop = np.array([r[f"oop_{source}"] for r in lost], float)
+    ic, jc = pooled_cells(PITCH_X - xc, PITCH_Y - yc)
+    oop2 = np.tile(oop, 2)
     c_c, beta_c = fit_shape(
-        cell_centred(PITCH_X - xc, PITCH_Y - yc, oop),
-        np.log(xt_opp_at(xt, xc, yc)),
-        np.array([r["y_against"] for r in lost], float),
+        cell_centred(ic, jc, oop2),
+        np.log(xt[ic, jc]),
+        np.tile(np.array([r["y_against"] for r in lost], float), 2),
     )
-    z_v = fit_cell_normalizer(xv, yv, db, beta_v, MIN_CELL)
-    z_c = fit_cell_normalizer(PITCH_X - xc, PITCH_Y - yc, oop, beta_c, MIN_CELL)
+    z_v = cell_normalizer(iv, jv, db2, beta_v)
+    z_c = cell_normalizer(ic, jc, oop2, beta_c)
+    # The pooled sums are exactly symmetric; this removes only the last-bit float noise of the cell means.
+    z_v, z_c = (z_v + z_v[:, ::-1]) / 2, (z_c + z_c[:, ::-1]) / 2
     return {
         "beta_v": beta_v,
         "beta_c": beta_c,
@@ -483,7 +515,8 @@ def main() -> None:
         "matches": matches,
         "note": "oracle samples of the 18 calibration matches; shots within 10 s of the reception or interception; "
         "Ŝ as label generation builds it: PassFutures over the engine's plan, read at its arrival, with one seeded "
-        "hidden-state draw (scene mode and per-player noise) of the learned model per pass",
+        "hidden-state draw (scene mode and per-player noise) of the learned model per pass; "
+        "every fit pooled with its exact left-right reflection",
         "touch_time": consts.touch_time,
         "sources": {s: fit_source(rows, s, xt) for s in SOURCES},
     }

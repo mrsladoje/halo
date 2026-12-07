@@ -2,7 +2,6 @@
 every calibration match, one shot window from the reception, and contest players picked live."""
 
 from dataclasses import replace
-
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,7 +25,7 @@ from halo_sport.fit_value_shape import (
     sample_event,
     shape_counts,
 )
-from halo_sport.kscev import SAMPLE_TIMES, Engine, EngineConstants, Option, Scene, Team
+from halo_sport.kscev import PITCH_Y, SAMPLE_TIMES, XT_SHAPE, Engine, EngineConstants, Option, Scene, Team
 from halo_sport.movement import WEIGHTS, MovementModel, PassFutures
 
 
@@ -210,3 +209,50 @@ def test_turnover_real_scene_aims_plan_at_intended_target(monkeypatch):
     np.testing.assert_allclose(rs.aim, (65.0, 34.0), atol=1e-6)
     np.testing.assert_allclose(aims_seen[0], (65.0, 34.0), atol=1e-6)
     assert rs.t_end == pytest.approx(0.4, abs=1e-9)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Gate 0 fixes: mirror symmetry, reception features, missing intentions, provenance
+# ----------------------------------------------------------------------------------------------------------------
+
+
+def _shape_rows(rng: np.random.Generator, n: int = 3000) -> list[dict]:
+    """Rows of ``shape_counts`` crowded on one touchline, some on cell edges, with outcomes that depend on side."""
+    rows = []
+    edges = np.arange(1, 8) * PITCH_Y / 8
+    for i in range(n):
+        completed = i % 4 != 0
+        x = rng.uniform(5, 100)
+        y = (
+            float(edges[i % 7])
+            if i % 5 == 0
+            else float(rng.uniform(0, 30) if rng.random() < 0.8 else rng.uniform(30, 68))
+        )
+        row = {"x": x, "y": y, "completed": completed, "y_for": bool(rng.random() < 0.05 + 0.1 * (y < 20)),
+               "y_against": bool(rng.random() < 0.08 + 0.1 * (y > 50))}  # fmt: skip
+        for src in fvs.SOURCES:
+            row[f"db_{src}"] = int(rng.integers(0, 10))
+            row[f"pc_{src}"] = float(rng.uniform(0.1, 1.0))
+            row[f"oop_{src}"] = int(rng.integers(0, 4))
+        rows.append(row)
+    return rows
+
+
+def test_value_shape_grids_equal_their_reflection():
+    """Z_v and Z_c are fitted on rows pooled with their exact y-reflection: each grid equals its reflection, and the
+    fit of the reflected rows is the same fit."""
+    rows = _shape_rows(np.random.default_rng(3))
+    xt = np.random.default_rng(4).uniform(0.01, 0.3, XT_SHAPE)
+    xt = (xt + xt[:, ::-1]) / 2
+    fit = fvs.fit_source(rows, "frame", xt)
+    for key in ("z_v", "z_c"):
+        z = np.array(fit[key])
+        np.testing.assert_array_equal(z, z[:, ::-1])
+    # Off the cell edges (where xt_cell's floor is not mirror-exact), the reflected rows give the same fit.
+    inner = [r for r in rows if np.min(np.abs(r["y"] - np.arange(9) * PITCH_Y / 8)) > 1e-6]
+    fit = fvs.fit_source(inner, "frame", xt)
+    mirrored = fvs.fit_source([{**r, "y": PITCH_Y - r["y"]} for r in inner], "frame", xt)
+    for key in ("beta_v", "beta_c", "intercept_v", "intercept_c"):
+        assert mirrored[key] == pytest.approx(fit[key], rel=1e-9, abs=1e-12)
+    np.testing.assert_allclose(mirrored["z_v"], fit["z_v"], rtol=1e-9)
+    np.testing.assert_allclose(mirrored["z_c"], fit["z_c"], rtol=1e-9)
