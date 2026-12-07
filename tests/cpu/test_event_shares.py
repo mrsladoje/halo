@@ -1,6 +1,8 @@
 """Gate 1a check 5 (event shares): the measured outcome rules on synthetic tracks and the simulated shares on
 hand-built trees."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -232,3 +234,23 @@ def test_a_block_over_the_goal_line_is_a_corner_share():
     assert got["corner_after_shot"] == pytest.approx(0.25, abs=1e-3)
     assert got["branch_blocked"] == pytest.approx(0.25)
     assert got["branch_wide"] == pytest.approx(0.75)
+
+
+def test_a_shot_simulation_never_reads_its_recorded_outcome(monkeypatch):
+    """The same shot recorded as blocked, saved or missed gets the same simulated shares."""
+    scene = Scene(
+        Team.build([(PITCH_X - 18.0, GOAL_Y), (95.0, 40.0)]),
+        Team.build([(PITCH_X - 12.0, GOAL_Y + 1.0), (20.0, 60.0), (PITCH_X - 1.0, GOAL_Y)], gk=2),
+        0,
+    )
+    monkeypatch.setattr(es.gm, "query_at", lambda *a: SimpleNamespace(scene=scene))
+    tcs = [TreeConstants()]
+
+    def shares(branch):
+        shot = es.FailedShot("m", 0, 0, 1, 20.0, (GOAL_Y + 3.0, 0.6), branch, None, True, False, None, None)
+        return es.simulate_shot(shot, tcs, None)
+
+    blocked = shares("blocked")
+    assert blocked is not None
+    assert shares("missed") == blocked
+    assert shares("saved") == blocked
