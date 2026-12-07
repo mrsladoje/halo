@@ -36,12 +36,16 @@ from halo_sport.decision import (
     perceive,
     render_layout,
 )
-from halo_sport.gate1a_movement import decision_frame, label_engine, load_events, query_at, track
+from halo_sport.gate1a_movement import decision_frame, label_engine, load_events, metres_per_unit, query_at, track
 from halo_sport.kscev import Option
 from halo_sport.options import SHOT, SPACE, generate_options, option_count
 from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
 
 LEAD_S = 0.2  # s before the kick (DEFAULT)
+CARRY_RADIUS = 1.5  # m: the ball this close to a player is under his control (DEFAULT)
+CARRY_MIN_S = 0.4  # s of control before a carry gives decision frames (DEFAULT)
+CARRY_STEP_S = 1.0  # s between the ball-carry frames of one carry (DEFAULT)
+CARRY_END_S = 0.6  # s before the kick: the last ball-carry frame (DEFAULT)
 NO_OFFSIDE_SHARE = 0.15
 TRAP_MARGIN = 0.25  # share of the EV range between the classes (DEFAULT)
 BANDS = (("easy", 0.40), ("medium", 0.20), ("hard", 0.0))
@@ -52,17 +56,19 @@ ENGINE_FILES = ("halo_sport/kscev.py", "halo_sport/movement.py", "halo_sport/eve
 
 @dataclass(frozen=True)
 class Moment:
-    """A decision moment: the kicker's frame ``LEAD_S`` before a real kick, optionally mirrored."""
+    """A decision moment, optionally mirrored: the kicker's frame ``LEAD_S`` before a real kick (``kind="kick"``), or
+    a frame of his ball carry before that kick (``kind="carry"``)."""
 
     match: str
     frame: int
     kicker: int
     sign: int
     mirrored: bool = False
+    kind: str = "kick"
 
     @property
     def key(self) -> str:
-        return f"{self.match}:{self.frame}{':m' if self.mirrored else ''}"
+        return f"{self.match}:{self.frame}{':c' if self.kind == 'carry' else ''}{':m' if self.mirrored else ''}"
 
 
 @dataclass(frozen=True)
@@ -91,9 +97,30 @@ class Decision:
         return frozenset(self.ids)
 
 
-def moments(matches) -> list[Moment]:
+def carry_frames(controlled: np.ndarray, period: np.ndarray, kick: int, fps: float) -> list[int]:
+    """The ball-carry frames before the kick at frame ``kick`` (PRD §6.2): the carry is the run of frames up to the
+    kick in which the ball is under the kicker's control (``controlled``, same period); if it lasts at least
+    ``CARRY_MIN_S``, one frame every ``CARRY_STEP_S`` from its first touch to ``CARRY_END_S`` before the kick."""
+    start = kick
+    while start > 0 and controlled[start - 1] and period[start - 1] == period[kick]:
+        start -= 1
+    if (kick - start) / fps < CARRY_MIN_S:
+        return []
+    last = kick - int(round(CARRY_END_S * fps))
+    step = max(1, int(round(CARRY_STEP_S * fps)))
+    return list(range(start, last + 1, step))
+
+
+def ball_control(tr: td.Tracking, player: int) -> np.ndarray:
+    """Per frame, whether the ball is within ``CARRY_RADIUS`` metres of ``player`` (False where either is unknown)."""
+    gap = (tr.ball[:, :2] - tr.pos[:, player]) * metres_per_unit(tr)
+    dist = np.hypot(gap[:, 0], gap[:, 1])
+    return np.where(np.isfinite(dist), dist, np.inf) <= CARRY_RADIUS
+
+
+def moments(matches, carries: bool = True) -> list[Moment]:
     """Every kick of the oracle events (completed passes and clean interceptions) whose frame ``LEAD_S`` earlier is
-    in the same period with the kicker tracked."""
+    in the same period with the kicker tracked, and (``carries``) the ball-carry frames before each such kick."""
     out = []
     for e in load_events(matches):
         tr = track(e.rp.match_id)
@@ -101,6 +128,23 @@ def moments(matches) -> list[Moment]:
         if f < 0 or tr.period[f] != tr.period[e.rp.frame] or np.isnan(tr.pos[f, e.rp.passer, 0]):
             continue
         out.append(Moment(e.rp.match_id, int(f), int(e.rp.passer), int(e.rp.attack_sign)))
+        if carries:
+            control = ball_control(tr, e.rp.passer)
+            out += [Moment(e.rp.match_id, int(c), int(e.rp.passer), int(e.rp.attack_sign), kind="carry")
+                    for c in carry_frames(control, tr.period, e.rp.frame, tr.fps)]  # fmt: skip
+    return out
+
+
+def source_of(match: str) -> str:
+    return "idsse" if match in td.IDSSE_MATCHES else "skillcorner"
+
+
+def moment_counts(found: list[Moment]) -> dict[str, dict[str, int]]:
+    """Moments per source and per moment kind."""
+    out: dict[str, dict[str, int]] = {}
+    for m in found:
+        by_kind = out.setdefault(source_of(m.match), {"kick": 0, "carry": 0})
+        by_kind[m.kind] += 1
     return out
 
 
@@ -190,6 +234,7 @@ def render_row(d: Decision, layout: str, seed: int) -> dict:
         "match": d.moment.match,
         "frame": d.moment.frame,
         "mirrored": d.moment.mirrored,
+        "moment_kind": d.moment.kind,
         "layout": layout,
         "offside": d.offside,
         "speeds_hidden": d.perception.speeds_hidden,
@@ -252,6 +297,8 @@ def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, s
         "seed": seed,
         "matches": list(matches),
         "moments": len(picked),
+        "moments_by_source": moment_counts(picked),
+        "moments_found_by_source": moment_counts(found),
         "labelled": len(labelled),
         "kept": sum(r["kept"] for r in results),
         "kinds": {k: sum(r.get("kind") == k for r in results) for k in ("trap", "safe", "neither")},
