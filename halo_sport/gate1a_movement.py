@@ -34,9 +34,11 @@ from halo_sport import gate1a_bars as bars
 from halo_sport import oracle
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc, brier, scene_pass_p, usable
+from halo_sport.causal_tags import perceived_scene
 from halo_sport.decision import (
     DEFENDERS,
     Frame,
+    Perception,
     PerceptionConstants,
     movement_draw,
     perceive,
@@ -61,7 +63,8 @@ from halo_sport.kscev import (
 )
 from halo_sport.lookahead import FITTED as LOOKAHEAD
 from halo_sport.movement import Draw, MovementModel, PassFutures
-from halo_sport.options import generate_options, option_count
+from halo_sport.options import decision_options as perceived_decision_options
+from halo_sport.options import generate_options
 from halo_sport.scene_future import ConstantVelocityFuture, FrameFuture, SceneFuture
 from halo_sport.validation_stats import Interval, auc_gain, brier_cut, paired_bootstrap, safe_auc, wilson
 
@@ -1080,9 +1083,14 @@ def decision_options(scene: Scene, k: int = bars.SPEED_OPTIONS) -> list[Option]:
     return generate_options(scene, k)[0]
 
 
-def sampled_decision_options(event: MovementEvent, scene: Scene) -> list[Option]:
-    """``decision_options`` cut to the decision's sampled count (``options.option_count``, 4 to 8)."""
-    return decision_options(scene, option_count(event.rp.match_id, event.rp.frame))
+def sampled_decision_options(event: MovementEvent, perception: Perception) -> list[Option]:
+    """The options of a labelled decision, as the dataset generator builds them: from the scene the passer perceives
+    (``causal_tags.perceived_scene``), never the true one, cut to the sampled count (``options.option_count``, 4 to
+    8) and in the shared seeded order (``options.shuffle_options``)."""
+    if not isinstance(perception, Perception):
+        raise TypeError("options come from the perception only: pass the decision's Perception, not a true Scene")
+    match_id, frame = event.rp.match_id, event.rp.frame
+    return perceived_decision_options(perceived_scene(perception), match_id, frame)[0]
 
 
 def _gk_index(team) -> int | None:
@@ -1171,11 +1179,11 @@ def _crn_job(args) -> tuple[float, float, bool] | None:
     q = build_query(event)
     engine = label_engine()
     label = resolve(label_spec) or engine_label
-    options = sampled_decision_options(event, q.scene)
-    if len(options) < 2:
-        return None
     consts = PerceptionConstants()
     perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
+    options = sampled_decision_options(event, perception)
+    if len(options) < 2:
+        return None
     shared = ev_samples(engine, perception, options, label, seed + 1, consts)
     independent = ev_samples(engine, perception, options, label, seed + 2, consts)
     select = ev_samples(engine, perception, options, label, seed + 3, consts)
@@ -1255,11 +1263,11 @@ def _noise_job(args) -> dict | None:
     event, seed = args
     q = build_query(event)
     engine = label_engine()
-    options = sampled_decision_options(event, q.scene)
-    if len(options) < 2:
-        return None
     consts = PerceptionConstants()
     perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
+    options = sampled_decision_options(event, perception)
+    if len(options) < 2:
+        return None
     if sum(p.team == DEFENDERS for p in perception.players) < 2:
         return None
     rng = np.random.default_rng(seed + 1)

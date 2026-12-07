@@ -10,8 +10,10 @@ import pytest
 
 from halo_sport import gate1a_bars as bars
 from halo_sport import gate1a_movement as g
+from halo_sport import options as opts
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
+from halo_sport.causal_tags import perceived_scene
 from halo_sport.event_trees import TreeConstants
 from halo_sport.fit_value_shape import load_value_shape
 from halo_sport.kscev import PITCH_X, PITCH_Y, Engine, EngineConstants, Scene, Team, under_pressure, with_constants
@@ -479,6 +481,59 @@ def test_decision_options_are_eight_generated_passes_far_from_goal(event):
     options = g.decision_options(scene)
     assert len(options) == bars.SPEED_OPTIONS  # 10 teammates, far from goal: no shot
     assert all(o.aim is not None for o in options)
+
+
+def test_shared_option_shuffle_is_seeded_and_moves_the_shot_off_slot_one():
+    consts = EngineConstants()
+    rng = np.random.default_rng(4)
+    pos = np.column_stack([rng.uniform(60, 100, 11), rng.uniform(5, 63, 11)])
+    pos[0] = (88.0, 34.0)
+    att = Team.build(pos, rng.normal(0, 4, (11, 2)), consts=consts)
+    scene = Scene(att, Team.build(rng.uniform(60, 104, (11, 2)), gk=0, consts=consts), 0)
+    slots = []
+    for frame in range(0, 4000, 20):
+        options, who = opts.decision_options(scene, "1874553", frame)
+        cut, cut_who = opts.generate_options(scene, opts.option_count("1874553", frame))
+        assert sorted(map(repr, options)) == sorted(map(repr, cut)) and sorted(who) == sorted(cut_who)
+        assert (options, who) == opts.decision_options(scene, "1874553", frame)  # seeded: every caller alike
+        assert all(o.aim is None for o, w in zip(options, who, strict=True) if w == opts.SHOT)
+        slots.append(who.index(opts.SHOT))
+    assert set(slots) == set(range(opts.MAX_OPTIONS))  # the shot takes every slot, not always the first
+    assert slots.count(0) < len(slots) / 3
+
+
+def _crn_options(monkeypatch, event, perception, query) -> list:
+    """The options ``_crn_job`` labels, for a fixed ``perception`` and true ``query`` (no labelling runs)."""
+    seen = []
+
+    def fake_ev(engine, perc, options, label, seed, consts):
+        seen.append(list(options))
+        return np.random.default_rng(seed).normal(size=(4, len(options)))
+
+    monkeypatch.setattr(g, "build_query", lambda e: query)
+    monkeypatch.setattr(g, "perceive", lambda frame, rng, consts=None: perception)
+    monkeypatch.setattr(g, "ev_samples", fake_ev)
+    assert g._crn_job((event, 7, None)) is not None
+    return seen[0]
+
+
+def test_check_8_options_come_from_the_perception_only(monkeypatch, event):
+    """A teammate's true position moves; the perception stays fixed: Check 8 labels the same options, those the
+    generator builds from the perceived scene in the shared seeded order."""
+    q = g.build_query(event)
+    perception = g.perceive(g.decision_frame(q), np.random.default_rng(0), g.PerceptionConstants())
+    att = q.scene.attackers
+    j = next(i for i in np.argsort(np.hypot(*(att.pos - q.scene.ball).T)) if i != q.scene.passer)
+    moved = att.pos.copy()
+    moved[j] += (6.0, -4.0)
+    q_moved = replace(q, scene=replace(q.scene, attackers=replace(att, pos=moved)))
+    assert g.decision_options(q.scene) != g.decision_options(q_moved.scene)  # the true scene would change them
+    got = _crn_options(monkeypatch, event, perception, q)
+    assert got == _crn_options(monkeypatch, event, perception, q_moved)
+    want, _ = opts.decision_options(perceived_scene(perception), event.rp.match_id, event.rp.frame)
+    assert got == want
+    with pytest.raises(TypeError):
+        g.sampled_decision_options(event, q.scene)
 
 
 def test_decision_frame_remembers_off_cone_keeper_and_defenders(monkeypatch):

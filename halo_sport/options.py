@@ -1,6 +1,9 @@
 """The option generator of PRD §6.2: candidate aim points and ball types for the player on the ball, cut to at most
 ``MAX_OPTIONS``. Decisions (Gate 1a checks 8 and 10) and the lookahead receiver use it alike; a decision keeps a
-count drawn from ``OPTION_COUNT_SHARES`` (4 to 8 options), the 8-option speed check excepted."""
+count drawn from ``OPTION_COUNT_SHARES`` (4 to 8 options), the 8-option speed check excepted.
+
+A labelled decision builds its options with ``decision_options`` from the scene the passer perceives (never the true
+scene) and lists them in a shuffled order seeded by the match and the frame, so no slot says what its option is."""
 
 from __future__ import annotations
 
@@ -78,3 +81,19 @@ def option_count(match_id: str, frame: int) -> int:
     frame, so every check and rerun cuts that decision alike."""
     rng = np.random.default_rng([zlib.crc32(match_id.encode()), frame])
     return int(rng.choice(np.arange(MIN_OPTIONS, MAX_OPTIONS + 1), p=OPTION_COUNT_SHARES))
+
+
+def shuffle_options(
+    options: list[Option], who: list[int], match_id: str, frame: int
+) -> tuple[list[Option], list[int]]:
+    """``options`` and ``who`` in one shared random order seeded by the match and the frame, so every check, the
+    generator and every rerun list that decision's options alike, and the shot is not always first."""
+    order = np.random.default_rng([zlib.crc32(match_id.encode()), frame, 1]).permutation(len(options))
+    return [options[i] for i in order], [who[i] for i in order]
+
+
+def decision_options(perceived: Scene, match_id: str, frame: int) -> tuple[list[Option], list[int]]:
+    """The options of one decision: ``generate_options`` on the ``perceived`` scene (the listed players at their shown
+    states, ``causal_tags.perceived_scene``), cut to ``option_count`` and shuffled by ``shuffle_options``."""
+    options, who = generate_options(perceived, option_count(match_id, frame))
+    return shuffle_options(options, who, match_id, frame)
