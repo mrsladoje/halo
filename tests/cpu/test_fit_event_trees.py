@@ -52,6 +52,19 @@ def test_a_ball_that_turns_at_the_defender_is_his_touch():
     assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 4.0) == 10
 
 
+def test_the_kick_itself_is_no_touch_of_a_defender_beside_the_passer():
+    """The ball rests by a defender and is kicked at frame 5: its velocity changes there, but no flight comes into
+    that change, so it is the pass, not his touch."""
+    t = np.arange(N) / FPS
+    ball = np.stack([np.where(t > 0.5, 41.0 + 12.0 * (t - 0.5), 41.0), np.full(N, GOAL_Y), np.zeros(N)], -1)
+    pos = np.zeros((N, 2, 2))
+    pos[:, 0] = (40.5, GOAL_Y)
+    pos[:, 1] = (41.5, GOAL_Y + 0.8)
+    tr = _track(ball, pos)
+    assert fet.velocity_change(tr, np.array([5]))[0] > 4.0
+    assert fet.first_touch(tr, 6, N - 1, 1, 1, EngineConstants(), 4.0) is None
+
+
 def test_a_turn_below_the_noise_threshold_is_no_touch():
     assert fet.first_touch(_pass(10), 1, N - 1, 1, 1, EngineConstants(), 100.0) is None
 
