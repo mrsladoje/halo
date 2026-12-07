@@ -207,20 +207,30 @@ def load_fitted_constants(path: Path = FITTED_CONSTANTS) -> EngineConstants:
 XT_SHAPE = (12, 8)
 
 
-def default_xt_grid() -> np.ndarray:
-    """A smooth placeholder xT grid (12 x 8, attacking +x) until the socceraction fit on Wyscout is committed."""
-    xs = (np.arange(XT_SHAPE[0]) + 0.5) * PITCH_X / XT_SHAPE[0]
-    ys = (np.arange(XT_SHAPE[1]) + 0.5) * PITCH_Y / XT_SHAPE[1]
-    gx, gy = np.meshgrid(xs, ys, indexing="ij")
-    dist = np.hypot(PITCH_X - gx, GOAL_Y - gy)
-    return 0.002 + 0.35 * np.exp(-dist / 9.0)
+XT_GRID_FILE = Path(__file__).parent / "fitted" / "xt_grid.json"
+
+
+@cache
+def _fitted_xt_values() -> tuple[float, ...]:
+    data = json.loads(XT_GRID_FILE.read_text())
+    grid = np.asarray(data["xt"], float)
+    if grid.shape != XT_SHAPE:
+        raise ValueError(
+            f"{XT_GRID_FILE.name} holds a {grid.shape} grid, expected {XT_SHAPE}; rerun halo_sport.xt_fit"
+        )
+    return tuple(grid.ravel())
+
+
+def fitted_xt_grid() -> np.ndarray:
+    """The xT grid (12 x 8, attacking +x) fitted on the calibration event files (``halo_sport.xt_fit``)."""
+    return np.array(_fitted_xt_values()).reshape(XT_SHAPE)
 
 
 @dataclass(frozen=True)
 class ValueModel:
     """xT grid and the per-cell normalizers ``Z_v`` and ``Z_c`` of the defence-shape terms."""
 
-    xt: np.ndarray = field(default_factory=default_xt_grid)
+    xt: np.ndarray = field(default_factory=fitted_xt_grid)
     z_v: np.ndarray = field(default_factory=lambda: np.full(XT_SHAPE, 2.34))
     z_c: np.ndarray = field(default_factory=lambda: np.full(XT_SHAPE, 2.34))
 

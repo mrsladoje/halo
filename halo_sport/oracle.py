@@ -7,7 +7,8 @@ counted from it, as the engine does today), constant velocity at the arrival tim
 every real turnover, ``OOP`` from the same three scenes at the true interception time and point. ``beta_v`` and
 ``beta_c`` are fitted per scene, then ``V`` and ``C`` are scored by AUC for an own (``V``) or opponent (``C``) shot
 within 10 s. **Go** for a term when the true-frame AUC beats the frame-at-the-pass AUC with a paired bootstrap 95% CI
-above 0. The two terms are decided separately; the rule is fixed here before any result.
+above 0; the bootstrap resamples whole matches. The two terms are decided separately. ``C`` also reports a secondary
+outcome, the opponent's xT gain within 10 s, by Harrell's C; it does not decide.
 
 Passes and turnovers: SkillCorner from its dynamic events (release ``frame_end``, reception or interception
 ``frame_start``); IDSSE from its event file, with the kick, arrival, and interception rows from the ball track
@@ -29,7 +30,6 @@ import numpy as np
 
 from halo_sport import ball_events as be
 from halo_sport import tracking_data as td
-from halo_sport.calibration import auc
 from halo_sport.kscev import (
     PITCH_X,
     PITCH_Y,
@@ -54,13 +54,17 @@ CONFIDENCE = 0.95
 SHOT_WINDOW_S = 10.0
 SEED = 20261206
 
-TAU_TOUCH = 0.4  # s, the receiver's first touch (PRD §6.1, DEFAULT)
 SCENES = ("frame", "constant_velocity", "true")
 # IDSSE: a kick is searched within this window of the event time; the ball then reaches a player within this time.
 KICK_SEARCH_S = be.LABEL_WINDOW
 MIN_FLIGHT_S = 0.12
 MAX_FLIGHT_S = 6.0
 FIELD_PLAYABLE_Z = 2.0
+
+
+def _say(text: str) -> None:
+    sys.stderr.write(f"{text}\n")
+    sys.stderr.flush()
 
 
 @dataclass(frozen=True)
@@ -237,8 +241,45 @@ def end_point(track: td.Tracking, s: Sample) -> np.ndarray:
     return np.clip((xy - centre) * s.sign + centre, (0.0, 0.0), (PITCH_X, PITCH_Y))
 
 
-def features(s: Sample, consts: EngineConstants, kin: dict) -> dict[str, float]:
-    """The count (``DB`` or ``OOP``) and, for a pass, ``PC_att`` from each of the three scenes."""
+_POSSESSION: dict[str, np.ndarray] = {}
+
+
+def possession_rows(s: Sample, track: td.Tracking) -> np.ndarray:
+    """Per tracking row, the team in possession: 0 home, 1 away, -1 none or unknown."""
+    if s.match_id not in _POSSESSION:
+        owner = np.full(len(track.period), -1, np.int8)
+        if s.source == "idsse":
+            poss = be.idsse_clock(s.match_id, track).possession
+            owner[poss == 1], owner[poss == 2] = 0, 1
+        else:
+            col = {pid: i for i, pid in enumerate(track.player_ids)}
+            for r in skillcorner_possessions(s.match_id):
+                if r["player_id"] in col:
+                    owner[int(r["frame_start"]) : int(r["frame_end"]) + 1] = track.team[col[r["player_id"]]]
+        _POSSESSION[s.match_id] = owner
+    return _POSSESSION[s.match_id]
+
+
+def opponent_xt_gain(s: Sample, track: td.Tracking, point: np.ndarray, model: ValueModel) -> float:
+    """The secondary ``C`` outcome: the opponent's highest xT at the ball while they hold it within
+    ``SHOT_WINDOW_S`` after the interception, minus their xT at the interception point."""
+    them = 1 - int(track.team[s.passer])
+    hi = min(s.end_row + round(SHOT_WINDOW_S * track.fps), len(track.period) - 1)
+    rows = np.arange(s.end_row, hi + 1)
+    rows = rows[(track.period[rows] == track.period[s.end_row]) & (possession_rows(s, track)[rows] == them)]
+    start = float(xt_opp_at(model.xt, point[0], point[1]))
+    ball = track.ball[rows, :2].astype(float)
+    ball = ball[np.isfinite(ball).all(axis=1)]
+    if len(ball) == 0:
+        return 0.0
+    centre = np.array([PITCH_X / 2, PITCH_Y / 2])
+    turned = (ball - centre) * s.sign + centre
+    return float(max(xt_opp_at(model.xt, turned[:, 0], turned[:, 1]).max() - start, 0.0))
+
+
+def features(s: Sample, consts: EngineConstants, kin: dict, model: ValueModel) -> dict[str, float]:
+    """The count (``DB`` or ``OOP``) and, for a pass, ``PC_att`` from each of the three scenes; for a turnover also
+    the opponent's xT gain."""
     track = load_track(s.source, s.match_id)
     point = end_point(track, s)
     t_end = (s.end_row - s.kick_row) / track.fps
@@ -253,18 +294,20 @@ def features(s: Sample, consts: EngineConstants, kin: dict) -> dict[str, float]:
     out = {"x": float(point[0]), "y": float(point[1]), "t_end": t_end}
     for name, scene in scenes.items():
         if s.kind == "pass":
-            budget = t_end if name == "frame" else TAU_TOUCH
+            budget = t_end if name == "frame" else consts.touch_time
             out[f"count_{name}"] = defenders_beaten(scene, point, budget, consts)
             out[f"pc_{name}"] = pitch_control_disc(scene, point, consts)
         else:
             out[f"count_{name}"] = attackers_out_of_position(scene, point, consts)
+    if s.kind == "turnover":
+        out["xt_gain"] = opponent_xt_gain(s, track, point, model)
     return out
 
 
 def _features_job(args) -> dict[str, float] | None:
-    s, consts, kin = args
+    s, consts, kin, model = args
     try:
-        return features(s, consts, kin)
+        return features(s, consts, kin, model)
     except (IndexError, ValueError):
         return None
 
@@ -289,27 +332,41 @@ def _log_likelihood(z: np.ndarray, y: np.ndarray) -> float:
     return float(np.sum(y * z - np.logaddexp(0.0, z)))
 
 
-def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> tuple[float, float]:
-    """Logistic regression ``logit P(y) = a + beta * centred + offset`` by Newton steps, each halved until the
-    likelihood rises; returns ``(a, beta)``."""
-    x = np.stack([np.ones_like(centred), centred], axis=1)
-    w = np.zeros(2)
-    best = _log_likelihood(offset, y)
+def fit_offset_logistic(
+    columns: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100, l2: float = 0.0
+) -> np.ndarray:
+    """Logistic regression ``logit P(y) = a + columns @ coef + offset`` by Newton steps, each halved until the
+    penalized likelihood rises; ``l2`` is a ridge penalty on ``coef`` (not on ``a``). Returns ``[a, *coef]``."""
+    x = np.column_stack([np.ones(len(y)), np.asarray(columns, float).reshape(len(y), -1)])
+    w = np.zeros(x.shape[1])
+    ridge = np.full(x.shape[1], l2)
+    ridge[0] = 0.0
+
+    def objective(v: np.ndarray) -> float:
+        return _log_likelihood(x @ v + offset, y) - 0.5 * float(ridge @ (v * v))
+
+    best = objective(w)
     for _ in range(iters):
         z = x @ w + offset
         p = np.exp(-np.logaddexp(0.0, -z))
-        grad = x.T @ (y - p)
-        hess = (x * (p * (1 - p))[:, None]).T @ x + 1e-9 * np.eye(2)
+        grad = x.T @ (y - p) - ridge * w
+        hess = (x * (p * (1 - p))[:, None]).T @ x + np.diag(ridge) + 1e-9 * np.eye(x.shape[1])
         step = np.linalg.solve(hess, grad)
         for _ in range(40):
-            got = _log_likelihood(x @ (w + step) + offset, y)
+            got = objective(w + step)
             if got >= best - 1e-12:
                 break
             step = step / 2
         w, best = w + step, max(best, got)
         if np.abs(step).max() < 1e-10:
             break
-    return float(w[0]), float(w[1])
+    return w
+
+
+def fit_beta(centred: np.ndarray, offset: np.ndarray, y: np.ndarray, iters: int = 100) -> tuple[float, float]:
+    """``fit_offset_logistic`` with one column; returns ``(a, beta)``."""
+    a, beta = fit_offset_logistic(centred[:, None], offset, y, iters)
+    return float(a), float(beta)
 
 
 def scores(kind: str, feats: dict[str, np.ndarray], scene: str, y: np.ndarray, model: ValueModel, cap: float):
@@ -328,39 +385,183 @@ def scores(kind: str, feats: dict[str, np.ndarray], scene: str, y: np.ndarray, m
     return beta, np.minimum(cap, 100 * base * np.exp(beta * count) / z[ix, iy])
 
 
-def paired_bootstrap(a: np.ndarray, b: np.ndarray, y: np.ndarray, draws: int, seed: int) -> np.ndarray:
-    """``AUC(a) - AUC(b)`` on ``draws`` resamples of the events, the same resample for both."""
+def fast_auc(score: np.ndarray, y: np.ndarray) -> float:
+    """AUC by the rank-sum formula with average ranks for ties (``calibration.auc``, vectorized for the bootstrap)."""
+    _, inverse, counts = np.unique(score, return_inverse=True, return_counts=True)
+    ends = np.cumsum(counts)
+    ranks = (ends - (counts - 1) / 2)[inverse]
+    n_pos = int(y.sum())
+    return float((ranks[y].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * (len(y) - n_pos)))
+
+
+def concordance(score: np.ndarray, outcome: np.ndarray) -> float:
+    """The share of event pairs with different outcomes that ``score`` orders the same way (ties count half): AUC for
+    a binary outcome, Harrell's C for a continuous one."""
+    o = np.asarray(outcome, float)
+    sc = np.asarray(score, float)
+    if set(np.unique(o)) <= {0.0, 1.0}:
+        return fast_auc(sc, o.astype(bool))
+    d_o = np.sign(o[:, None] - o[None])
+    d_s = np.sign(sc[:, None] - sc[None])
+    pairs = d_o != 0
+    return float(((d_o * d_s > 0) + 0.5 * (d_s == 0))[pairs].sum() / pairs.sum())
+
+
+def cluster_bootstrap(
+    a: np.ndarray, b: np.ndarray, outcome: np.ndarray, groups: np.ndarray, draws: int, seed: int
+) -> np.ndarray:
+    """``concordance(a) - concordance(b)`` on ``draws`` resamples of whole groups (matches), the same for both."""
     rng = np.random.default_rng(seed)
-    out = np.empty(draws)
-    n = len(y)
+    names = np.unique(groups)
+    members = [np.flatnonzero(groups == g) for g in names]
+    out = np.full(draws, np.nan)
     for i in range(draws):
-        idx = rng.integers(0, n, n)
-        if y[idx].all() or not y[idx].any():
-            out[i] = np.nan
+        idx = np.concatenate([members[k] for k in rng.integers(0, len(names), len(names))])
+        if np.unique(outcome[idx]).size < 2:
             continue
-        out[i] = auc(a[idx], y[idx]) - auc(b[idx], y[idx])
+        out[i] = concordance(a[idx], outcome[idx]) - concordance(b[idx], outcome[idx])
     return out[np.isfinite(out)]
 
 
-def decide(kind: str, feats: dict[str, np.ndarray], y: np.ndarray, model: ValueModel, cap: float) -> dict:
-    """The oracle result of one term: ``beta`` and AUC per scene, the paired CIs against the frame, and go/no-go."""
-    fitted = {name: scores(kind, feats, name, y, model, cap) for name in SCENES}
-    result = {
-        "events": int(len(y)),
-        "shots": int(y.sum()),
-        "beta": {name: fitted[name][0] for name in SCENES},
-        "auc": {name: auc(fitted[name][1], y) for name in SCENES},
-    }
+def compare(
+    scored: dict[str, np.ndarray], outcome: np.ndarray, groups: np.ndarray, draws: int = BOOTSTRAP_DRAWS
+) -> dict:
+    """Concordance per scene, and each scene's gain over the frame at the pass with its cluster-bootstrap CI."""
+    result = {"concordance": {name: concordance(scored[name], outcome) for name in SCENES}}
     lo_q, hi_q = (1 - CONFIDENCE) / 2, 1 - (1 - CONFIDENCE) / 2
     for name in ("true", "constant_velocity"):
-        diff = paired_bootstrap(fitted[name][1], fitted["frame"][1], y, BOOTSTRAP_DRAWS, SEED)
+        diff = cluster_bootstrap(scored[name], scored["frame"], outcome, groups, draws, SEED)
         result[f"gain_{name}"] = {
-            "auc_gain": result["auc"][name] - result["auc"]["frame"],
+            "gain": result["concordance"][name] - result["concordance"]["frame"],
             "ci": [float(np.quantile(diff, lo_q)), float(np.quantile(diff, hi_q))],
             "draws": int(len(diff)),
         }
-    result["go"] = bool(result["gain_true"]["ci"][0] > 0)
     return result
+
+
+def decide(
+    kind: str,
+    feats: dict[str, np.ndarray],
+    y: np.ndarray,
+    groups: np.ndarray,
+    model: ValueModel,
+    cap: float,
+    secondary: np.ndarray | None = None,
+    draws: int = BOOTSTRAP_DRAWS,
+) -> dict:
+    """The oracle result of one term: ``beta`` per scene, AUC per scene for the shot outcome, the cluster-bootstrap
+    CIs against the frame, and go/no-go. ``secondary`` (a continuous outcome) is scored with the same ``beta`` and
+    reported only."""
+    fitted = {name: scores(kind, feats, name, y, model, cap) for name in SCENES}
+    scored = {name: fitted[name][1] for name in SCENES}
+    result = {"events": int(len(y)), "shots": int(y.sum()), "matches": int(np.unique(groups).size),
+              "beta": {name: fitted[name][0] for name in SCENES}, "primary": compare(scored, y, groups, draws)}  # fmt: skip
+    result["go"] = bool(result["primary"]["gain_true"]["ci"][0] > 0)
+    if secondary is not None:
+        result["secondary"] = compare(scored, secondary, groups, draws)
+    return result
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Fitted value shapes (analysis on the saved oracle tables)
+# --------------------------------------------------------------------------------------------------------------------
+
+# Each shape: the scenes whose features enter one joint fit, with xT (or xT_opp) as a fixed offset.
+SHAPES = {
+    "frame": ("frame",),
+    "constant_velocity": ("constant_velocity",),
+    "true": ("true",),
+    "frame+constant_velocity": ("frame", "constant_velocity"),
+    "frame+true": ("frame", "true"),
+}
+
+
+def shape_columns(kind: str, feats: dict[str, np.ndarray], scenes: tuple[str, ...]) -> tuple[np.ndarray, list[str]]:
+    """Free covariates of a shape: per scene ``ln PC_att`` (passes only) and the count minus its xT-cell mean."""
+    x, y = (feats["x"], feats["y"]) if kind == "pass" else (PITCH_X - feats["x"], PITCH_Y - feats["y"])
+    cols, names = [], []
+    for scene in scenes:
+        if kind == "pass":
+            cols.append(np.log(np.clip(feats[f"pc_{scene}"], 1e-6, 1.0)))
+            names.append(f"gamma_{scene}")
+        count = feats[f"count_{scene}"].astype(float)
+        cols.append(count - cell_mean(x, y, count))
+        names.append(f"beta_{scene}")
+    return np.column_stack(cols), names
+
+
+def xt_offset(kind: str, feats: dict[str, np.ndarray], model: ValueModel) -> np.ndarray:
+    base = xt_at(model.xt, feats["x"], feats["y"]) if kind == "pass" else xt_opp_at(model.xt, feats["x"], feats["y"])
+    return np.log(np.maximum(base, 1e-9))
+
+
+def shape_scores(
+    kind: str, feats: dict[str, np.ndarray], scenes: tuple[str, ...], y: np.ndarray, groups: np.ndarray, model
+) -> tuple[dict[str, float], np.ndarray, np.ndarray]:
+    """The fitted coefficients, the in-sample logit, and the leave-one-match-out logit (each match scored by a fit on
+    the other matches)."""
+    cols, names = shape_columns(kind, feats, scenes)
+    offset = xt_offset(kind, feats, model)
+    yf = y.astype(float)
+    w = fit_offset_logistic(cols, offset, yf)
+    inside = w[0] + cols @ w[1:] + offset
+    held = np.empty(len(y))
+    for g in np.unique(groups):
+        test = groups == g
+        wg = fit_offset_logistic(cols[~test], offset[~test], yf[~test])
+        held[test] = wg[0] + cols[test] @ wg[1:] + offset[test]
+    return dict(zip(names, (float(v) for v in w[1:]), strict=True)), inside, held
+
+
+def _gain(a: np.ndarray, b: np.ndarray, y: np.ndarray, groups: np.ndarray, draws: int) -> dict:
+    diff = cluster_bootstrap(a, b, y, groups, draws, SEED)
+    lo_q, hi_q = (1 - CONFIDENCE) / 2, 1 - (1 - CONFIDENCE) / 2
+    return {"gain": concordance(a, y) - concordance(b, y),
+            "ci": [float(np.quantile(diff, lo_q)), float(np.quantile(diff, hi_q))]}  # fmt: skip
+
+
+def shape_report(
+    kind: str, feats: dict[str, np.ndarray], y: np.ndarray, groups: np.ndarray, model, draws: int = BOOTSTRAP_DRAWS
+) -> dict:
+    """Per shape: coefficients, concordance in-sample and leave-one-match-out, the gain over xT alone with its
+    cluster-bootstrap CI; then the PRD oracle rule (true against frame) on the free shape, both ways."""
+    xt_only = xt_offset(kind, feats, model)
+    out = {"xt_only": concordance(xt_only, y), "shapes": {}}
+    fitted = {}
+    for name, scenes in SHAPES.items():
+        coef, inside, held = shape_scores(kind, feats, scenes, y, groups, model)
+        fitted[name] = (inside, held)
+        out["shapes"][name] = {
+            "coef": coef,
+            "concordance": concordance(inside, y),
+            "concordance_held_out_match": concordance(held, y),
+            "gain_over_xt": _gain(inside, xt_only, y, groups, draws),
+            "gain_over_xt_held_out_match": _gain(held, xt_only, y, groups, draws),
+        }
+    rule = {}
+    for way, k in (("in_sample", 0), ("held_out_match", 1)):
+        g = _gain(fitted["true"][k], fitted["frame"][k], y, groups, draws)
+        rule[way] = {**g, "go": bool(g["ci"][0] > 0)}
+    out["oracle_rule_free_shape"] = rule
+    out["any_shape_beats_xt"] = {
+        way: sorted(n for n, r in out["shapes"].items() if r[key]["ci"][0] > 0)
+        for way, key in (("in_sample", "gain_over_xt"), ("held_out_match", "gain_over_xt_held_out_match"))
+    }
+    return out
+
+
+def run_shapes(out_dir: Path) -> dict:
+    """``shape_report`` for ``V`` and ``C`` from the tables a full oracle run saved."""
+    model = ValueModel()
+    report = {}
+    for term, kind in (("V", "pass"), ("C", "turnover")):
+        with np.load(out_dir / f"oracle_{term}.npz") as z:
+            feats = {k: z[k] for k in z.files if k not in ("shot", "match")}
+            y, groups = z["shot"].astype(bool), z["match"]
+        report[term] = shape_report(kind, feats, y, groups, model)
+        _say(f"{term} shapes: {json.dumps(report[term])}")
+    (out_dir / "value_shapes.json").write_text(json.dumps(report, indent=1))
+    return report
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -404,11 +605,6 @@ def measure_corner_goal_rate() -> dict:
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def _say(text: str) -> None:
-    sys.stderr.write(f"{text}\n")
-    sys.stderr.flush()
-
-
 def calibration_matches() -> list[tuple[str, str]]:
     return [("idsse", m) for m in td.IDSSE_MATCHES] + [("skillcorner", m) for m in td.SC_CALIBRATION]
 
@@ -430,7 +626,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", type=Path, default=td.CACHE / "oracle")
+    ap.add_argument("--shapes-only", action="store_true", help="fit the value shapes on the saved tables only")
     args = ap.parse_args()
+    if args.shapes_only:
+        run_shapes(args.out)
+        return
     args.out.mkdir(parents=True, exist_ok=True)
     consts, kin = fitted_engine()
     model = ValueModel()
@@ -448,7 +648,7 @@ def main() -> None:
 
     jobs = sorted(samples, key=lambda s: s.match_id)
     with ProcessPoolExecutor(args.workers) as ex:
-        feats = list(ex.map(_features_job, [(s, consts, kin) for s in jobs], chunksize=64))
+        feats = list(ex.map(_features_job, [(s, consts, kin, model) for s in jobs], chunksize=64))
     keep = [i for i, f in enumerate(feats) if f is not None]
     log["feature_failures"] = len(jobs) - len(keep)
     results = {}
@@ -456,16 +656,18 @@ def main() -> None:
         rows = [i for i in keep if jobs[i].kind == kind]
         table = {k: np.array([feats[i][k] for i in rows]) for k in feats[rows[0]]}
         y = np.array([jobs[i].shot for i in rows])
-        np.savez_compressed(args.out / f"oracle_{term}.npz", shot=y, **table,
-                            match=np.array([jobs[i].match_id for i in rows]))  # fmt: skip
-        results[term] = decide(kind, table, y, model, consts.value_cap)
+        groups = np.array([jobs[i].match_id for i in rows])
+        np.savez_compressed(args.out / f"oracle_{term}.npz", shot=y, match=groups, **table)
+        results[term] = decide(kind, table, y, groups, model, consts.value_cap, table.get("xt_gain"))
         results[term]["by_source"] = dict(Counter(jobs[i].source for i in rows))
         _say(f"{term}: {json.dumps(results[term])}")
     log["results"] = results
     log["corner_goal_rate"] = measure_corner_goal_rate()
     _say(f"corner_goal_rate: {json.dumps({k: v for k, v in log['corner_goal_rate'].items() if k != 'per_match'})}")
     log["rule"] = {"bootstrap_draws": BOOTSTRAP_DRAWS, "confidence": CONFIDENCE, "shot_window_s": SHOT_WINDOW_S,
-                   "go": "true-frame AUC minus frame-at-the-pass AUC, paired bootstrap CI lower bound > 0"}  # fmt: skip
+                   "bootstrap": "whole matches resampled (cluster bootstrap)",
+                   "go": "true-frame AUC minus frame-at-the-pass AUC, bootstrap CI lower bound > 0",
+                   "secondary_C": "opponent xT gain within 10 s, Harrell's C, reported only"}  # fmt: skip
     (args.out / "oracle.json").write_text(json.dumps(log, indent=1))
     (args.out / "samples.json").write_text(json.dumps([asdict(s) for s in jobs]))
 
