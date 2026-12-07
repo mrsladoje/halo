@@ -249,11 +249,16 @@ def fitted_engine() -> Engine:
 _LABEL_ENGINE: list[Engine] = []
 
 
+# The label engine has no ``futures`` provider: its ``V`` and ``C`` read the frame at the pass, so its value shape is
+# the one fitted on that scene source (PRD: normalize with the same scene source as the labels).
+LABEL_SCENE_SOURCE = "frame"
+
+
 def label_engine() -> Engine:
-    """The full label engine: fitted constants, the learned value shape, the event trees with their fitted
-    constants."""
+    """The full label engine: fitted constants, the ``LABEL_SCENE_SOURCE`` value shape (coefficients and both
+    normalization grids), the event trees with their fitted constants."""
     if not _LABEL_ENGINE:
-        model, betas = load_value_shape("learned")
+        model, betas = load_value_shape(LABEL_SCENE_SOURCE)
         consts = replace(load_fitted_constants(), **betas)
         _LABEL_ENGINE.append(tree_engine(consts, model, TreeConstants.fitted()))
     return _LABEL_ENGINE[0]

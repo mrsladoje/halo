@@ -13,6 +13,7 @@ from halo_sport import gate1a_movement as g
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
 from halo_sport.event_trees import TreeConstants
+from halo_sport.fit_value_shape import load_value_shape
 from halo_sport.kscev import PITCH_X, PITCH_Y, Engine, EngineConstants, Scene, Team, under_pressure, with_constants
 from halo_sport.validation_stats import auc_gain, paired_bootstrap, safe_auc, wilson
 
@@ -589,6 +590,20 @@ def test_label_engine_uses_the_fitted_tree_constants(monkeypatch):
     assert tc == TreeConstants.fitted()
     assert tc != TreeConstants()
     assert tc.clearance is not None
+
+
+def test_label_engine_uses_the_frame_value_shape(monkeypatch):
+    """The label engine has no future provider, so its value model and betas are the "frame" source's."""
+    monkeypatch.setattr(g, "_LABEL_ENGINE", [])
+    engine = g.label_engine()
+    assert engine.futures is None
+    model, betas = load_value_shape("frame")
+    learned, learned_betas = load_value_shape("learned")
+    assert np.array_equal(engine.model.z_v, model.z_v)
+    assert np.array_equal(engine.model.z_c, model.z_c)
+    assert engine.consts.beta_v == betas["beta_v"]
+    assert engine.consts.beta_c == betas["beta_c"]
+    assert not np.array_equal(model.z_v, learned.z_v) or betas != learned_betas  # the test can tell the sources apart
 
 
 def test_inner_matches_are_calibration_matches_and_scopes_never_hold_held_out_ones():
