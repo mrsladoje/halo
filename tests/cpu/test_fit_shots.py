@@ -1,6 +1,7 @@
 """The PRD shot check: the likelihood, the penalty rule and the distance bands on hand-built inputs, and the sanity
 curve of the fitted shot model."""
 
+import json
 import math
 from dataclasses import replace
 from types import SimpleNamespace
@@ -9,7 +10,17 @@ import numpy as np
 import pytest
 
 from halo_sport import fit_shots as fs
-from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, EngineConstants, Option, Scene, Team, load_fitted_constants
+from halo_sport.kscev import (
+    GOAL_Y,
+    PITCH_X,
+    Engine,
+    EngineConstants,
+    Option,
+    Scene,
+    Team,
+    fitted_constants,
+    load_fitted_constants,
+)
 
 
 def _shot(outcome: str, goal: bool) -> fs.RealShot:
@@ -74,7 +85,8 @@ def test_every_fit_starts_from_the_default_constants(monkeypatch, tmp_path):
     monkeypatch.setattr(fs, "counts", lambda data: {})
     monkeypatch.setattr(fs, "references", lambda data: {})
     monkeypatch.setattr(fs, "report", lambda *a, **k: {})
-    monkeypatch.setattr(fs, "write_fit", lambda consts: None)
+    monkeypatch.setattr(fs, "write_fit", lambda consts, provenance=None: None)
+    monkeypatch.setattr(fs, "shot_provenance", lambda data, args: {})
 
     def nested(start, data, pool, sweeps, folds):
         starts.append(start)
@@ -91,6 +103,26 @@ def test_every_fit_starts_from_the_default_constants(monkeypatch, tmp_path):
     assert len(starts) == 2
     for start in starts:
         assert all(getattr(start, k) == getattr(defaults, k) for k in (*fs.FIT_GRID, "shot_p_map"))
+
+
+def test_the_shot_fit_writes_its_provenance_beside_the_constants(monkeypatch, tmp_path):
+    """The written fit names its matches, its run, its code revision and the hashes of its inputs and code; the
+    loader still reads the shot constants."""
+    path = tmp_path / "constants.json"
+    path.write_text(fs.FITTED.read_text())
+    monkeypatch.setattr(fs, "FITTED", path)
+    shot = _shot("goal", True)
+    data = fs.ShotSet([replace(shot, match_id="J03WMX"), replace(shot, match_id="1874553", header=True)], [], {})
+    prov = fs.shot_provenance(data, {"sweeps": "2"})
+    assert prov["matches"] == ["1874553", "J03WMX"] and prov["shots"] == 2 and prov["foot_shots"] == 1
+    assert prov["args"] == {"sweeps": "2"} and prov["revision"]
+    assert (
+        set(prov["sha256"]["code"]) == set(fs.SHOT_CODE) and "constants.json without shot" in prov["sha256"]["inputs"]
+    )
+    fs.write_fit(replace(EngineConstants(), keeper_dive_reach=2.4), prov)
+    written = json.loads(path.read_text())
+    assert written["shot_provenance"] == prov
+    assert fitted_constants(written).keeper_dive_reach == 2.4
 
 
 def test_the_constant_search_refuses_a_curve_the_engine_tests_reject(monkeypatch):

@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
+import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, replace
@@ -184,7 +186,7 @@ def load_shots() -> ShotSet:
         tr = track(m)
         for shot in read(m, tr):
             why = None
-            if np.isnan(tr.pos[shot.frame, shot.shooter, 0]):
+            if not tr.present(shot.frame)[shot.shooter]:
                 why = "shooter_not_tracked"
             else:
                 scene = shot_scene(shot, consts, kin)
@@ -508,10 +510,59 @@ def nested_score(start: EngineConstants, data: ShotSet, pool, sweeps: int, folds
             "brier_minus_baseline": diff.as_list()}  # fmt: skip
 
 
-def write_fit(consts: EngineConstants) -> None:
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _revision() -> str:
+    """The checkout's commit, with ``-dirty`` when a file of ``SHOT_CODE`` differs from it."""
+    root = Path(__file__).resolve().parent.parent
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
+        names = [f"halo_sport/{n}" for n in SHOT_CODE]
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no", "--", *names], cwd=root,
+                               capture_output=True, text=True, check=True)  # fmt: skip
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return head.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "")
+
+
+# The code the shot fit runs: the engine, the shot reader and the scenes.
+SHOT_CODE = ("kscev.py", "event_trees.py", "fit_shots.py", "fit_event_trees.py", "event_shares.py",
+             "tracking_data.py", "calibration.py")  # fmt: skip
+
+
+def shot_provenance(data: ShotSet, args: dict) -> dict:
+    """What the shot fit read and ran: the matches, the shot counts, the run's arguments, the code revision and the
+    SHA-256 of each match's tracking cache, of the rest of ``constants.json`` (pass fit and group kinematics) and of
+    the code (``SHOT_CODE``)."""
+    here = Path(__file__).parent
+    matches = sorted({s.match_id for s in data.shots})
+    inputs = {}
+    for m in matches:
+        name = f"idsse_{m}.npz" if m in td.IDSSE_MATCHES else f"skillcorner_{m}_{PITCH_X:g}x{td.PITCH_Y:g}.npz"
+        if (td.CACHE / name).exists():
+            inputs[name] = _sha256(td.CACHE / name)
+    # The pass fit and group kinematics the scenes use: constants.json without the shot fit this run writes.
+    rest = {k: v for k, v in json.loads(FITTED.read_text()).items() if k not in ("shot", "shot_provenance")}
+    inputs["constants.json without shot"] = hashlib.sha256(json.dumps(rest, sort_keys=True).encode()).hexdigest()
+    return {
+        "matches": matches,
+        "shots": len(data.shots),
+        "foot_shots": sum(not s.header for s in data.shots),
+        "args": args,
+        "revision": _revision(),
+        "sha256": {"inputs": inputs, "code": {n: _sha256(here / n) for n in SHOT_CODE}},
+    }
+
+
+def write_fit(consts: EngineConstants, provenance: dict | None = None) -> None:
+    """Write the shot constants under ``shot`` and, given, their ``provenance`` under ``shot_provenance``."""
     fitted = json.loads(FITTED.read_text())
     fitted["shot"] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in asdict(consts).items()
                       if k in (*FIT_GRID, "shot_p_map")}  # fmt: skip
+    if provenance is not None:
+        fitted["shot_provenance"] = provenance
     FITTED.write_text(json.dumps(fitted, indent=1) + "\n")
 
 
@@ -540,7 +591,7 @@ def main(argv=None) -> None:
             result["trace"] = trace
             result["fitted_no_map"] = report("fitted, no map", replace(final, shot_p_map=(1.0, 1.0, 0.0)), data, pool)
             result["fitted"] = report("fitted", final, data, pool)
-            write_fit(final)
+            write_fit(final, shot_provenance(data, {k: str(v) for k, v in vars(args).items()}))
             _say(f"map {final.shot_p_map}; wrote the shot fit to {FITTED}")
     (args.out / "shot_check.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
     _say(f"wrote {args.out / 'shot_check.json'}")
