@@ -88,11 +88,11 @@ def test_every_fit_starts_from_the_default_constants(monkeypatch, tmp_path):
     monkeypatch.setattr(fs, "write_fit", lambda consts, provenance=None: None)
     monkeypatch.setattr(fs, "shot_provenance", lambda data, args: {})
 
-    def nested(start, data, pool, sweeps, folds):
+    def nested(start, data, pool, sweeps, folds, **kw):
         starts.append(start)
         return {"foot": {"brier": [0.0], "auc": [0.5]}, "baseline": {"brier": [0.0]}, "brier_minus_baseline": [0.0]}
 
-    def model(start, data, pool, sweeps):
+    def model(start, data, pool, sweeps, **kw):
         starts.append(start)
         return start, []
 
@@ -146,7 +146,7 @@ def test_the_nested_score_sets_each_fold_against_its_own_training_goal_rate(monk
     data = fs.ShotSet(shots, [m for m in matches for _ in goals[m]], {})
     fitted_on = []
 
-    def model(start, sub, pool, sweeps):
+    def model(start, sub, pool, sweeps, **kw):
         fitted_on.append({s.match_id for s in sub.shots})
         return start, []
 
@@ -179,6 +179,25 @@ def test_the_sanity_bounds_are_read_on_the_monotone_map_the_fit_keeps(monkeypatc
     monkeypatch.setattr(fs, "passes_sanity", lambda consts: False)
     with pytest.raises(ValueError, match="sanity bounds"):
         fs.calibrate(raw, y, EngineConstants())
+
+
+def test_the_shot_fit_keeps_the_best_of_several_search_starts(monkeypatch):
+    """The search runs from the defaults and from seeded grid points and keeps the lowest objective, so one local
+    optimum from the defaults does not stand when another start beats it."""
+    monkeypatch.setattr(fs, "FIT_GRID", {"shot_spread_base": (0.1, 0.3, 0.6, 1.0)})
+    monkeypatch.setattr(fs, "fit_constants", lambda start, data, pool, sweeps: (start, []))  # stays where it starts
+    monkeypatch.setattr(fs, "fit_objective", lambda c, data, pool: abs(c.shot_spread_base - 0.3))
+    monkeypatch.setattr(fs, "outcome_probs", lambda c, scenes, pool: np.zeros((len(scenes), 4)))
+    monkeypatch.setattr(fs, "calibrate", lambda raw, y, c: (1.0, 1.0, 0.0))
+    data = fs.ShotSet([_shot("unknown", False)], [None], {})
+    start = replace(EngineConstants(), shot_spread_base=2.0)
+    starts = fs.search_starts(start, 8)
+    assert starts[0] == start and starts == fs.search_starts(start, 8)
+    assert {s.shot_spread_base for s in starts[1:]} <= {0.1, 0.3, 0.6, 1.0}
+    best, _ = fs.fit_shot_model(start, data, None, 1, starts=1)
+    assert best.shot_spread_base == 2.0
+    best, _ = fs.fit_shot_model(start, data, None, 1, starts=8)
+    assert best.shot_spread_base == min((s.shot_spread_base for s in starts), key=lambda v: abs(v - 0.3))
 
 
 def test_a_coordinate_with_no_feasible_value_keeps_its_value(monkeypatch):

@@ -73,6 +73,11 @@ IDSSE_OUTCOME = {
 }
 # The likelihood floor of one outcome.
 PROB_FLOOR = 1e-4
+# Starts of the coordinate search: the default constants, then seeded random points of ``FIT_GRID``. One search from
+# the defaults alone stops in a local optimum (on the goal-parallel save plane it ended at a likelihood the previous
+# fit's constants beat).
+SEARCH_STARTS = 8
+SEARCH_SEED = 0
 FIT_GRID = {
     "keeper_timing_scale": (0.25, 0.35, 0.5, 0.65, 0.75),
     "keeper_beyond_speed": (2.5, 3.5, 4.5, 5.5),
@@ -251,6 +256,33 @@ def shot_nll(probs: np.ndarray, shots: list[RealShot]) -> float:
     return total / len(shots)
 
 
+def _foot(data: ShotSet) -> tuple[list[Scene], list[RealShot]]:
+    foot = [i for i, s in enumerate(data.shots) if not s.header]
+    return [data.scenes[i] for i in foot], [data.shots[i] for i in foot]
+
+
+def fit_objective(consts: EngineConstants, data: ShotSet, pool: ProcessPoolExecutor | None) -> float:
+    """What the constant search minimizes: the foot shots' ``shot_nll``; infinite where the dive starts before the
+    reaction and side step end, or ``has_sanity_shape`` or ``has_sanity_map`` fails."""
+    if consts.keeper_dive_time < consts.keeper_reaction + consts.keeper_step_time:
+        return math.inf
+    if not has_sanity_shape(consts):
+        return math.inf
+    scenes, shots = _foot(data)
+    probs = outcome_probs(consts, scenes, pool)
+    ok = has_sanity_map(consts, probs[:, 0], np.array([s.goal for s in shots], float))
+    return shot_nll(probs, shots) if ok else math.inf
+
+
+def search_starts(base: EngineConstants, n: int, seed: int = SEARCH_SEED) -> list[EngineConstants]:
+    """``base``, then ``n - 1`` seeded random points of ``FIT_GRID`` (the other constants from ``base``)."""
+    rng = np.random.default_rng(seed)
+    out = [base]
+    for _ in range(n - 1):
+        out.append(replace(base, **{k: v[int(rng.integers(len(v)))] for k, v in FIT_GRID.items()}))
+    return out
+
+
 def fit_constants(
     base: EngineConstants, data: ShotSet, pool: ProcessPoolExecutor | None, sweeps: int
 ) -> tuple[EngineConstants, list]:
@@ -258,23 +290,14 @@ def fit_constants(
     ``has_sanity_shape`` and whose calibration map keeps every sanity bound (``has_sanity_map``); a coordinate with no
     such value keeps its value. Returns the best
     constants and the trace ``(name, value, nll)`` of every point tried."""
-    foot = [i for i, s in enumerate(data.shots) if not s.header]
-    scenes = [data.scenes[i] for i in foot]
-    shots = [data.shots[i] for i in foot]
     seen: dict[tuple, float] = {}
     trace = []
 
     def score(consts: EngineConstants) -> float:
         # The dive starts after the reaction and the side step; no fit may break the PRD shape of the sanity curve.
-        if consts.keeper_dive_time < consts.keeper_reaction + consts.keeper_step_time:
-            return math.inf
-        if not has_sanity_shape(consts):
-            return math.inf
         key = tuple(getattr(consts, k) for k in FIT_GRID)
         if key not in seen:
-            probs = outcome_probs(consts, scenes, pool)
-            ok = has_sanity_map(consts, probs[:, 0], np.array([s.goal for s in shots], float))
-            seen[key] = shot_nll(probs, shots) if ok else math.inf
+            seen[key] = fit_objective(consts, data, pool)
         return seen[key]
 
     best = base
@@ -474,17 +497,30 @@ def _subset(data: ShotSet, rows: np.ndarray) -> ShotSet:
     return ShotSet([data.shots[i] for i in rows], [data.scenes[i] for i in rows], data.dropped)
 
 
-def fit_shot_model(start: EngineConstants, data: ShotSet, pool, sweeps: int) -> tuple[EngineConstants, list]:
-    """The whole shot fit on ``data``: the constants by coordinate search from ``start`` (identity map), then the
-    map on its foot shots. Returns the constants with the map and the search trace."""
-    fitted, trace = fit_constants(replace(start, shot_p_map=(1.0, 1.0, 0.0)), data, pool, sweeps)
+def fit_shot_model(
+    start: EngineConstants, data: ShotSet, pool, sweeps: int, starts: int = SEARCH_STARTS
+) -> tuple[EngineConstants, list]:
+    """The whole shot fit on ``data``: the constants by coordinate search from each of ``search_starts(start,
+    starts)`` (identity map), the one with the lowest ``fit_objective`` kept, then the map on its foot shots. Returns
+    the constants with the map and the search trace ``(start, sweep, name, value, nll)``."""
+    best, best_nll, trace = None, math.inf, []
+    for k, s in enumerate(search_starts(replace(start, shot_p_map=(1.0, 1.0, 0.0)), starts)):
+        found, t = fit_constants(s, data, pool, sweeps)
+        trace += [(k, *row) for row in t]
+        nll = fit_objective(found, data, pool)
+        _say(f"start {k}: nll {nll:.4f}")
+        if best is None or nll < best_nll:
+            best, best_nll = found, nll
+    fitted = best
     raw = outcome_probs(fitted, data.scenes, pool)[:, 0]
     y = np.array([s.goal for s in data.shots], float)
     foot = np.array([not s.header for s in data.shots])
     return replace(fitted, shot_p_map=calibrate(raw[foot], y[foot], fitted)), trace
 
 
-def nested_score(start: EngineConstants, data: ShotSet, pool, sweeps: int, folds: int) -> dict:
+def nested_score(
+    start: EngineConstants, data: ShotSet, pool, sweeps: int, folds: int, starts: int = SEARCH_STARTS
+) -> dict:
     """The out-of-fold check of the whole fit: ``folds`` folds by match; on each, the constants and the map are fitted
     on the other folds' matches only, then score its foot shots. The baseline forecasts the training foot shots' goal
     rate on the same folds; ``brier_minus_baseline`` is the paired match-cluster interval of the Brier difference."""
@@ -497,7 +533,7 @@ def nested_score(start: EngineConstants, data: ShotSet, pool, sweeps: int, folds
     out = []
     for k in range(folds):
         _say(f"outer fold {k}: fitting on {len(set(groups[fold != k]))} matches")
-        consts, _ = fit_shot_model(start, _subset(data, np.flatnonzero(fold != k)), pool, sweeps)
+        consts, _ = fit_shot_model(start, _subset(data, np.flatnonzero(fold != k)), pool, sweeps, starts=starts)
         test = np.flatnonzero(fold == k)
         oof[test] = outcome_probs(consts, [data.scenes[i] for i in test], pool)[:, 0]
         base[test] = y[(fold != k) & foot].mean()
@@ -571,6 +607,7 @@ def main(argv=None) -> None:
     ap.add_argument("--fit", action="store_true", help="fit the shot constants and map and write them")
     ap.add_argument("--sweeps", type=int, default=2, help="coordinate-search sweeps; 0 refits the map only")
     ap.add_argument("--outer-folds", type=int, default=6, help="match folds of the nested out-of-fold score")
+    ap.add_argument("--starts", type=int, default=SEARCH_STARTS, help="starts of the coordinate search")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", type=Path, default=td.CACHE / "shot_check")
     args = ap.parse_args(argv)
@@ -583,11 +620,11 @@ def main(argv=None) -> None:
         result["start_values"] = report("start values", start, data, pool)
         result["current"] = report("current", current, data, pool)
         if args.fit:
-            result["match_fold"] = nested_score(start, data, pool, args.sweeps, args.outer_folds)
+            result["match_fold"] = nested_score(start, data, pool, args.sweeps, args.outer_folds, starts=args.starts)
             f, base = result["match_fold"]["foot"], result["match_fold"]["baseline"]
             _say(f"match-fold check: foot Brier {f['brier'][0]:.4f} AUC {f['auc'][0]:.3f}; "
                  f"base rate Brier {base['brier'][0]:.4f}; difference {result['match_fold']['brier_minus_baseline']}")  # fmt: skip
-            final, trace = fit_shot_model(start, data, pool, args.sweeps)
+            final, trace = fit_shot_model(start, data, pool, args.sweeps, starts=args.starts)
             result["trace"] = trace
             result["fitted_no_map"] = report("fitted, no map", replace(final, shot_p_map=(1.0, 1.0, 0.0)), data, pool)
             result["fitted"] = report("fitted", final, data, pool)
