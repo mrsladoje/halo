@@ -45,12 +45,15 @@ from halo_sport.movement import (
 )
 from halo_sport.movement_data import (
     HZ,
+    KINEMATICS,
     N_FUTURE,
     OUT_DIR,
     SC2019_MATCHES,
     TRAIN_MATCHES,
     VAL_MATCHES,
     build_all,
+    check_match_lists,
+    fit_kinematics,
     fit_physics,
     fit_physics_blend,
 )
@@ -384,6 +387,7 @@ def train(args) -> None:
     vis = torch.from_numpy(vis_np[:, :n_path]).to(device)
     train_m = (args.train or TRAIN_MATCHES) + (list(SC2019_MATCHES) if args.with_2019 else [])
     val_m = args.val or VAL_MATCHES
+    check_match_lists(train_m, val_m)
     tr = load_windows(train_m, device, n_path)
     va = load_windows(val_m, device, n_path)
     if args.val_limit and len(va) > args.val_limit:
@@ -509,6 +513,8 @@ def main() -> None:
     t.add_argument("--card", default=str(CARD))
     args = ap.parse_args()
     if args.cmd == "build":
+        if args.rebuild or not KINEMATICS.exists():
+            fit_kinematics()
         build_all(TRAIN_MATCHES + VAL_MATCHES + (list(SC2019_MATCHES) if args.pretrain else []), args.rebuild)
     elif args.cmd == "physics":
         fit = fit_physics(TRAIN_MATCHES)

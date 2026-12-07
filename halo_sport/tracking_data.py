@@ -467,6 +467,8 @@ def player_kinematics(
     peak = int(round(peak_window_s * fps))
     out = {}
     for j, pid in enumerate(track.player_ids):
+        if track.team[j] < 0:
+            continue
         xy = track.pos[:, j].astype(float)
         ok = ~np.isnan(xy[:, 0]) & (track.period > 0)
         if ok.sum() / fps / 60 < min_minutes:

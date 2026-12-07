@@ -905,6 +905,15 @@ def _reach_where_relevant(team: Team, xy: np.ndarray, needed: np.ndarray, t_ball
     return out
 
 
+def defender_can_play(dfn: Team, xy: np.ndarray, z: np.ndarray, in_play: np.ndarray, consts: EngineConstants):
+    """``(n_def, *xy.shape[:-1])``: whether each defender may play the ball at each path point: in play and no
+    higher than ``playable_height``, or ``keeper_playable_height`` for a goalkeeper in his own box."""
+    box = in_own_box(xy[..., 0], xy[..., 1])
+    gk = dfn.is_gk.reshape((-1,) + (1,) * box.ndim)
+    height = np.where(gk & box[None], consts.keeper_playable_height, consts.playable_height)
+    return (z[None] <= height) & in_play[None]
+
+
 def evaluate_passes(
     scene: Scene, placed: PlacedPaths, control_base, consts: EngineConstants, samples: np.ndarray | None = None
 ) -> PassOutcome:
@@ -932,9 +941,7 @@ def evaluate_passes(
     t_att = _reach_where_relevant(att, xy, needed, t_ball, consts)
     t_def = _reach_where_relevant(dfn, xy, needed, t_ball, consts)
 
-    box = in_own_box(xy[..., 0], xy[..., 1])
-    def_height = np.where(dfn.is_gk[:, None, None] & box[None], consts.keeper_playable_height, consts.playable_height)
-    def_play = (z[None] <= def_height) & in_play[None]
+    def_play = defender_can_play(dfn, xy, z, in_play, consts)
     att_play = np.broadcast_to((z <= consts.playable_height) & in_play, (len(att), n, s)).copy()
     att_play[scene.passer] = False
 

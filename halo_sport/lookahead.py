@@ -135,11 +135,11 @@ def receiver_row(job) -> dict | None:
     engine, model = _engine(consts, source)
     consts = engine.consts
     rs = real_scene(ev, consts, kin)
-    if rs is None or not rs.contest:
+    if rs is None or rs.taker < 0:
         return None
     future = real_future(source, rs, consts)
     v = pass_value(rs.scene, rs.point, rs.t_end, consts, model, future)
-    receiver = rs.contest[0].index
+    receiver = rs.taker
     scene = receiver_scene(future, rs.t_end, receiver, consts)
     options, who = receiver_options(scene)
     labels = engine.label(scene, options)
