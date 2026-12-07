@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from halo_sport import generate_dataset as gd
+from halo_sport import hidden_fact_sweep as hfs
 from halo_sport import tracking_data as td
 from halo_sport.decision import PerceptionConstants
 
@@ -127,3 +128,12 @@ def test_balance_is_50_50_in_every_band_and_keeps_the_shares():
         if "pair_id" in r:
             pairs[r["pair_id"]] = pairs.get(r["pair_id"], 0) + 1
     assert set(pairs.values()) <= {2}
+
+
+@needs_data
+def test_hidden_fact_sweep_moves_remembered_players_without_changing_the_texts():
+    found = gd.moments(gd.CALIBRATION, carries=False)
+    rows = [hfs._job((found[int(k)], 7919 * int(k))) for k in np.random.default_rng(2).choice(len(found), 6)]
+    rows = [r for r in rows if r and "differs" in r]
+    assert sum(hfs._moved(r) for r in rows) >= len(rows) - 1 >= 4
+    assert all(r["differs"] == [] for r in rows)
