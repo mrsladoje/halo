@@ -382,7 +382,7 @@ const D = {
     return s;
   },
   baselines(x, y, w, h, L) {
-    const st = ['5 simple rules', 'Base, 3 prompts', 'Few-shot, 8 examples', 'Searched prompt', 'Opus 5.5 · GPT 5.6 Sol', 'Ours'];
+    const st = ['5 simple rules', 'Base, 3 prompts', 'Few-shot, 8 examples', 'Searched prompt', 'Opus 5.5 · GPT 6.2 Sol', 'Ours'];
     const sh = h / st.length, off = (w / st.length) * .55;
     let s = '';
     st.forEach((t, i) => {
@@ -567,7 +567,7 @@ const INFO = {
     ['Base model, 5 prompts', 'Neutral, risk-steered (SportD wording), factored P-V-C, few-shot, and searched.'],
     ['Few-shot', 'The factored prompt plus 8 engine-labeled training decisions with full answers. The prompt gets the same data as training.'],
     ['Searched prompt', 'GEPA prompt search through DSPy, on training decisions, with a fixed budget of metric calls.'],
-    ['Frontier models', 'Claude Opus 5.5 and GPT 5.6 Sol at their highest reasoning setting, as plain model calls through the subscriptions. All 5 prompts, on fixed 200-item subsets.'],
+    ['Frontier models', 'Claude Opus 5.5 and GPT 6.2 Sol at their highest reasoning setting, as plain model calls through the subscriptions. All 5 prompts, on fixed 200-item subsets.'],
     ['Also reported', 'The SFT-only checkpoint shows what GRPO adds. The choice-only GRPO arm shows what the separate P, V and C rewards add.'] ] },
   transfer: { sub: 'Does the skill leave football? Do experts agree with it?', items: [
     ['M5: basketball', '200 decisions labeled by the same engine, half traps. Zero basketball training rows. Graded on the choice and on P only, because its V and C use points.'],
