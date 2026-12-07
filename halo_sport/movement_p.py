@@ -2,7 +2,9 @@
 state at the delay ``tau``, the engine's reaction set to ``tau`` for every player.
 
 At the fitted reaction of 0 s a predicted state is the frame state, so ``P`` would not change. ``tau`` is fitted on a
-grid by two-fold log loss (folds by match) on the calibration passes, after the fitted pass ``P`` map.
+grid by two-fold log loss (folds by match) on the calibration passes, after the fitted pass ``P`` map. The fit scores
+each pass exactly as Check 3 does (``gate1a_movement.movement_pass_ps``): at the aim known at the release
+(``RealPass.aim``), never the direction the ball took after it (``played_aim``).
 
     python -m halo_sport.movement_p [--workers 6] [--step 2]    # fit tau, write fitted/movement_p.json
 """
@@ -29,9 +31,10 @@ DELAYS = (0.10, 0.15, 0.20, 0.25, 0.30)
 
 
 def movement_pass_p(engine: Engine, query: gm.MovementQuery, future: SceneFuture, rp, delay: float | None = None):
-    """The played pass's ``P`` with each defender chasing from his predicted state at ``delay`` (the fitted delay
-    when ``None``) and the engine's reaction set to it; as in the gate, the passer's pressure and the offside line
-    stay at their release values."""
+    """The ``P`` of ``rp.played_aim`` with each defender chasing from his predicted state at ``delay`` (the fitted
+    delay when ``None``) and the engine's reaction set to it; as in the gate, the passer's pressure and the offside
+    line stay at their release values. The fit and Check 3 score the release aim through
+    ``gate1a_movement.movement_pass_ps``."""
     if delay is None:
         delay = float(json.loads(FITTED.read_text())["delay"])
     delayed = with_constants(engine, reaction=delay)
@@ -43,19 +46,15 @@ _FACTORY: dict[str, QueryFuture] = {}
 
 
 def _pass_row(event) -> tuple[str, bool, float, list[float]]:
-    """Match, outcome, the pass ``P`` and the movement ``P`` at every delay of ``DELAYS``."""
+    """Match, outcome, the pass ``P`` and the movement ``P`` at every delay of ``DELAYS``, all of the release-time
+    aim through Check 3's scoring (``gate1a_movement.movement_pass_ps``)."""
     engine = gm.fitted_engine()
     if "learned" not in _FACTORY:
         _FACTORY["learned"] = QueryFuture("learned", engine.consts)
     query = gm.build_query(event)
     future = _FACTORY["learned"](query)
-    p_pass = scene_pass_p(engine, query.scene, event.rp)
-    return (
-        event.rp.match_id,
-        bool(event.rp.completed),
-        p_pass,
-        [movement_pass_p(engine, query, future, event.rp, d) for d in DELAYS],
-    )
+    rows = [gm.movement_pass_ps(engine, query, future, event.rp, d) for d in DELAYS]
+    return event.rp.match_id, bool(event.rp.completed), rows[0][0], [r[1] for r in rows]
 
 
 def main() -> None:
