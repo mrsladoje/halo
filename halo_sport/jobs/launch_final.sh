@@ -389,9 +389,9 @@ except Exception as e:
       SFT_REV=main
     fi
     G2_TIMEOUT=${G2_TIMEOUT:-60m}
-    echo "estimate $CAND gate2: vLLM install ~3 min (parallel to the SFT download); per model ~4.5 min vLLM start" \
-      "(+ ~3 min base download) + ~5 min answers (500 dev, 250 leakage, 500 MMLU, 541 IFEval); job ~35 min ~" \
-      "\$$(calc "35 / 60 * $PRICE_H200"); timeout $G2_TIMEOUT caps it at \$$(calc "${G2_TIMEOUT%m} / 60 * $PRICE_H200")"
+    echo "estimate $CAND gate2: base download ~3 min + adapter merge ~4 min (vLLM install in parallel); per model" \
+      "~4.5 min vLLM start + ~5 min answers (500 dev, 250 leakage, 500 MMLU, 541 IFEval); job ~30-38 min ~" \
+      "\$$(calc "38 / 60 * $PRICE_H200"); timeout $G2_TIMEOUT caps it at \$$(calc "${G2_TIMEOUT%m} / 60 * $PRICE_H200")"
     echo "SFT model: $SFT_REPO@$SFT_REV; base $MODEL; inputs $G2_INPUTS"
     [ "$MODE" = --detach ] && snapshot gate2
     R=/tmp/run
@@ -407,10 +407,13 @@ except Exception as e:
                && uv pip install -q --python /tmp/vllm/bin/python langdetect immutabledict nltk packaging \
                || echo 'IFEval checker install FAILED: IFEval NOT RUN'; } ) > /tmp/vllm_install.log 2>&1 &
         VLLM_PID=\$!
-        python -c \"from huggingface_hub import snapshot_download as s; print(s('$SFT_REPO', revision='$SFT_REV', local_dir='$R/sft-merged', ignore_patterns=['checkpoints/*', 'sft-adapter/*', 'meta/*', '_manifests/*']))\"
-        test -f $R/sft-merged/config.json || { echo 'merged SFT model not downloaded' >&2; exit 1; }
-        test -f $R/sft-merged/_verified.json || { echo 'SFT model at $SFT_REV is not sealed: Gate 2 refused' >&2; exit 1; }
-        du -sh $R/sft-merged; cat $R/sft-merged/_verified.json
+        # Adapter-only SFT repo (cfdcd0c2): read _verified.json at the sealed revision, download only its adapter,
+        # merge base + adapter on the container disk. No weights are pushed anywhere (private storage is full).
+        python -c \"import json; from huggingface_hub import hf_hub_download as d, snapshot_download as s; m=json.load(open(d('$SFT_REPO', '_verified.json', revision='$SFT_REV'))); print('SEALED', json.dumps(m)); a=m['adapter']; print(s('$SFT_REPO', revision='$SFT_REV', local_dir='$R/sft-repo', allow_patterns=[a + '/*'])); open('$R/adapter_path','w').write('$R/sft-repo/' + a)\"
+        ADAPTER=\$(cat $R/adapter_path); test -f \$ADAPTER/adapter_model.safetensors || { echo 'sealed SFT adapter not downloaded: Gate 2 refused' >&2; exit 1; }
+        python scripts/after_training/merge_peft_adapters.py --adapter_dir \$ADAPTER --output_dir $R/sft-merged --device_map auto
+        test -f $R/sft-merged/config.json || { echo 'merge of base + SFT adapter failed' >&2; exit 1; }
+        du -sh $R/sft-merged; df -h /tmp
         wait \$VLLM_PID || { tail -30 /tmp/vllm_install.log; exit 1; }
         tail -3 /tmp/vllm_install.log
         mkdir -p /tmp/g2_src && cp -r /workspace/halo_sport /tmp/g2_src/  # outside /workspace: no halo package
