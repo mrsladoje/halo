@@ -184,3 +184,72 @@ def test_a_job_out_of_range_is_not_labelled_and_a_kept_one_reads_the_generator(m
     monkeypatch.setattr(sb.tag_verifier, "verify_written", broken)
     got = sb._job((m, 7))
     assert got["dropped"] == sb.VERIFIER_ERROR and "8 launches" in got["verifier_error"]
+
+
+class _InProcess:
+    """A ``ProcessPoolExecutor`` stand-in that maps in this process (the tests patch module functions)."""
+
+    def __init__(self, *a):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def map(self, fn, items, chunksize=1):
+        return map(fn, items)
+
+
+def _tiny_run(monkeypatch):
+    """A tiny fixed order of 40 jobs over 3 matches; every third job is out of range, every other one offers a
+    shot whose best option depends on its seed."""
+    monkeypatch.setattr(sb, "ProcessPoolExecutor", _InProcess)
+    monkeypatch.setattr(sb.gd, "engine_commit", lambda: "abc")
+    monkeypatch.setattr(sb.gm, "source_revision", lambda: "abc")
+    order = [(sb.gd.Moment(CAL[k % 3], 100 + k, 1, 1, mirrored=bool(k % 2)), 7 * 1_000_003 + k) for k in range(40)]
+    monkeypatch.setattr(sb, "jobs", lambda seed: order)
+
+    def job(args):
+        m, seed = args
+        out = {"moment": m.key, "match": m.match, "kind": m.kind, "seed": seed, "true_dist": 10.0 + seed % 30}
+        if seed % 3 == 0:
+            return out | {"labelled": False, "true_dist": 60.0}
+        return out | {"labelled": True, "offered": seed % 2 == 0, "dropped": None if seed % 5 else "g_below_g_min",
+                      "dist": 10.0 + seed % 25, "shot_best": seed % 7 < 3, "best": seed % 4}  # fmt: skip
+
+    monkeypatch.setattr(sb, "_job", job)
+
+
+def test_a_sharded_run_counts_the_same_decisions_and_writes_the_same_record(monkeypatch):
+    _tiny_run(monkeypatch)
+    target = 9
+
+    def record(shards: int) -> str:
+        parts = [json.loads(json.dumps(sb.run_shard(i, shards, 40, 7, 2, "abc"))) for i in range(shards)]
+        rows, commit = sb.merge_shards(parts[::-1], target)  # any shard order
+        assert commit == "abc"
+        return json.dumps(sb.build_record(rows, True, None, {"seed": 7}), default=g._json_default)
+
+    one, three = record(1), record(3)
+    assert one == three
+    plain = sb.generate(target, 7, 2)
+    assert json.dumps(sb.build_record(plain, True, None, {"seed": 7}), default=g._json_default) == one
+    rows = json.loads(one)["decisions"]
+    assert sum(bool(r.get("offered")) for r in rows) == target and rows[-1]["offered"]  # truncated at the 9th
+
+
+def test_a_merge_refuses_missing_repeated_or_mixed_shards(monkeypatch):
+    _tiny_run(monkeypatch)
+    parts = [sb.run_shard(i, 3, 40, 7, 2, "abc") for i in range(3)]
+    with pytest.raises(ValueError, match="shards"):
+        sb.merge_shards(parts[:2], 9)
+    with pytest.raises(ValueError, match="different runs"):
+        sb.merge_shards([parts[0], parts[1], parts[2] | {"engine_commit": "def"}], 9)
+    lost = parts[1] | {"rows": parts[1]["rows"][1:]}
+    with pytest.raises(ValueError, match="exactly once"):
+        sb.merge_shards([parts[0], lost, parts[2]], 9)
+    short = [sb.run_shard(i, 3, 6, 7, 2, "abc") for i in range(3)]
+    with pytest.raises(ValueError, match="raise the prefix"):
+        sb.merge_shards(short, 9)

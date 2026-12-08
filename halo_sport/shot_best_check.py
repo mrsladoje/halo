@@ -246,20 +246,62 @@ def jobs(seed: int) -> list[tuple[gd.Moment, int]]:
     return [(m, seed * 1_000_003 + k) for k, m in enumerate(picked)]
 
 
+def truncate(rows: list[dict], target: int) -> list[dict]:
+    """The rows in job order up to and including the ``target``-th that offers a shot (all of them if fewer)."""
+    out, offered = [], 0
+    for r in rows:
+        if offered >= target:
+            break
+        out.append(r)
+        offered += bool(r.get("offered"))
+    return out
+
+
 def generate(target: int, seed: int, workers: int) -> list[dict]:
     """Run ``_job`` over ``jobs(seed)`` in order until ``target`` labelled decisions offer a shot."""
     todo = jobs(seed)
     got: list[dict] = []
-    offered, start, step = 0, 0, 16 * workers
+    start, step = 0, 16 * workers
     with ProcessPoolExecutor(workers) as ex:
-        while offered < target and start < len(todo):
-            for r in ex.map(_job, todo[start : start + step], chunksize=2):
-                if offered < target:
-                    got.append(r)
-                    offered += bool(r.get("offered"))
+        while sum(bool(r.get("offered")) for r in got) < target and start < len(todo):
+            got += ex.map(_job, todo[start : start + step], chunksize=2)
             start += step
-            _say(f"check 11: {offered} shot-offering decisions from {len(got)} jobs")
-    return got
+            _say(f"check 11: {sum(bool(r.get('offered')) for r in got)} shot-offering decisions from {len(got)} jobs")
+    return truncate(got, target)
+
+
+# Sharded runs (Hugging Face jobs): shard ``i`` of ``n`` labels the jobs ``k < prefix`` with ``k % n == i``; the merge
+# puts every job back in order and truncates as ``generate`` does, so the decisions that count are the same.
+DEFAULT_PREFIX = 20_000  # jobs; the run of 89d2a1ab reached 1,500 shot-offering decisions at job 12,614
+SHARD_FILE = "shard.json"
+
+
+def run_shard(shard: int, shards: int, prefix: int, seed: int, workers: int, commit: str) -> dict:
+    """The rows of shard ``shard`` of ``shards`` over the first ``prefix`` jobs, each with its job index."""
+    todo = jobs(seed)[:prefix]
+    mine = list(range(shard, len(todo), shards))
+    with ProcessPoolExecutor(workers) as ex:
+        rows = list(ex.map(_job, [todo[k] for k in mine], chunksize=2))
+    return {"engine_commit": commit, "seed": seed, "prefix": len(todo), "shard": shard, "shards": shards,
+            "rows": [{"job": k} | r for k, r in zip(mine, rows, strict=True)]}  # fmt: skip
+
+
+def merge_shards(parts: list[dict], target: int) -> tuple[list[dict], str]:
+    """Every job of the shards back in the fixed order, truncated at the ``target``-th shot-offering decision, and
+    the shards' engine commit. Refuses shards of different runs, a missing or repeated job, and a prefix too short
+    to reach ``target``."""
+    keys = {(p["engine_commit"], p["seed"], p["prefix"], p["shards"]) for p in parts}
+    if len(keys) != 1:
+        raise ValueError(f"shards of different runs: {sorted(keys)}")
+    commit, _, prefix, shards = keys.pop()
+    if sorted(p["shard"] for p in parts) != list(range(shards)):
+        raise ValueError(f"shards {sorted(p['shard'] for p in parts)} of {shards}")
+    rows = sorted((r for p in parts for r in p["rows"]), key=lambda r: r["job"])
+    if [r["job"] for r in rows] != list(range(prefix)):
+        raise ValueError("the shards do not hold every job of the prefix exactly once")
+    if sum(bool(r.get("offered")) for r in rows) < target and prefix < len(jobs(parts[0]["seed"])):
+        raise ValueError(f"the first {prefix} jobs offer fewer than {target} shots: raise the prefix")
+    return [{k: v for k, v in r.items() if k != "job"} for r in truncate(rows, target)], commit
 
 
 def counts_of(rows: list[dict], kept_only: bool = True) -> dict[str, list[list[int]]]:
@@ -422,17 +464,7 @@ def _say(text: str) -> None:
     sys.stderr.flush()
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--decisions", type=int, default=DEFAULT_DECISIONS, help="labelled shot-offering decisions")
-    ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    ap.add_argument("--workers", type=int, default=8)
-    ap.add_argument("--skip-hack-test", action="store_true", help="do not run the always-shoot test (state invalid)")
-    ap.add_argument("--no-real", action="store_true", help="skip the real-shot diagnostic")
-    ap.add_argument("--out", type=Path, default=gm.OUT)
-    args = ap.parse_args(argv)
-    start = time.time()
-    rows = generate(args.decisions, args.seed, args.workers)
+def write_record(rows: list[dict], args, start: float) -> None:
     real = None if args.no_real else real_shot_shares(args.workers)
     hack = None if args.skip_hack_test else run_hack_test(args.workers)
     setting = {"decisions": args.decisions, "seed": args.seed, "key_samples": gd.CORPUS_KEY_SAMPLES,
@@ -453,6 +485,43 @@ def main(argv: Sequence[str] | None = None) -> None:
         _say(f"  {line}")
     for b, (e, r) in enumerate(zip(rec["diagnostic"]["engine_kept"], real or [None] * len(BANDS), strict=True)):
         _say(f"  diagnostic {BANDS[b]} m: engine {e['k']}/{e['n']}" + (f", real {r['k']}/{r['n']}" if r else ""))
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--decisions", type=int, default=DEFAULT_DECISIONS, help="labelled shot-offering decisions")
+    ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--skip-hack-test", action="store_true", help="do not run the always-shoot test (state invalid)")
+    ap.add_argument("--no-real", action="store_true", help="skip the real-shot diagnostic")
+    ap.add_argument("--shard", type=int, help="label shard i of --shards (writes shard.json to --out, no record)")
+    ap.add_argument("--shards", type=int, default=1)
+    ap.add_argument("--prefix", type=int, default=DEFAULT_PREFIX, help="jobs of the fixed order the shards share")
+    ap.add_argument("--engine-commit", help="the commit a shard records (the jobs run without git)")
+    ap.add_argument("--merge", type=Path, nargs="+", help="shard directories to merge into the record")
+    ap.add_argument("--out", type=Path, default=gm.OUT)
+    args = ap.parse_args(argv)
+    start = time.time()
+    if args.shard is not None:
+        part = run_shard(args.shard, args.shards, args.prefix, args.seed, args.workers,
+                         args.engine_commit or gd.engine_commit())  # fmt: skip
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / SHARD_FILE).write_text(json.dumps(part, default=gm._json_default) + "\n")
+        offered = sum(bool(r.get("offered")) for r in part["rows"])
+        _say(f"check 11 shard {args.shard}/{args.shards}: {len(part['rows'])} jobs, {offered} offer a shot "
+             f"({time.time() - start:.0f}s)")  # fmt: skip
+        return
+    if args.merge:
+        parts = [json.loads((d / SHARD_FILE).read_text()) for d in args.merge]
+        if {p["seed"] for p in parts} != {args.seed}:
+            raise SystemExit(f"the shards ran seed {sorted({p['seed'] for p in parts})}, --seed is {args.seed}")
+        rows, commit = merge_shards(parts, args.decisions)
+        here = gd.engine_commit()
+        if commit != here:
+            raise SystemExit(f"the shards ran {commit}, this checkout is {here}: merge from a clean checkout of it")
+    else:
+        rows = generate(args.decisions, args.seed, args.workers)
+    write_record(rows, args, start)
 
 
 if __name__ == "__main__":
