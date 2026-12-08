@@ -8,6 +8,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -459,7 +460,7 @@ def test_offside_shift_moves_a_receiver_and_keeps_the_options(offside_decisions)
     for d, seed in offside_decisions:
         receivers = {(p.team, p.index) for p in gd._receivers(d)}
         frame = gd.true_frame(d.moment)
-        for new, offside, player, keep_options in gd.interventions(d, frame, "offside_line_shift",
+        for new, offside, player, keep_options, _ in gd.interventions(d, frame, "offside_line_shift",
                                                                    np.random.default_rng(0)):  # fmt: skip
             assert player in receivers and keep_options and offside
             twin = gd.label_frame(d.moment, new, seed, consts, offside, (d.options, d.prompt_options))
@@ -499,3 +500,45 @@ def test_every_written_row_passes_the_verifier_and_a_disagreement_drops_the_mome
     out = gd._job(kept)
     assert not out["kept"] and out["dropped"] == gd.VERIFIER and "rows" not in out
     assert gd.drop_counts([out["dropped"]])[gd.VERIFIER] == {"unit": "moment", "count": 1, "share": 1.0}
+
+
+def _fake_decision(best: int, n: int = 4, moved: float = 0.0):
+    keys = [SimpleNamespace(ev=float(j == best) + (0.01 * moved if j == n - 1 else 0.0)) for j in range(n)]
+    return SimpleNamespace(keys=keys, options=[None] * n, prompt_options=[None] * n, moment=None)
+
+
+def _fake_search(monkeypatch, flip_from: float | None):
+    """``counterfactual`` over fake changes of sizes 1/3 .. 2: the twin flips from ``flip_from`` on (never: None)."""
+    sizes = [1 / 3, 2 / 3, 1.0, 4 / 3, 2.0]
+    labelled = []
+
+    def fake_interventions(d, frame, kind, rng):
+        if kind == "blocker_shift":
+            yield from ((("frame", s), True, ("opponents", 1), False, s) for s in sizes)
+
+    def fake_label(m, frame, seed, consts, offside=None, fixed=None):
+        labelled.append((frame[1], consts.key_samples))
+        flips = flip_from is not None and frame[1] >= flip_from
+        return _fake_decision(1 if flips else 0, moved=frame[1])
+
+    monkeypatch.setattr(gd, "true_frame", lambda m: None)
+    monkeypatch.setattr(gd, "interventions", fake_interventions)
+    monkeypatch.setattr(gd, "label_frame", fake_label)
+    monkeypatch.setattr(gd, "only_shown_change", lambda base, twin, player: True)
+    monkeypatch.setattr(gd, "keep", lambda d: True)
+    twin = gd.counterfactual(_fake_decision(0), 5, PerceptionConstants(key_samples=48, antithetic=True),
+                             np.random.default_rng(5))  # fmt: skip
+    return twin, labelled
+
+
+def test_twin_search_takes_the_smallest_flipping_size(monkeypatch):
+    """Twins rarely flipped the best option, so the 50% flip quota left about no pairs."""
+    twin, labelled = _fake_search(monkeypatch, 1.0)
+    assert twin.flips and twin.size == 1.0 and twin.intervention == "blocker_shift"
+    assert [k for _, k in labelled].count(48) == 1  # every candidate screened cheaply, one confirmed
+    assert all(k == gd.SCREEN_SAMPLES for _, k in labelled[:-1])
+
+
+def test_twin_search_falls_back_to_the_smallest_non_flip(monkeypatch):
+    twin, _ = _fake_search(monkeypatch, None)
+    assert not twin.flips and twin.size == 1 / 3
