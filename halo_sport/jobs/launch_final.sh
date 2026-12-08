@@ -366,6 +366,9 @@ except Exception as e:
         ADAPTER=\$(cat \$R/adapter_path); test -f \$ADAPTER/adapter_model.safetensors || { echo 'sealed SFT adapter not downloaded' >&2; exit 1; }
         python scripts/after_training/merge_peft_adapters.py --adapter_dir \$ADAPTER --output_dir \$R/sft-merged --device_map auto
         test -f \$R/sft-merged/config.json || { echo 'merge of base + SFT adapter failed' >&2; exit 1; }
+        # The adapter dir carries no tokenizer.json (hub_sync skips it), so the merge saved a 5-token tokenizer:
+        # write the base tokenizer over it, as the server's (the engine preflight compares their renders).
+        python -c \"from transformers import AutoTokenizer as T; t=T.from_pretrained('$MODEL'); t.save_pretrained('\$R/sft-merged'); print('tokenizer', len(t))\"
         du -sh \$R/sft-merged
         python -m halo_sport.jobs.hub_sync watch --repo $GRPO_REPO --dir \$R/grpo --stop-file \$R/train_done --prefix '' &
         W=\$!

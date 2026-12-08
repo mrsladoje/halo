@@ -271,6 +271,8 @@ def test_launcher_dry_run_builds_both_stages(tmp_path, fake_hf, cand):
     assert f"--model_name={served}" in trainer
     # server and trainer render with one template file: the repo's, mounted on both (the image's copy is older)
     assert "jinja-templates:/jinja-templates:ro" in server and "jinja-templates:/workspace/jinja-templates:ro" in trainer
+    # the merged dir gets the base tokenizer (the adapter dir has no tokenizer.json), saved after the merge
+    assert trainer.index("save_pretrained('$R/sft-merged')") > trainer.index("merge_peft_adapters.py")
     # more steps than the pool was sized for would mean a third pass: refused
     r = subprocess.run([sh, "grpo", cand], env=env | {"STEPS": "21"}, cwd=REPO, capture_output=True, text=True)
     assert r.returncode == 1 and "2 passes" in r.stderr
