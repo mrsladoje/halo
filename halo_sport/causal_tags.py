@@ -11,7 +11,7 @@ lost (the term of ``C``), a restart, or a shot whose displayed-scene ``C`` is be
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
 
@@ -21,6 +21,7 @@ from halo_sport.kscev import (
     PASS_SAMPLES,
     PITCH_X,
     SAMPLE_TIMES,
+    Engine,
     EngineConstants,
     Option,
     Scene,
@@ -42,6 +43,8 @@ from halo_sport.kscev import (
 CLEAR_MARGIN = 1.0  # s: no listed opponent reaches the path within this margin (DEFAULT)
 OPEN_CONTROL = 0.70  # pitch control at the arrival for ``open`` (DEFAULT)
 THREAT_X = 70.0  # m: a loss short of the final third exposes the players out of position (DEFAULT)
+DEAD_SHARE = 0.5  # share of the failure mass ending in a restart for ``dead`` (PRD §6.3: "primarily")
+RESTART_LINES = ("far_line", "own_line", "side_line")  # an exit over these lines is a restart; into a net, a goal
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,7 @@ class OptionTags:
     control: float = 0.0
     out_of_position: int = 0
     loss_point: tuple[float, float] | None = None
+    restart_share: float = 0.0  # share of the failure mass that ends in a restart (event tree, every exit)
 
 
 @dataclass(frozen=True)
@@ -138,9 +142,12 @@ def bypassed(scene: Scene, arrival: np.ndarray, time: float, consts: EngineConst
     return int(np.sum(~dfn.is_gk & before & (times > time)))
 
 
-def pass_tags(scene: Scene, option: Option, names: list[str], consts: EngineConstants) -> OptionTags:
+def pass_tags(
+    scene: Scene, option: Option, names: list[str], consts: EngineConstants, restart: float = 0.0
+) -> OptionTags:
     """Tags of a pass on the perceived ``scene``. ``rule_block`` when the engine's receiver is offside (the scene
-    carries the rule: no offside line, no offside); the failure is then a free kick, ``dead``."""
+    carries the rule: no offside line, no offside); the failure is then a free kick, ``dead``. ``restart`` is the share
+    of the failure mass that ends in a restart (``pass_restart_share``): ``dead`` from ``DEAD_SHARE`` up."""
     nominal = nominal_pass(scene, option, consts)
     if nominal is None:
         return OptionTags("clear", "low", "loss")
@@ -162,9 +169,10 @@ def pass_tags(scene: Scene, option: Option, names: list[str], consts: EngineCons
     at = int(np.argmax(lost)) if lost.sum() > 0 else k
     loss = nominal.path[at, :2]
     oop = attackers_out_of_position(scene, loss, consts)
-    downside = f"exposed:{oop}" if oop >= 1 and loss[0] < THREAT_X else "loss"
+    exposed = oop >= 1 and loss[0] < THREAT_X
+    downside = "dead" if restart >= DEAD_SHARE else f"exposed:{oop}" if exposed else "loss"
     return OptionTags(obstacle, upside, downside, blocker, margin, beaten, control, oop,
-                      (float(loss[0]), float(loss[1])))  # fmt: skip
+                      (float(loss[0]), float(loss[1])), restart)  # fmt: skip
 
 
 def shot_path(scene: Scene, option: Option, engine) -> np.ndarray | None:
@@ -211,25 +219,97 @@ def shot_margins(scene: Scene, path: np.ndarray, consts: EngineConstants) -> np.
     return margins
 
 
-def shot_tags(scene: Scene, option: Option, label, names: list[str], engine) -> OptionTags:
+def shot_tags(scene: Scene, option: Option, label, names: list[str], engine, restart: float | None = None
+              ) -> OptionTags:  # fmt: skip
     """Tags of a shot on the perceived ``scene``: the tightest contester of the engine's shot contest
     (``shot_margins``) on the 3-D path it scores (its own aim and height, ``shot_path``); ``net_pos`` when that
-    scene's ``C`` is below 0; ``dead`` when at least half the failure is a miss off target (a goal kick or a corner).
-    ``label`` is the engine label of ``option`` on ``scene``, so no tag reads a sampled hidden state or the answer
-    key."""
+    scene's ``C`` is below 0; ``dead`` when at least ``DEAD_SHARE`` of the failure ends in a restart: ``restart``
+    from the event tree (``shot_restart_share``: the miss wide and every exit after a block, a parry or the woodwork),
+    else, without event trees, the miss off target nobody touches. ``label`` is the engine label of ``option`` on
+    ``scene``, so no tag reads a sampled hidden state or the answer key."""
     path = shot_path(scene, option, engine)
     if path is None:
         return OptionTags("clear", "direct_win", "loss")
     obstacle, blocker, margin = _obstacle(shot_margins(scene, path, engine.consts), names)
-    modes = label.fail_modes or {}
-    fail = sum(modes.values())
+    if restart is None:
+        modes = label.fail_modes or {}
+        fail = sum(modes.values())
+        restart = modes["off_target"] / fail if fail > 0 else 0.0
     if label.c < 0:
         downside = "net_pos"
-    elif fail > 0 and modes["off_target"] >= 0.5 * fail:
+    elif restart >= DEAD_SHARE:
         downside = "dead"
     else:
         downside = "loss"
-    return OptionTags(obstacle, "direct_win", downside, blocker, margin)
+    return OptionTags(obstacle, "direct_win", downside, blocker, margin, restart_share=restart)
+
+
+def _recording(engine) -> tuple[Engine, dict[str, list]]:
+    """``engine`` with event trees that also keep every pass and shot tree they build (``pass_trees`` once per
+    ``label`` call over its feasible passes in order, ``shot_tree`` once per feasible shot in order); the labels do not
+    change. Without event trees, ``engine`` itself and empty logs."""
+    log: dict[str, list] = {"pass": [], "shot": []}
+    trees = engine.trees
+    if trees is None:
+        return engine, log
+    base = type(trees)
+
+    class Recording(base):
+        def pass_trees(self, *args, **kwargs):
+            log["pass"].append(super().pass_trees(*args, **kwargs))
+            return log["pass"][-1]
+
+        def shot_tree(self, *args, **kwargs):
+            log["shot"].append(super().shot_tree(*args, **kwargs))
+            return log["shot"][-1]
+
+    recording = Recording(**{f.name: getattr(trees, f.name) for f in fields(trees)})
+    return Engine(engine.consts, engine.model, recording, engine.futures), log
+
+
+def _race_restart(race, points: np.ndarray, exits: np.ndarray) -> tuple[float, float]:
+    """Restart mass and total mass of the loose-ball ``race`` entries selected by ``points`` and ``exits``."""
+    total = float(race.p_us[points].sum() + race.p_them[points].sum() + race.exit_mass[exits].sum())
+    restart = float(race.exit_mass[exits & np.isin(race.exit_line, RESTART_LINES)].sum())
+    return restart, total
+
+
+def pass_restart_share(trees, j: int) -> float:
+    """The share of pass ``j``'s failure mass in ``trees`` (``EventTrees.pass_trees``) that ends in a restart, by the
+    weights of ``EventTrees.pass_costs``: clean interceptions none; clearances out of play over a touch or goal line;
+    the loose balls (touched, miscontrolled, unclaimed) by the race's share of exits over those lines."""
+    clean = float(trees.clean_mass[trees.clean_owner == j].sum())
+    mine = trees.clear_owner == j
+    clear = float(trees.clear_mass[mine].sum())
+    total, restart = clean, 0.0
+    if clear > 1e-9:
+        total += clear
+        restart += float(trees.clear_mass[mine & np.isin(trees.clear_line, RESTART_LINES)].sum())
+    loose = sum(trees.loose_mass[j])
+    if loose > 1e-9:
+        lo, hi = trees.spans[j]
+        race = trees.race
+        r_restart, r_total = _race_restart(
+            race, (race.point_row >= lo) & (race.point_row < hi), (race.exit_row >= lo) & (race.exit_row < hi)
+        )
+        total += loose
+        restart += loose * r_restart / r_total if r_total > 1e-12 else 0.0
+    return restart / total if total > 1e-12 else 0.0
+
+
+def shot_restart_share(tree) -> float:
+    """The share of a shot's failure mass in ``tree`` (``EventTrees.shot_tree``) that ends in a restart, by the weights
+    of ``EventTrees.shot_cost``: the miss wide (a goal kick), not a held save, and the loose balls after the woodwork,
+    a block or a parry by the race's share of exits over a touch or goal line (a corner, goal kick or throw-in)."""
+    total = sum(m for _, m, _ in tree.settled)
+    restart = sum(m for name, m, _ in tree.settled if name == "wide")
+    if tree.race is not None:
+        loose = sum(m for *_, m in tree.loose)
+        race = tree.race
+        r_restart, r_total = _race_restart(race, np.ones(len(race.p_us), bool), np.ones(len(race.exit_mass), bool))
+        total += loose
+        restart += loose * r_restart / r_total if r_total > 1e-12 else 0.0
+    return restart / total if total > 1e-12 else 0.0
 
 
 def shown(x: float) -> float:
@@ -273,12 +353,22 @@ def option_tags(
 
 def scene_tags(scene: Scene, names: list[str], options: list[Option], engine) -> list[OptionTags]:
     """The tags of every option on a displayed ``scene`` (``option_tags``); ``names`` is the prompt ID of each
-    defender row."""
-    labels = engine.label(scene, options)
-    out = []
+    defender row. The restart shares come from the event trees the engine builds for these labels on ``scene``."""
+    recording, log = _recording(engine)
+    labels = recording.label(scene, options)
+    trees = log["pass"][0] if log["pass"] else None
+    if len(log["pass"]) > 1:
+        raise ValueError(f"one label call built {len(log['pass'])} pass trees")
+    shots = iter(log["shot"]) if log["shot"] else None
+    out, j = [], 0
     for option, label in zip(options, labels, strict=True):
         if BALL_TYPES[option.ball_type].is_shot:
-            out.append(shot_tags(scene, option, label, names, engine))
+            restart = None if shots is None or not label.feasible else shot_restart_share(next(shots))
+            out.append(shot_tags(scene, option, label, names, engine, restart))
         else:
-            out.append(pass_tags(scene, option, names, engine.consts))
+            restart = 0.0
+            if trees is not None and label.feasible:
+                restart = pass_restart_share(trees, j)
+                j += 1
+            out.append(pass_tags(scene, option, names, engine.consts, restart))
     return out

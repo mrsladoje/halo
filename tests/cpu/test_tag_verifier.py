@@ -202,3 +202,10 @@ def test_a_keeper_behind_the_shooter_is_not_named():
     perception = Perception(you, (mate, keeper), 0.0, False)
     text = render_layout(perception, [PromptOption("goal", None, "shot:placed")], {"T1": mate, "O1": keeper})
     assert expected_tags(parse_prompt(text), label_engine())[0][0] == "clear"
+
+
+@pytest.mark.parametrize(("row_id", "slot"), [("J03WOY:40019:c:3000019", 3), ("J03WMX:33743:m:3000030", 1),
+                                              ("1986691:30520:c:3000209", 2)])  # fmt: skip
+def test_a_written_loss_that_mostly_ends_in_a_restart_disagrees(row_id, slot):
+    # Codex round 3: a pass at 98.98% restart, one at 98.50% and a shot at 88.09% (after contact) passed as ``loss``.
+    assert f"option {slot}: downside expected dead written loss" in _written(row_id)

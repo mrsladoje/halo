@@ -20,7 +20,7 @@ from fractions import Fraction
 
 import numpy as np
 
-from halo_sport.causal_tags import CLEAR_MARGIN, OPEN_CONTROL, THREAT_X
+from halo_sport.causal_tags import CLEAR_MARGIN, DEAD_SHARE, OPEN_CONTROL, THREAT_X
 from halo_sport.gate1a_movement import label_engine
 from halo_sport.kscev import (
     BALL_TYPES,
@@ -31,6 +31,7 @@ from halo_sport.kscev import (
     PASS_SAMPLES,
     PITCH_X,
     SAMPLE_TIMES,
+    Engine,
     Option,
     Scene,
     Team,
@@ -272,9 +273,10 @@ def _shot_contester(scene: Scene, path: np.ndarray, consts) -> tuple[int, float]
     return best_j, best
 
 
-def _shot_tags(scene: Scene, option: Option, label, names: list[str], engine) -> tuple[str, str, str]:
+def _shot_tags(scene: Scene, option: Option, label, names: list[str], engine, tree=None) -> tuple[str, str, str]:
     """A shot: the launch the engine scores, re-placed through its aim; its contester by the engine's shot contest
-    (``_shot_contester``)."""
+    (``_shot_contester``); ``dead`` when the restarts in its event ``tree`` (``_shot_restart``; without trees, the
+    untouched miss) reach ``DEAD_SHARE`` of its failure mass."""
     consts = engine.consts
     ball = BALL_TYPES[option.ball_type]
     spread = engine._shot_spread(scene, option, ball)
@@ -290,19 +292,24 @@ def _shot_tags(scene: Scene, option: Option, label, names: list[str], engine) ->
     goal_point = np.array([[PITCH_X, spread.shot.aim[0]]])
     path = place_paths(ball.name, np.array(row), origin, goal_point, consts).pos[0]
     j, margin = _shot_contester(scene, path, consts)
-    modes = label.fail_modes or {}
-    fail = sum(modes.values())
+    if tree is None:
+        modes = label.fail_modes or {}
+        ended, failed = modes["off_target"], sum(modes.values())
+    else:
+        ended, failed = _shot_restart(tree)
     if label.c < 0:
         down = "net_pos"
-    elif fail > 0 and modes["off_target"] >= 0.5 * fail:
+    elif failed > 0 and ended >= DEAD_SHARE * failed:
         down = "dead"
     else:
         down = "loss"
     return _obstacle(j, margin, names), "direct_win", down
 
 
-def _pass_tags(scene: Scene, option: Option, label, names: list[str], consts) -> tuple[str, str, str]:
-    """A pass: the engine's chosen launch (the solved launch whose arrival and speed match the label)."""
+def _pass_tags(scene: Scene, option: Option, label, names: list[str], consts, restart: tuple[float, float] = (0.0, 0.0)
+               ) -> tuple[str, str, str]:  # fmt: skip
+    """A pass: the engine's chosen launch (the solved launch whose arrival and speed match the label). ``restart`` is
+    ``(restart mass, failure mass)`` from its event tree (``_pass_restart``): ``dead`` from ``DEAD_SHARE`` up."""
     ball = BALL_TYPES[option.ball_type]
     if not label.feasible:
         return "clear", "low", "loss"
@@ -334,6 +341,8 @@ def _pass_tags(scene: Scene, option: Option, label, names: list[str], consts) ->
     loss = path[at, :2]
     oop = attackers_out_of_position(scene, loss, consts)
     down = f"exposed:{oop}" if oop >= 1 and loss[0] < THREAT_X else "loss"
+    if restart[1] > 1e-12 and restart[0] >= DEAD_SHARE * restart[1]:
+        down = "dead"
     return _obstacle(j, margin, names), upside, down
 
 
@@ -373,14 +382,94 @@ def expected_targets(shown: ShownDecision) -> list[str]:
 def expected_tags(shown: ShownDecision, engine) -> list[tuple[str, str, str]]:
     """``(obstacle, upside, downside)`` of every option, recomputed on the scene the prompt shows."""
     scene, names = shown_scene(shown)
-    labels = engine.label(scene, shown.options)
+    kept: dict[str, list] = {"pass": [], "shot": []}
+    labels = _keeping_trees(engine, kept).label(scene, shown.options)
+    passes = [k for k, (o, lab) in enumerate(zip(shown.options, labels, strict=True))
+              if not BALL_TYPES[o.ball_type].is_shot and lab.feasible]  # fmt: skip
+    shots = [k for k, (o, lab) in enumerate(zip(shown.options, labels, strict=True))
+             if BALL_TYPES[o.ball_type].is_shot and lab.feasible]  # fmt: skip
+    if engine.trees is not None and (len(kept["shot"]) != len(shots) or len(kept["pass"]) != (1 if passes else 0)):
+        raise ValueError(f"{len(kept['pass'])} pass and {len(kept['shot'])} shot trees for {len(passes)} passes and "
+                         f"{len(shots)} shots")  # fmt: skip
     out = []
-    for option, label in zip(shown.options, labels, strict=True):
+    for k, (option, label) in enumerate(zip(shown.options, labels, strict=True)):
         if BALL_TYPES[option.ball_type].is_shot:
-            out.append(_shot_tags(scene, option, label, names, engine))
+            tree = kept["shot"][shots.index(k)] if kept["shot"] and k in shots else None
+            out.append(_shot_tags(scene, option, label, names, engine, tree))
         else:
-            out.append(_pass_tags(scene, option, label, names, engine.consts))
+            restart = _pass_restart(kept["pass"][0], passes.index(k)) if kept["pass"] and k in passes else (0.0, 0.0)
+            out.append(_pass_tags(scene, option, label, names, engine.consts, restart))
     return out
+
+
+def _keeping_trees(engine, kept: dict[str, list]):
+    """A copy of ``engine`` whose event trees append each pass tree and shot tree they build to ``kept``."""
+    if engine.trees is None:
+        return engine
+    trees = engine.trees
+
+    class Keeping(type(trees)):
+        def pass_trees(self, *args, **kwargs):
+            tree = super().pass_trees(*args, **kwargs)
+            kept["pass"].append(tree)
+            return tree
+
+        def shot_tree(self, *args, **kwargs):
+            tree = super().shot_tree(*args, **kwargs)
+            kept["shot"].append(tree)
+            return tree
+
+    copy = Keeping(**{name: getattr(trees, name) for name in trees.__dataclass_fields__})
+    return Engine(engine.consts, engine.model, copy, engine.futures)
+
+
+def _race_split(race, rows: range | None) -> tuple[float, float]:
+    """``(restart mass, all mass)`` of a loose-ball race, entry by entry, over the paths ``rows`` (``None``: all)."""
+    ended = every = 0.0
+    for r, us, them in zip(race.point_row, race.p_us, race.p_them, strict=True):
+        if rows is None or int(r) in rows:
+            every += float(us) + float(them)
+    for r, m, line in zip(race.exit_row, race.exit_mass, race.exit_line, strict=True):
+        if rows is None or int(r) in rows:
+            every += float(m)
+            ended += float(m) if str(line) in ("side_line", "far_line", "own_line") else 0.0
+    return ended, every
+
+
+def _pass_restart(trees, j: int) -> tuple[float, float]:
+    """``(restart mass, failure mass)`` of feasible pass ``j`` in a pass tree, weighted as its cost is: clean
+    interceptions (no restart), clearances out of play (a restart unless into a net) and the loose balls, which end
+    as the race over their paths ends."""
+    failed = sum(float(m) for m, o in zip(trees.clean_mass, trees.clean_owner, strict=True) if int(o) == j)
+    ended = 0.0
+    cleared = [(float(m), str(line)) for m, line, o in zip(trees.clear_mass, trees.clear_line, trees.clear_owner,
+                                                           strict=True) if int(o) == j]  # fmt: skip
+    if sum(m for m, _ in cleared) > 1e-9:
+        failed += sum(m for m, _ in cleared)
+        ended += sum(m for m, line in cleared if line in ("side_line", "far_line", "own_line"))
+    loose = float(sum(trees.loose_mass[j]))
+    if loose > 1e-9:
+        r_end, r_all = _race_split(trees.race, range(*trees.spans[j]))
+        failed += loose
+        if r_all > 1e-12:
+            ended += loose * r_end / r_all
+    return ended, failed
+
+
+def _shot_restart(tree) -> tuple[float, float]:
+    """``(restart mass, failure mass)`` of a shot tree, weighted as its cost is: wide (a goal kick) and held, then the
+    loose balls after the woodwork, a block or a parry, which end as their race ends."""
+    failed = ended = 0.0
+    for name, m, _ in tree.settled:
+        failed += m
+        ended += m if name == "wide" else 0.0
+    if tree.race is not None:
+        loose = sum(m for *_, m in tree.loose)
+        r_end, r_all = _race_split(tree.race, None)
+        failed += loose
+        if r_all > 1e-12:
+            ended += loose * r_end / r_all
+    return ended, failed
 
 
 def expected_audit(p, v, c, ev) -> tuple[str, str, str, str, str]:

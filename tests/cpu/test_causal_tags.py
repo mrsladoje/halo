@@ -424,3 +424,13 @@ def test_tags_read_only_the_printed_precision(seed):
     tags = option_tags(perception, ids, options, keys, ENGINE)
     tags_o = option_tags(other, ids_o, options, keys, ENGINE)
     assert [(t.obstacle, t.upside, t.downside) for t in tags] == [(t.obstacle, t.upside, t.downside) for t in tags_o]
+
+
+@pytest.mark.parametrize(("row_id", "slot"), [("J03WOY:40019:c:3000019", 3), ("J03WMX:33743:m:3000030", 1),
+                                              ("1986691:30520:c:3000209", 2)])  # fmt: skip
+def test_a_failure_that_mostly_ends_in_a_restart_is_dead(row_id, slot):
+    # Codex round 3: passes at 98.98% and 98.50% restart and a shot at 88.09% restart (after contact) said ``loss``:
+    # the taggers read only the initial off-target share.
+    *_, tags = _written_scene_tags(row_id)
+    assert tags[slot - 1].downside == "dead"
+    assert tags[slot - 1].restart_share >= 0.5
