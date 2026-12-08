@@ -87,7 +87,7 @@ print(sealed[0].commit_id)")
       "\$$(calc "2 * (8 + $TRAIN_WALL + 2) / 60 * $PRICE_H200"); timeouts ${TRAINER_TIMEOUT}m + ${SERVER_TIMEOUT}m cap it at" \
       "\$$(calc "($TRAINER_TIMEOUT + $SERVER_TIMEOUT) / 60 * $PRICE_H200"). SFT $SFT_REPO@$SFT_REV. No hub push."
     [ "$MODE" = --detach ] && snapshot "smoke-$RUN"
-    GROUP="smoke-grpo-$RUN-$(date +%m%d%H%M%S)"
+    GROUP="smoke-grpo-$(tr A-Z a-z <<< "$RUN")-$(date +%m%d%H%M%S)"
     run_job "smoke-vllm-$RUN" --flavor h200 --timeout "${SERVER_TIMEOUT}m" --label "smoke=$RUN" \
       --network-group "$GROUP" --network-alias vllm -e VLLM_SERVER_DEV_MODE=1 -e HF_HOME=/tmp/hf --secrets HF_TOKEN \
       -v "$CODE/jinja-templates:/jinja-templates:ro" \
