@@ -185,7 +185,8 @@ def make_pair(base: Mapping, twin: Mapping) -> dict:
 
 
 def build_pairs(labelled: Path, n: int, workers: int, max_bases: int, final_sealed_run: bool = False
-                ) -> tuple[list[dict], dict]:  # fmt: skip
+                ) -> tuple[list[dict], dict, list[dict]]:  # fmt: skip
+    """The selected pairs, the yield report, and every search result (all twins of every kind, for other probes)."""
     bases = bases_from(labelled, final_sealed_run)[:max_bases]
     t0 = time.time()
     results = []
@@ -197,7 +198,7 @@ def build_pairs(labelled: Path, n: int, workers: int, max_bases: int, final_seal
     pairs, report = select_pairs(results, n)
     report["wall_seconds"] = time.time() - t0
     report["bases_available"] = len(bases_from(labelled, final_sealed_run))
-    return pairs, report
+    return pairs, report, results
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -446,8 +447,9 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(
                 f"the labelling run holds matches outside --matches: {sorted(set(info['matches']) - set(want))}"
             )
-        pairs, report = build_pairs(args.labelled, args.n, args.workers, args.max_bases, args.final_sealed_run)
+        pairs, report, results = build_pairs(args.labelled, args.n, args.workers, args.max_bases, args.final_sealed_run)
         args.out.mkdir(parents=True, exist_ok=True)
+        _write(args.out / "search_results.jsonl", results)
         _write(args.out / "pairs.jsonl", pairs)
         _write(args.out / "p3_base.jsonl", [pr["base"] for pr in pairs])
         _write(args.out / "p3_twin.jsonl", [pr["twin"] for pr in pairs])
