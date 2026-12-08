@@ -27,6 +27,8 @@ def _frame() -> Frame:
 @pytest.fixture
 def synthetic(monkeypatch):
     monkeypatch.setattr(gd, "true_frame", lambda m: _frame())
+    if hasattr(gd, "extrapolated_share"):  # row metadata read from the tracking files: none for a synthetic match
+        monkeypatch.setattr(gd, "extrapolated_share", lambda d: 0.0)
 
 
 def _mutant(kind: str):
