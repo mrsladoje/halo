@@ -7,11 +7,14 @@ states drawn inside the stated uncertainty, so the labels are what a player who 
 
 from __future__ import annotations
 
+import functools
+import json
 import math
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from halo_sport import fit_keeper_prior as kp
 from halo_sport.kscev import PITCH_Y, Engine, Option, OptionLabel, Scene, Team
 from halo_sport.movement import Draw, MovementModel, PassFutures
 
@@ -27,8 +30,9 @@ MIRRORED_TYPES = {
 
 @dataclass(frozen=True)
 class PerceptionConstants:
-    """Perception radii, the answer-key sample count and whether its hidden states come in antithetic pairs (all
-    DEFAULT)."""
+    """Perception radii, the answer-key sample count, whether its hidden states come in antithetic pairs, and whether
+    the hidden opposing keeper is drawn from the fitted keeper prior inside his stated radius (``keeper_offset``)
+    rather than uniformly on it (all DEFAULT)."""
 
     focus_half_angle: float = 20.0
     peripheral_half_angle: float = 100.0
@@ -44,6 +48,7 @@ class PerceptionConstants:
     hidden_speed_sigma: float = 2.5
     key_samples: int = 12
     antithetic: bool = False
+    keeper_prior: bool = True
 
     def __post_init__(self):
         if self.antithetic and self.key_samples % 2:
@@ -284,14 +289,81 @@ def _listed(perception: Perception) -> tuple[list[SeenPlayer], list[SeenPlayer]]
     return att, dfn
 
 
+KEEPER_GRID = 48  # cells per axis of the numerical inverse CDF of the restricted keeper prior
+
+
+@functools.cache
+def keeper_prior() -> tuple[np.ndarray, float]:
+    """The fitted keeper prior (``fit_keeper_prior``): weights and degrees of freedom."""
+    fitted = json.loads(kp.FITTED.read_text())
+    return np.asarray(fitted["weights"], float), math.inf if fitted["nu"] is None else float(fitted["nu"])
+
+
+def _inverse_cdf(edges: np.ndarray, mass: np.ndarray, q: float) -> float:
+    """The point of quantile ``q`` of the piecewise-uniform law with cell ``mass`` on ``edges``."""
+    cdf = np.concatenate([[0.0], np.cumsum(mass)])
+    return float(np.interp(q, cdf / cdf[-1], edges))
+
+
+def keeper_offset(ball: tuple[float, float], shown: tuple[float, float], radius: float, latent) -> np.ndarray:
+    """The hidden opposing keeper's offset from his ``shown`` position: a draw of the keeper prior at ``ball``
+    restricted to the disc of the stated ``radius`` (Bayes with a uniform perception error), driven by ``latent``
+    in ``(-1, 1)^2``.
+
+    A conditional inverse CDF (x at quantile ``(latent_0 + 1) / 2``, then y given x at ``(latent_1 + 1) / 2``) on a
+    ``KEEPER_GRID`` grid maps ``latent`` into the disc. A uniform ``latent`` gives an exact draw of the restricted
+    prior; ``-latent`` is uniform as well, so the antithetic partner is a valid draw too, at the mirrored quantiles
+    ``1 - q`` (the classic antithetic pair, which cancels the part of the label that is monotone in the keeper's
+    position). A latent of exactly 0 is "no hidden offset": the shown position, so a zero noise is the perceived
+    scene (``causal_tags.perceived_scene``); a uniform latent is never exactly 0. Reads only shown numbers: the ball
+    (the passer), the shown keeper and his radius.
+    """
+    latent = np.asarray(latent, float)
+    if radius <= 0 or not latent.any():
+        return np.zeros(2)
+    weights, nu = keeper_prior()
+    b, (sx, sy) = np.asarray(ball, float), shown
+    q = np.clip((latent + 1) / 2, 0.0, 1.0)
+    mid = (np.arange(KEEPER_GRID) + 0.5) / KEEPER_GRID * 2 - 1
+
+    def log_pdf(xy):
+        return kp.log_density(weights, nu, b, kp.keeper_coords(b, xy))
+
+    x_edges = sx + radius * np.linspace(-1, 1, KEEPER_GRID + 1)
+    xm = (x_edges[:-1] + x_edges[1:]) / 2
+    half = np.sqrt(np.maximum(radius**2 - (xm - sx) ** 2, 0.0))
+    grid = np.stack([np.broadcast_to(xm[:, None], (KEEPER_GRID, KEEPER_GRID)), sy + half[:, None] * mid], -1)
+    logd = log_pdf(grid)
+    x = _inverse_cdf(x_edges, np.exp(logd - logd.max()).sum(1) * half + 1e-12 * radius, q[0])
+    h = math.sqrt(max(radius**2 - (x - sx) ** 2, 0.0))
+    if h < 1e-9:
+        return np.array([x - sx, 0.0])
+    y_edges = sy + h * np.linspace(-1, 1, KEEPER_GRID + 1)
+    logd = log_pdf(np.stack([np.full(KEEPER_GRID, x), sy + h * mid], -1))
+    y = _inverse_cdf(y_edges, np.exp(logd - logd.max()) + 1e-12, q[1])
+    return np.array([x - sx, y - sy])
+
+
+def _opposing_keeper_row(perception: Perception) -> int | None:
+    """The noise row of the listed opposing goalkeeper (passer first, then teammates, then opponents)."""
+    att, dfn = _listed(perception)
+    return next((len(att) + k for k, pl in enumerate(dfn) if pl.is_gk), None)
+
+
 def scene_noise(perception: Perception, rng: np.random.Generator, consts: PerceptionConstants) -> np.ndarray:
     """The hidden-state draw of one sample: per listed player (passer first, then teammates, then opponents), the
     position offset inside the stated radius and the velocity offset (inside the radius, or the hidden-speed prior),
-    ``(players, 4)``. Both laws are symmetric about 0, so ``-noise`` is an equally likely draw."""
+    ``(players, 4)``. With ``keeper_prior`` the opposing keeper's position columns hold a latent uniform on
+    ``(-1, 1)^2`` instead, which ``scene_from_noise`` maps into his disc (``keeper_offset``). Every law is symmetric
+    about 0, so ``-noise`` is an equally likely draw."""
     att, dfn = _listed(perception)
+    gk_row = _opposing_keeper_row(perception) if consts.keeper_prior else None
     rows = []
-    for pl in att + dfn:
-        pos = _uniform_in_disk(rng, pl.pos_err) if pl.pos_err else np.zeros(2)
+    for k, pl in enumerate(att + dfn):
+        if k == gk_row and pl.pos_err:
+            pos = rng.uniform(-1.0, 1.0, 2)
+        else:
+            pos = _uniform_in_disk(rng, pl.pos_err) if pl.pos_err else np.zeros(2)
         if perception.speeds_hidden:
             vel = rng.normal(0.0, consts.hidden_speed_sigma, 2)
         else:
@@ -300,10 +372,17 @@ def scene_noise(perception: Perception, rng: np.random.Generator, consts: Percep
     return np.array(rows).reshape(-1, 4)
 
 
-def scene_from_noise(perception: Perception, noise: np.ndarray) -> Scene:
+def scene_from_noise(perception: Perception, noise: np.ndarray, keeper_prior: bool = True) -> Scene:
     """The true state of one sample: shown positions plus the position offsets, and shown velocities plus the
-    velocity offsets (with hidden speeds the shown velocity is 0, so the offset is the speed itself)."""
+    velocity offsets (with hidden speeds the shown velocity is 0, so the offset is the speed itself). With
+    ``keeper_prior`` (as ``scene_noise`` drew it) the opposing keeper's position columns are his latent, mapped by
+    ``keeper_offset``; a zero noise is the perceived scene either way."""
     att, dfn = _listed(perception)
+    noise = np.array(noise, float).reshape(-1, 4)
+    gk_row = _opposing_keeper_row(perception) if keeper_prior else None
+    if gk_row is not None:
+        gk, you = (att + dfn)[gk_row], perception.you
+        noise[gk_row, :2] = keeper_offset((you.x, you.y), (gk.x, gk.y), gk.pos_err, noise[gk_row, :2])
 
     def build(players, rows) -> Team:
         pos = np.array([[pl.x, pl.y] for pl in players]).reshape(-1, 2) + rows[:, :2]
@@ -321,7 +400,7 @@ def sample_scene(perception: Perception, rng: np.random.Generator, consts: Perce
     Unlisted players are unknown to the passer and are not in the sample. With hidden speeds, every speed (his own
     too) is drawn from a broad prior, since the prompt shows none.
     """
-    return scene_from_noise(perception, scene_noise(perception, rng, consts))
+    return scene_from_noise(perception, scene_noise(perception, rng, consts), consts.keeper_prior)
 
 
 def hidden_scenes(perception: Perception, rng: np.random.Generator, consts: PerceptionConstants) -> list[Scene]:
@@ -332,7 +411,8 @@ def hidden_scenes(perception: Perception, rng: np.random.Generator, consts: Perc
     scenes = []
     for _ in range(consts.key_samples // 2):
         noise = scene_noise(perception, rng, consts)
-        scenes += [scene_from_noise(perception, noise), scene_from_noise(perception, -noise)]
+        scenes += [scene_from_noise(perception, noise, consts.keeper_prior),
+                   scene_from_noise(perception, -noise, consts.keeper_prior)]  # fmt: skip
     return scenes
 
 

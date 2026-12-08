@@ -1,5 +1,6 @@
 """The keeper prior of the answer key (``fit_keeper_prior``): coordinates, fit, and the committed fit."""
 
+import json
 import math
 
 import numpy as np
@@ -73,3 +74,16 @@ def test_the_fit_refuses_development_and_held_out_matches():
         with pytest.raises(ValueError, match="development or held-out"):
             kp.calibration_points((td.SC_CALIBRATION[0], m))
 
+
+def test_the_committed_fit_is_from_the_18_calibration_matches_with_provenance_and_calibrated_ellipses():
+    fitted = json.loads(kp.FITTED.read_text())
+    assert fitted["matches"] == sorted(td.IDSSE_MATCHES + td.SC_CALIBRATION)
+    assert not set(fitted["matches"]) & set(td.SC_DEVELOPMENT + td.SC_HELD_OUT)
+    prov = fitted["provenance"]
+    assert prov["revision"] and not prov["revision"].endswith("-dirty") and prov["revision"] != "unknown"
+    assert set(prov["sha256"]["code"]) == set(kp.CODE)
+    names = prov["sha256"]["inputs"]
+    assert len([n for n in names if n.endswith(".npz")]) == 18 and len([n for n in names if n.endswith(".json")]) == 18
+    assert np.asarray(fitted["weights"]).shape == (5, 7) and fitted["points"] > 5000
+    for p, share in fitted["check"]["coverage"]["all"].items():
+        assert share == pytest.approx(float(p), abs=0.02)

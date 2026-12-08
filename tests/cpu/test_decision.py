@@ -6,6 +6,8 @@ from dataclasses import asdict, replace
 import numpy as np
 import pytest
 
+import halo_sport.decision as dec
+from halo_sport import fit_keeper_prior as kp
 from halo_sport.causal_tags import perceived_scene
 from halo_sport.decision import (
     ATTACKERS,
@@ -19,6 +21,9 @@ from halo_sport.decision import (
     answer_key,
     assign_ids,
     decision_gap,
+    hidden_scenes,
+    keeper_offset,
+    keeper_prior,
     mirror_option,
     perceive,
     render_layout,
@@ -349,3 +354,107 @@ def test_one_antithetic_pair_or_one_sample_has_no_standard_error_and_raises():
     four = [KeyLabel(0, 0, 0, ev, False, s + s) for ev, s in [(2.0, (-100.0, 104.0)), (0.0, (0.0, 0.0)),
                                                               (-8.0, (-8.0, -8.0))]]  # fmt: skip
     assert decision_gap(four, antithetic=True) == (pytest.approx(0.2), pytest.approx(0.08))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Keeper prior of the hidden opposing goalkeeper
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _keeper_frame() -> Frame:
+    """The passer wide at (85, 12): the opposing keeper (103, 34) is in his peripheral vision, with a radius."""
+    att = np.array([(85, 12), (70, 25), (72, 45), (80, 34), (50, 20), (45, 50), (40, 34), (5, 34)], float)
+    return _frame(att_pos=att, past_att_pos=None, past_def_pos=None)
+
+
+def _shown_keeper(perception):
+    return next(p for p in perception.players if p.team == "defenders" and p.is_gk)
+
+
+def _restricted_prior_mean(ball, shown, radius, n=400):
+    """Mean of the keeper prior restricted to the disc, by brute-force integration on a fine square grid (an
+    implementation independent of the sampler's conditional inverse CDF)."""
+    weights, nu = keeper_prior()
+    t = (np.arange(n) + 0.5) / n * 2 - 1
+    xy = np.stack(np.meshgrid(t, t, indexing="ij"), -1).reshape(-1, 2)
+    xy = xy[np.hypot(*xy.T) <= 1] * radius + shown
+    b = np.asarray(ball, float)
+    w = np.exp(kp.log_density(weights, nu, b, kp.keeper_coords(b, xy)))
+    return (xy * w[:, None]).sum(0) / w.sum()
+
+
+def test_the_hidden_keeper_follows_the_keeper_prior_inside_his_stated_radius():
+    perception = perceive(_keeper_frame(), np.random.default_rng(11))
+    gk = _shown_keeper(perception)
+    assert gk.pos_err > 2
+    ball, shown = (perception.you.x, perception.you.y), np.array([gk.x, gk.y])
+    # A zero latent is the shown position, so a zero noise stays the perceived scene.
+    assert np.array_equal(keeper_offset(ball, (gk.x, gk.y), gk.pos_err, [0.0, 0.0]), [0.0, 0.0])
+    rng = np.random.default_rng(5)
+    latent = rng.uniform(-1, 1, (3000, 2))
+    draws = np.array([keeper_offset(ball, (gk.x, gk.y), gk.pos_err, v) for v in latent])
+    mirror = np.array([keeper_offset(ball, (gk.x, gk.y), gk.pos_err, -v) for v in latent])
+    # Every draw (and every antithetic partner) is inside the stated radius: the radius stays honest.
+    assert np.hypot(*draws.T).max() <= gk.pos_err + 1e-9
+    assert np.hypot(*mirror.T).max() <= gk.pos_err + 1e-9
+    # Both members of the antithetic pairs follow the restricted prior, not the uniform disc (mean = shown).
+    target = _restricted_prior_mean(ball, shown, gk.pos_err) - shown
+    assert np.hypot(*target) > 0.5
+    np.testing.assert_allclose(draws.mean(0), target, atol=0.08)
+    np.testing.assert_allclose(mirror.mean(0), target, atol=0.08)
+    # The answer key's hidden states carry it: the keeper rows of the 48 antithetic samples.
+    consts = PerceptionConstants(key_samples=48, antithetic=True)
+    keepers = np.array([s.defenders.pos[s.defenders.is_gk][0] for s in hidden_scenes(perception, rng, consts)])
+    assert np.hypot(*(keepers - shown).T).max() <= gk.pos_err + 1e-9
+    np.testing.assert_allclose(keepers.mean(0) - shown, target, atol=0.3)
+    # The perceived scene keeps the shown keeper.
+    scene = perceived_scene(perception)
+    np.testing.assert_allclose(scene.defenders.pos[scene.defenders.is_gk][0], shown)
+
+
+def test_moving_the_true_keeper_inside_his_radius_with_the_same_prompt_leaves_the_key_unchanged(monkeypatch):
+    frame = _keeper_frame()
+    original = dec._uniform_in_disk
+    calls = []
+
+    def recording(rng, radius):
+        calls.append(original(rng, radius))
+        return calls[-1]
+
+    def observed(f: Frame, replay=None) -> tuple:
+        rng = np.random.default_rng(11)
+        it = iter(range(10**6))
+        if replay is None:
+            monkeypatch.setattr(dec, "_uniform_in_disk", recording)
+        else:
+            # Same rng draws, and the shown error of every player replayed, the keeper's shifted by ``replay``:
+            # the prompt is identical, only the true keeper differs.
+            def replaying(rng, radius):
+                original(rng, radius)
+                k = next(it)
+                return calls[k] - (replay[1] if k == replay[0] else 0.0)
+
+            monkeypatch.setattr(dec, "_uniform_in_disk", replaying)
+        perception = perceive(f, rng)
+        monkeypatch.setattr(dec, "_uniform_in_disk", original)
+        options, _ = decision_options(perceived_scene(perception), "synthetic", 42)
+        keys = answer_key(perception, options, Engine(), rng, PerceptionConstants(key_samples=8, antithetic=True))
+        return perception, render_prompt(perception, OPTIONS, rng)[0], options, [asdict(k) for k in keys]
+
+    perception, *base = observed(frame)
+    gk = _shown_keeper(perception)
+    assert any(o.ball_type.startswith("shot") for o in base[1])
+    # The keeper's position error is the first draw of his pair (position, velocity) of peripheral draws.
+    before = [p for p in perception.players[: perception.players.index(gk)] if p.pos_err and not p.age_s]
+    call = 2 * len(before)
+    # Moves along the line from the passer keep the keeper's view angle, so both stated radii stay the same.
+    away = frame.def_pos[frame.def_gk] - frame.att_pos[frame.passer]
+    for delta in (0.3 * away / np.hypot(*away), 1.0 * away / np.hypot(*away)):
+        def_pos = frame.def_pos.copy()
+        def_pos[frame.def_gk] += delta
+        moved = replace(frame, def_pos=def_pos)
+        # Still inside the stated radius of the same shown position, so the same prompt is an honest perception.
+        assert np.hypot(gk.x - def_pos[frame.def_gk][0], gk.y - def_pos[frame.def_gk][1]) <= gk.pos_err
+        again, *rest = observed(moved, (call, delta))
+        assert again == perception
+        assert rest == base
