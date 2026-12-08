@@ -114,7 +114,7 @@ submit_one() {
     "$HF" jobs run "$MODE" --name "$name" --flavor h200 --timeout 90m --secrets HF_TOKEN \
       --label "gate1d=$RUN_ID-run" \
       -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
-      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/probe-templates/jinja-templates:ro" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/jinja-templates:ro" \
       -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
@@ -135,7 +135,7 @@ submit_one() {
         mkdir -p /tmp/probe_src && cp -r /workspace/halo_sport /tmp/probe_src/  # outside /workspace: no halo package
         cd /tmp/probe_src && PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/probe_src /tmp/vllm/bin/python -m halo_sport.probe_models run \
           --model $R/merged --tokenizer $MODEL --candidate $CAND --questions /data/probe.jsonl \
-          --template-root /workspace/probe-templates --serve-args '--moe-backend triton --max-model-len 4096' --out $R/probe
+          --template-root /workspace --serve-args '--moe-backend triton --max-model-len 4096' --out $R/probe
         # Late writes to the mount can be lost at exit: the results also go to the job log (the summary as JSON, the
         # completions as gzip+base64 between markers), then an explicit bucket copy, then a wait for the mount to flush.
         echo G1D_SUMMARY_BEGIN; cat $R/probe/summary.json; echo G1D_SUMMARY_END
