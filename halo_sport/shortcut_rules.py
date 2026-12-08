@@ -31,6 +31,10 @@ from halo_sport.kscev import GOAL_Y, PITCH_X, fitted_xt_grid, xt_at
 from halo_sport.reward import OptionTruth, choice_reward
 
 RULES = ("safest", "riskiest", "most_forward", "highest_target_xt", "shoot", "first", "last")
+# Rank-k rules: reported, not gated by the balance. Option-set swaps that defeat a rank-1 rule can move the winner to
+# rank 2 (Codex review 5b: "second-most-forward target"); these show such a shift.
+DIAGNOSTIC_RULES = ("forward_2", "forward_3", "target_xt_2", "safest_2")
+ALL_RULES = RULES + DIAGNOSTIC_RULES
 BANDS = ("easy", "medium", "hard")
 SCOPES = ("all", "pass_only", *BANDS)
 GATED_SCOPES = SCOPES  # the PRD gates the training set and each band; pass-only is gated too (round 4 review)
@@ -62,7 +66,17 @@ def rule_picks(p: Sequence[float], aims: Sequence[tuple[float, float] | None], i
     points = [GOAL if a is None else a for a in aims]
     xt = [float(xt_at(_grid(), *pt)) for pt in points]
     shots = [i for i in range(k) if is_shot[i]]
+
+    def rank(values, r: int) -> int | None:  # the option ranked r-th (1-based) by value, ties to the first listed
+        order = sorted(range(k), key=lambda i: -values[i])
+        return order[r - 1] if r <= k else None
+
+    xs = [pt[0] for pt in points]
     return {
+        "forward_2": rank(xs, 2),
+        "forward_3": rank(xs, 3),
+        "target_xt_2": rank(xt, 2),
+        "safest_2": rank(list(p), 2),
         "safest": int(np.argmax(p)),
         "riskiest": int(np.argmin(p)),
         "most_forward": int(np.argmax([pt[0] for pt in points])),
@@ -103,11 +117,11 @@ def row_rules(row: dict) -> RowRules:
 
 def table(outcomes: Iterable[RowRules]) -> dict[str, dict[str, dict]]:
     """Per scope and rule: decisions ``n``, mean ``skill``, ``top1`` share, mean choice ``credit`` above uniform."""
-    acc = {s: {r: [0, 0.0, 0, 0.0] for r in RULES} for s in SCOPES}
+    acc = {s: {r: [0, 0.0, 0, 0.0] for r in ALL_RULES} for s in SCOPES}
     for o in outcomes:
         for s in o.scopes:
-            for r in RULES:
-                if o.skill[r] is None:
+            for r in ALL_RULES:
+                if o.skill.get(r) is None:
                     continue
                 a = acc[s][r]
                 a[0] += 1
@@ -145,8 +159,8 @@ def failures(tab: dict, scopes: Sequence[str] = GATED_SCOPES, tol: float = SKILL
 def format_table(tab: dict) -> str:
     lines = [f"{'scope':<10} {'rule':<18} {'n':>5} {'skill':>7} {'top1':>6} {'credit':>7}"]
     for s in SCOPES:
-        for r in RULES:
-            x = tab[s][r]
+        for r in ALL_RULES:
+            x = tab[s].get(r, {"n": 0})
             if x["n"]:
                 lines.append(f"{s:<10} {r:<18} {x['n']:>5} {x['skill']:>+7.3f} {x['top1']:>6.3f} {x['credit']:>+7.3f}")
     return "\n".join(lines)

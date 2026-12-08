@@ -928,7 +928,7 @@ def rule_wins(d: Decision) -> int:
     """How many simple and position rules (``shortcut_rules.RULES``) pick the best option of ``d``."""
     picks = shortcut_rules.rule_picks([k.p for k in d.keys], [o.aim for o in d.options], [k.is_shot for k in d.keys])
     best = int(np.argmax([k.ev for k in d.keys]))
-    return sum(i == best for i in picks.values())
+    return sum(picks[r] == best for r in shortcut_rules.RULES)
 
 
 def resampled_rows(d: Decision, layout: str, seed: int, consts: PerceptionConstants, n: int = RESAMPLES,
@@ -1281,12 +1281,24 @@ def _sum_counts(parts: list[dict]) -> dict:
     return out
 
 
-def merge(dirs: list[Path], out: Path) -> dict:
+BALANCE_MODES = ("rows-only", "swap")  # rows-only: original option sets, row selection only (DEFAULT)
+
+
+class UnbalancedCorpus(ValueError):
+    """The merged rows fail the Gate 1b simple-rule limits; the writer saves nothing."""
+
+
+def merge(dirs: list[Path], out: Path, balance_mode: str = "rows-only", allow_unbalanced: bool = False) -> dict:
     """Merge the shard outputs in ``dirs`` into one corpus at ``out``: check that the shards come from one run
     (``SHARED_KEYS``), cover every shard and every job exactly once and repeat no row id; apply the 50/50 balance
     per band (``balance``) to the rows in job order, as one unsharded run does, then the Gate 1b simple-rule fallback
-    (``rule_balance``, with the re-sampled option sets the jobs wrote under ``variants``); write ``rows.jsonl``,
-    ``decisions.jsonl`` and ``manifest.json``."""
+    (``rule_balance``): with ``balance_mode="rows-only"`` on the original option sets only (row selection), with
+    ``"swap"`` also with the re-sampled option sets the jobs wrote under ``variants``. When the result still fails
+    the limits (``shortcut_rules.failures``), raise ``UnbalancedCorpus`` and write nothing, unless
+    ``allow_unbalanced`` (recorded in the manifest). Writes ``rows.jsonl``, ``decisions.jsonl`` and
+    ``manifest.json``."""
+    if balance_mode not in BALANCE_MODES:
+        raise ValueError(f"balance mode {balance_mode!r} is not one of {BALANCE_MODES}")
     infos = [json.loads((Path(d) / SHARD_FILE).read_text()) for d in dirs]
     if not infos:
         raise ValueError("no shard directories")
@@ -1314,10 +1326,13 @@ def merge(dirs: list[Path], out: Path) -> dict:
     if len(set(ids)) != len(ids):
         dup = sorted({i for i in ids if ids.count(i) > 1})
         raise ValueError(f"duplicate row ids: {dup[:5]}")
-    out.mkdir(parents=True, exist_ok=True)
     paired, unpaired = flip_quota(rows)
     capped_rows, capped = balance(paired)
-    balanced, rule_info = rule_balance(capped_rows, variants)
+    balanced, rule_info = rule_balance(capped_rows, variants if balance_mode == "swap" else {})
+    if rule_info["failures_after"] and not allow_unbalanced:
+        raise UnbalancedCorpus("the balanced rows fail Gate 1b (nothing written): "
+                               + "; ".join(rule_info["failures_after"][:10]))  # fmt: skip
+    out.mkdir(parents=True, exist_ok=True)
     with (out / "rows.jsonl").open("w") as f:
         f.writelines(json.dumps(row) + "\n" for row in balanced)
     (out / "decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results))
@@ -1346,6 +1361,9 @@ def merge(dirs: list[Path], out: Path) -> dict:
         "pairs": pair_report(results, balanced),
         "balance": balance_report(balanced),
         "shortcut_rules": rule_info,
+        "balance_mode": balance_mode,
+        "allow_unbalanced": allow_unbalanced,
+        "gate1b_rules_pass": not rule_info["failures_after"],
         "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])) if results else 0.0,
         "shards": [{k: i[k] for k in ("shard", "jobs", "labelled", "rows_before_balance", "workers", "wall_seconds")}
                    | {"dir": str(d)} for d, i in sorted(zip(dirs, infos, strict=True), key=lambda x: x[1]["shard"])],
@@ -1355,11 +1373,11 @@ def merge(dirs: list[Path], out: Path) -> dict:
 
 
 def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, seed: int, mirror: bool,
-        commit: str | None = None) -> dict:  # fmt: skip
+        commit: str | None = None, balance_mode: str = "rows-only", allow_unbalanced: bool = False) -> dict:  # fmt: skip
     """Label ``n`` moments drawn in a fixed random order (each with its mirror when ``mirror``) and write the kept
     rows and the yield: one shard of one, merged in place."""
     run_shard(matches, n, workers, out, consts, seed, mirror, 0, 1, commit)
-    return merge([out], out)
+    return merge([out], out, balance_mode, allow_unbalanced)
 
 
 def main() -> None:
@@ -1378,20 +1396,33 @@ def main() -> None:
                     help="merge these shard outputs into --out (balance, checks, manifest); labels nothing")  # fmt: skip
     ap.add_argument("--engine-commit", default=None,
                     help="the engine commit to record where the checkout has no git (a Hugging Face job)")  # fmt: skip
+    ap.add_argument("--balance", choices=BALANCE_MODES, default="rows-only",
+                    help="Gate 1b fallback: rows-only (original option sets) or swap (re-sampled option sets too)")
+    ap.add_argument("--allow-unbalanced", action="store_true",
+                    help="write the corpus even when it fails the Gate 1b rule limits (recorded in the manifest)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    try:
+        report = _main(args)
+    except UnbalancedCorpus as e:
+        sys.stderr.write(f"{e}\n")
+        raise SystemExit(3) from e
+    sys.stdout.write(json.dumps(report, indent=1) + "\n")
+
+
+def _main(args) -> dict:
     if args.merge:
-        report = merge(args.merge, args.out)
+        report = merge(args.merge, args.out, args.balance, args.allow_unbalanced)
     else:
         consts = PerceptionConstants(key_samples=args.key_samples, antithetic=args.antithetic)
         mirror = not args.no_mirror
         if args.shard is None:
             report = run(CALIBRATION, args.moments, args.workers, args.out, consts, args.seed, mirror,
-                         args.engine_commit)  # fmt: skip
+                         args.engine_commit, args.balance, args.allow_unbalanced)  # fmt: skip
         else:
             report = run_shard(CALIBRATION, args.moments, args.workers, args.out, consts, args.seed, mirror,
                                args.shard, args.shards, args.engine_commit)  # fmt: skip
-    sys.stdout.write(json.dumps(report, indent=1) + "\n")
+    return report
 
 
 if __name__ == "__main__":

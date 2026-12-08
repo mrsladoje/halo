@@ -3,6 +3,8 @@ re-sample the option set of a decision a rule wins, else select rows, never chan
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
@@ -22,8 +24,9 @@ def test_rule_picks_read_p_aims_and_the_shot():
     p = [0.9, 0.4, 0.7]
     aims = [(30.0, 34.0), None, (60.0, 10.0)]  # option 2 is the shot: it aims at the goal
     picks = sr.rule_picks(p, aims, [False, True, False])
-    assert picks == {"safest": 0, "riskiest": 1, "most_forward": 1, "highest_target_xt": 1, "shoot": 1, "first": 0,
-                     "last": 2}  # fmt: skip
+    assert {r: picks[r] for r in sr.RULES} == {"safest": 0, "riskiest": 1, "most_forward": 1,
+                                               "highest_target_xt": 1, "shoot": 1, "first": 0, "last": 2}  # fmt: skip
+    assert (picks["forward_2"], picks["forward_3"], picks["safest_2"]) == (2, 0, 2)  # by x: shot 105, 60, 30
     assert sr.rule_picks(p, [(30.0, 34.0), (50.0, 34.0), (40.0, 34.0)], [False] * 3)["shoot"] is None
 
 
@@ -174,3 +177,30 @@ def test_a_rule_below_uniform_is_raised(synthetic):
     assert any("most_forward: skill -" in f for f in sr.failures(sr.report(rows)))
     out, info = gd.rule_balance(rows, alts)
     assert info["swaps"] > 0 and sr.failures(sr.report(out)) == []
+
+
+def test_rank_k_rules_are_reported_not_gated():
+    aims = [(30.0, 34.0), (80.0, 30.0), (60.0, 10.0), (50.0, 34.0)]
+    picks = sr.rule_picks([0.9, 0.4, 0.7, 0.8], aims, [False] * 4)
+    assert (picks["forward_2"], picks["forward_3"], picks["safest_2"]) == (2, 3, 3)
+    assert sr.rule_picks([0.9, 0.4], aims[:2], [False] * 2)["forward_3"] is None
+    tab = {s: {r: {"n": 10, "skill": 0.0, "top1": 0.1, "credit": 0.0} for r in sr.ALL_RULES} for s in sr.SCOPES}
+    tab["all"]["forward_2"] |= {"skill": 0.4, "top1": 0.5}
+    assert sr.failures(tab) == [] and "forward_2" in sr.format_table(tab)
+
+
+def test_rows_only_merge_never_swaps_and_refuses_an_unbalanced_corpus(synthetic, tmp_path, monkeypatch):
+    rows, alts = _corpus(300, 0.45, 3, 8)
+    out, info = gd.rule_balance(rows, {})
+    assert info["swaps"] == 0 and all(any(r is x for x in rows) for r in out)
+    monkeypatch.setattr(gd, "rule_balance", lambda rows, variants: (rows, {"failures_after": ["all x: bad"],
+                                                                            "dropped": 0}))  # fmt: skip
+    monkeypatch.setattr(gd, "flip_quota", lambda rows: (rows, 0))
+    monkeypatch.setattr(gd, "balance", lambda rows: (rows, 0))
+    shard = tmp_path / "s0"
+    shard.mkdir()
+    (shard / gd.SHARD_FILE).write_text(json.dumps({"shard": 0, "shards": 1, "jobs_total": 1}))
+    (shard / gd.LABELLED_FILE).write_text(json.dumps({"job": 0, "rows": [rows[0]], "kept": True}) + "\n")
+    with pytest.raises(gd.UnbalancedCorpus):
+        gd.merge([shard], tmp_path / "out")
+    assert not (tmp_path / "out" / "rows.jsonl").exists()
