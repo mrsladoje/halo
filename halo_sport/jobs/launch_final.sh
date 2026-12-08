@@ -8,6 +8,8 @@
 #   DATA=<dir> ENGINE_COMMIT=<sha>            launch_final.sh sft    <gemma4|qwen36>   # 1x H200: SFT, merge, push
 #   DATA=<dir> ENGINE_COMMIT=<sha> STEPS=<n>  launch_final.sh grpo   <gemma4|qwen36>   # 2x 1x H200: vLLM + trainer
 #   DATA=<dir> ENGINE_COMMIT=<sha> [STEPS=n]  launch_final.sh verify <gemma4|qwen36>   # laptop: list repos, check sizes
+#   DATA=<dir> ENGINE_COMMIT=<sha> [G2_INPUTS=<dir>] launch_final.sh gate2 <cand>  # 1x H200: base, then the sealed SFT
+#                                    model on vLLM 0.32.0: development set, leakage, MMLU 500, IFEval 541 (Gate 2)
 #
 # DRY RUN BY DEFAULT: `hf jobs run --dry-run` prints the job spec, submits nothing and costs nothing. SUBMIT=1 submits,
 # prints the job IDs, and 2 minutes later checks that each job is RUNNING and that its log grows.
@@ -30,7 +32,7 @@
 # (replace a sealed repo), SFT_TIMEOUT / GRPO_TIMEOUT (default: from the measured step times below), HF, PY.
 set -euo pipefail
 
-STAGE=${1:?stage: data, plain, plain-fetch, sft, grpo or verify}
+STAGE=${1:?stage: data, plain, plain-fetch, sft, gate2, grpo or verify}
 CAND=${2:-}
 HF=${HF:-/Users/admin/.venvs/hfjobs/bin/hf}
 PY=${PY:-/Users/admin/.venvs/halo-movement/bin/python}
@@ -351,6 +353,89 @@ except Exception as e:
     fi
     ;;
 
+  gate2)
+    # Gate 2 (PRD §8): ONE job serves base and then the sealed SFT model, one after the other, on a stock vLLM
+    # 0.32.0 in its own venv (the Gate 1d `run` stage install and serve flags), weights on the container disk only.
+    # Inputs: `python -m halo_sport.jobs.gate2 inputs` (development rows, 200 general + 50 plain leakage prompts the
+    # SFT never saw, MMLU 500, IFEval 541). The job log is the primary result channel (G2_SUMMARY_BEGIN/END; the raw
+    # completions as tar+gzip+base64 between G2_RAW_B64_BEGIN/END); then /outputs and an explicit `hf buckets cp`.
+    G2_INPUTS=${G2_INPUTS:-/Users/admin/Projects/white/data/dev/$ENG8/gate2}
+    for f in dev_rows.jsonl leak_general.jsonl leak_plain.jsonl mmlu.jsonl ifeval.jsonl manifest.json; do
+      [ -f "$G2_INPUTS/$f" ] || { echo "no $G2_INPUTS/$f: run python -m halo_sport.jobs.gate2 inputs first" >&2; exit 1; }
+    done
+    "$PY" -c "
+from halo_sport.evaluate import load_decisions
+rows = load_decisions('$G2_INPUTS/dev_rows.jsonl')  # refuses held-out and non-development matches
+print(f'gate2 inputs: {len(rows)} development rows from', sorted({r[\"match\"] for r in rows}))
+"
+    # The sealed revision: the commit that wrote _verified.json (hub_sync seal).
+    SFT_REV=$("$HUBPY" -c "
+import sys
+from huggingface_hub import HfApi
+api = HfApi()
+try:
+    sealed = [c for c in api.list_repo_commits('$SFT_REPO') if c.title.startswith('verified:')]
+    if not sealed or not api.file_exists('$SFT_REPO', '_verified.json', revision=sealed[0].commit_id):
+        sys.exit(3)
+    print(sealed[0].commit_id)
+except Exception as e:
+    print(e, file=sys.stderr); sys.exit(4)
+" 2>/dev/null) || SFT_REV=
+    if [ -z "$SFT_REV" ]; then
+      [ "$MODE" = --detach ] && { echo "$SFT_REPO is missing or not sealed (_verified.json): Gate 2 refused" >&2; exit 1; }
+      echo "WARNING (dry run): $SFT_REPO is missing or not sealed; the spec uses revision main. SUBMIT=1 refuses." >&2
+      SFT_REV=main
+    fi
+    G2_TIMEOUT=${G2_TIMEOUT:-60m}
+    echo "estimate $CAND gate2: vLLM install ~3 min (parallel to the SFT download); per model ~4.5 min vLLM start" \
+      "(+ ~3 min base download) + ~5 min answers (500 dev, 250 leakage, 500 MMLU, 541 IFEval); job ~35 min ~" \
+      "\$$(calc "35 / 60 * $PRICE_H200"); timeout $G2_TIMEOUT caps it at \$$(calc "${G2_TIMEOUT%m} / 60 * $PRICE_H200")"
+    echo "SFT model: $SFT_REPO@$SFT_REV; base $MODEL; inputs $G2_INPUTS"
+    [ "$MODE" = --detach ] && snapshot gate2
+    R=/tmp/run
+    run_job "fin-gate2-$CAND" --flavor h200 --timeout "$G2_TIMEOUT" --secrets HF_TOKEN --label "final=$ENG8-gate2" \
+      -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$G2_INPUTS:/gate2:ro" -v "$BUCKET:/outputs" \
+      "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
+        test -f /workspace/halo_sport/jobs/gate2.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
+        test -f /gate2/dev_rows.jsonl || { echo 'gate2 inputs not mounted at /gate2' >&2; exit 97; }
+        mkdir -p $R $OUT/gate2; cp /gate2/manifest.json $OUT/gate2/inputs_manifest.json; date +%s > $OUT/gate2/start; df -h /tmp
+        ( uv venv -q -p 3.12 /tmp/vllm && uv pip install -q --python /tmp/vllm/bin/python vllm==0.32.0 \
+          && { uv pip install -q --python /tmp/vllm/bin/python --no-deps lm-eval==0.4.9 \
+               && uv pip install -q --python /tmp/vllm/bin/python langdetect immutabledict nltk packaging \
+               || echo 'IFEval checker install FAILED: IFEval NOT RUN'; } ) > /tmp/vllm_install.log 2>&1 &
+        VLLM_PID=\$!
+        python -c \"from huggingface_hub import snapshot_download as s; print(s('$SFT_REPO', revision='$SFT_REV', local_dir='$R/sft-merged', ignore_patterns=['checkpoints/*', 'sft-adapter/*', 'meta/*', '_manifests/*']))\"
+        test -f $R/sft-merged/config.json || { echo 'merged SFT model not downloaded' >&2; exit 1; }
+        test -f $R/sft-merged/_verified.json || { echo 'SFT model at $SFT_REV is not sealed: Gate 2 refused' >&2; exit 1; }
+        du -sh $R/sft-merged; cat $R/sft-merged/_verified.json
+        wait \$VLLM_PID || { tail -30 /tmp/vllm_install.log; exit 1; }
+        tail -3 /tmp/vllm_install.log
+        mkdir -p /tmp/g2_src && cp -r /workspace/halo_sport /tmp/g2_src/  # outside /workspace: no halo package
+        cd /tmp/g2_src
+        PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/g2_src /tmp/vllm/bin/python -c 'from halo_sport.jobs import gate2; gate2.load_ifeval_checker(); print(\"IFEval checker OK\")' || true
+        RC=0
+        PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/g2_src /tmp/vllm/bin/python -m halo_sport.jobs.gate2 run --inputs /gate2 \
+          --base $MODEL --tokenizer $MODEL --sft $R/sft-merged --sft-repo $SFT_REPO --sft-revision $SFT_REV \
+          --serve-args '--moe-backend triton --max-model-len 4096' --out $R/g2 || RC=\$?
+        if [ -d $R/g2 ]; then
+          echo G2_RAW_B64_BEGIN; tar czf - -C $R g2 | base64 -w 0; echo; echo G2_RAW_B64_END
+          tar czf $R/g2_raw.tgz -C $R g2
+          cp $R/g2/gate2_summary.json $OUT/gate2/ 2>/dev/null || true
+          for f in g2/gate2_summary.json g2_raw.tgz; do
+            [ -f $R/\$f ] && hf buckets cp $R/\$f $BUCKET/final/$ENG8/$CAND/gate2/\$(basename \$f) || true
+          done
+        fi
+        date +%s > $OUT/gate2/end; sync; sleep 60
+        exit \$RC"
+    if [ "$MODE" = --detach ]; then
+      check_jobs "$JOB_ID"
+      echo "result: $HF jobs logs $JOB_ID | sed -n '/^G2_SUMMARY_BEGIN/,/^G2_SUMMARY_END/p'"
+    else
+      echo "dry run: nothing submitted. SUBMIT=1 DATA=$DATA ENGINE_COMMIT=$ENGINE_COMMIT $0 gate2 $CAND submits 1x h200." >&2
+    fi
+    ;;
+
   verify)
     RC=0
     echo "== SFT $SFT_REPO: expected merged model (config.json, model*.safetensors), sft-adapter/, meta/, checkpoints/, _verified.json"
@@ -365,5 +450,5 @@ except Exception as e:
     "$HF" buckets ls "${BUCKET#hf://buckets/}/final/$ENG8/$CAND" -R 2>&1 || true
     exit $RC
     ;;
-  *) echo "unknown stage $STAGE (data, plain, plain-fetch, sft, grpo, verify)" >&2; exit 2 ;;
+  *) echo "unknown stage $STAGE (data, plain, plain-fetch, sft, gate2, grpo, verify)" >&2; exit 2 ;;
 esac
