@@ -275,8 +275,12 @@ def test_p_break_tolerance_boundary(p_break, right):
 EDGE_WRITTEN = [
     ("R wins when it always fails", "0.00", True),
     ("R wins when it always fails", "0", True),
-    ("R wins when it always fails", "0.04", True),  # within the 0.05 tolerance, as for an interior break-even
-    ("R wins when it always fails", "0.05", True),
+    ("R wins when it always fails", "0.04", False),  # PRD §6.3: exactly right on 0.00, no tolerance
+    ("R wins when it always fails", "0.05", False),
+    ("R wins when it always fails", "0.01", False),
+    ("zero span, zero chal", "0.05", False),
+    ("zero span, zero tie", "0.05", False),
+    ("EV_S + C_R equals 0", "0.05", False),
     ("R wins when it always fails", "0.06", False),
     ("R wins when it always fails", ">1.00", False),
     ("R loses when it always works", ">1.00", True),

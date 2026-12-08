@@ -348,8 +348,8 @@ def audit_score(written: AuditFields, estimates: Sequence[OptionEstimate], choic
     p_right = f"{written.p:.2f}" == f"{own.p:.2f}"
     if own.p_star is not None:
         p_break_right = written.p_star is not None and abs(written.p_star - own.p_star) <= _P_BREAK_TOL
-    elif own.p_break == EDGE_ZERO:  # the true break-even is at or below 0: the same tolerance as an interior one
-        p_break_right = written.p_star is not None and written.p_star <= _P_BREAK_TOL
+    elif own.p_break == EDGE_ZERO:  # PRD §6.3: exactly right on 0.00, no tolerance
+        p_break_right = written.p_star is not None and written.p_star == 0
     else:
         p_break_right = written.p_break == ABOVE_ONE
     verdict_right = written.verdict == own.verdict and choice == own.pick
