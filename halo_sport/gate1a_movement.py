@@ -812,13 +812,25 @@ def run_value_gain(path: Path, matches: Sequence[str] | None = None) -> CheckRes
     )
     if groups is None:
         state, numbers, lines = _invalid(numbers, ["groups: missing (no match identities)"])
+    elif matches is not None and set(map(str, groups)) - set(map(str, matches)):
+        state, numbers, lines = _invalid(
+            numbers, [f"groups: passes from {sorted(set(map(str, groups)) - set(matches))}"]
+        )
     if d["oracle"].get("c_go") and "c" not in dev:
         state, numbers, lines = _invalid(numbers, ["c: the cost oracle is a go but no turnover rows are given"])
     if "c" in dev:
         c = dev["c"]
+        c_groups = c.get("groups")
         c_state, c_numbers, c_lines = decide_value_gain(
-            c["frame"], c["true"], c["model"], c["opp_shot_10s"], d["oracle"]["c_go"], c.get("groups", groups)
+            c["frame"], c["true"], c["model"], c["opp_shot_10s"], d["oracle"]["c_go"], c_groups, matches
         )
+        # The turnovers must come from the same population as the passes: the same matches, no others.
+        if c_groups is None:
+            c_state, c_lines = INVALID, [*c_lines, "c groups: missing (no match identities)"]
+        else:
+            outside = sorted(set(map(str, c_groups)) - set(map(str, matches if matches is not None else groups)))
+            if outside:
+                c_state, c_lines = INVALID, [*c_lines, f"c groups: turnovers from {outside}, not the passes' matches"]
         numbers["c_reported_only"] = c_numbers
         lines += [f"C (reported, no bar): {line}" for line in c_lines]
         if c_state == INVALID:
@@ -857,6 +869,7 @@ def event_share_problems(shares: dict[str, dict], matches: Sequence[str] | None 
         if s is None:
             out.append(f"{name}: missing")
             continue
+        before = len(out)
         sim, k, n, ci = s.get("simulated"), s.get("measured_k"), s.get("measured_n"), s.get("ci")
         if not isinstance(sim, (int, float)) or not math.isfinite(sim) or not 0 <= sim <= 1:
             out.append(f"{name}: simulated share {sim!r} is not a probability")
@@ -875,7 +888,26 @@ def event_share_problems(shares: dict[str, dict], matches: Sequence[str] | None 
                 out.append(f"{name}: per-match counts do not add up to {k} of {n}")
             if matches is not None and not set(by_match) <= set(matches):
                 out.append(f"{name}: counts from {sorted(set(by_match) - set(matches))}, outside the scope")
+            if len(out) == before:  # well formed: the CI must be the one its per-match counts give
+                want = measured_share_ci(by_match)
+                if not np.allclose(ends, want, atol=1e-9):
+                    out.append(f"{name}: CI {list(ends)} is not the match-cluster CI {want} of its per-match counts")
+    if matches is not None:
+        seen = {m for s in shares.values() if isinstance(s, dict) for m in (s.get("by_match") or {})}
+        missing = sorted(set(map(str, matches)) - seen)
+        if missing:
+            out.append(f"no share has counts from {missing}: every match's failed passes and shots are simulated")
     return out
+
+
+def measured_share_ci(by_match: dict[str, list[int]]) -> list[float]:
+    """The match-cluster bootstrap 95% CI of a measured share from its per-match counts ``{match: [k, n]}``: the
+    interval ``event_shares`` computes from the events themselves (``paired_bootstrap`` of the mean, seed 0)."""
+    names = sorted(by_match)
+    hits = np.concatenate([np.arange(by_match[m][1]) < by_match[m][0] for m in names]).astype(float)
+    groups = np.concatenate([np.full(by_match[m][1], m) for m in names])
+    ci = paired_bootstrap(lambda i: float(hits[i].mean()), len(hits), groups)
+    return [ci.low, ci.high]
 
 
 def decide_event_shares(shares: dict[str, dict], matches: Sequence[str] | None = None) -> tuple[str, dict, list[str]]:
@@ -1127,8 +1159,15 @@ def _write_pair(path_a: Path, a, path_b: Path, b) -> tuple[Path, Path]:
 
 
 def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, float] | None:
-    """The PRD ball-path response and the old gap, each a mean over defenders; ``None`` when the mirrored destination
-    is off the pitch.
+    """``anticipation_responses`` averaged over the release's defenders; ``None`` when the mirrored destination is off
+    the pitch."""
+    got = anticipation_responses(event, factory)
+    return None if got is None else (float(np.mean(got[0])), float(np.mean(got[1])))
+
+
+def anticipation_responses(event: MovementEvent, factory: Factory) -> tuple[np.ndarray, np.ndarray] | None:
+    """The PRD ball-path response and the old gap of each defender (the PRD's unit: each defender's displacement);
+    ``None`` when the mirrored destination is off the pitch.
 
     From the same frame, each defender's predicted displacement over ``ANTICIPATION_WINDOW_S`` under the played ball
     path and under the path mirrored across ``y = mirror_y``. PRD: for each destination, the displacement toward it
@@ -1151,7 +1190,7 @@ def anticipation_gaps(event: MovementEvent, factory: Factory) -> tuple[float, fl
         units.append(u / np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9))
     response = 0.5 * np.sum((moved[0] - moved[1]) * (units[0] - units[1]), axis=1)
     old_gap = np.sum(moved[0] * units[0], axis=1) - np.sum(moved[1] * units[1], axis=1)
-    return float(np.mean(response)), float(np.mean(old_gap))
+    return response, old_gap
 
 
 # Positive control (DEFAULT; the project lead sets the bar before the next development checkpoint): the same paired
@@ -1259,19 +1298,23 @@ def decide_anticipation(responses, groups, old_gaps=None, expected_groups=None) 
     return _state(ci.high_below(bars.ANTICIPATION_MAX_M)), numbers, lines
 
 
-def _anticipation_job(args) -> tuple[float, float] | None:
+def _anticipation_job(args) -> tuple[np.ndarray, np.ndarray] | None:
     event, spec = args
-    return anticipation_gaps(event, resolve(spec))
+    return anticipation_responses(event, resolve(spec))
 
 
 def anticipation_rows(events, spec: str, ex: ProcessPoolExecutor) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """PRD responses, old gaps and match ids of the events with an on-pitch mirrored destination."""
+    """PRD responses, old gaps and match ids, one row per defender (the PRD's unit, so every defender weighs the
+    same whatever his release's defender count), of the events with an on-pitch mirrored destination. The CI
+    resamples whole matches, so the defenders of one release never count as independent."""
     got = list(ex.map(_anticipation_job, [(e, spec) for e in events], chunksize=16))
     keep = [i for i, g in enumerate(got) if g is not None]
+    if not keep:
+        return np.zeros(0), np.zeros(0), np.zeros(0, str)
     return (
-        np.array([got[i][0] for i in keep]),
-        np.array([got[i][1] for i in keep]),
-        np.array([events[i].match_id for i in keep]),
+        np.concatenate([got[i][0] for i in keep]),
+        np.concatenate([got[i][1] for i in keep]),
+        np.concatenate([np.full(len(got[i][0]), events[i].match_id) for i in keep]),
     )
 
 
@@ -1376,11 +1419,36 @@ def export_plausibility(events, factory: Factory, out: Path, seed: int = 0) -> t
 PLAUSIBILITY_RANGE = (1.0, 5.0)  # the raters' score scale
 
 
-def plausibility_problems(scores: dict[str, float], key: list[dict]) -> list[str]:
-    """Why the blind ratings cannot decide: a scene of the key without a score, a score for no scene of the key, a
-    score that is not a finite number on ``PLAUSIBILITY_RANGE``, or a key without both played and unplayed scenes."""
-    ids = {k["id"] for k in key}
+PLAUSIBILITY_MATCHES = td.IDSSE_MATCHES + td.SC_CALIBRATION  # PRD: the review scenes are calibration scenes
+
+
+def plausibility_key_problems(key: list[dict]) -> list[str]:
+    """Why a review key is not the PRD's: not ``PLAUSIBILITY_SCENES`` (20) distinct scenes, not half played and half
+    unplayed (10 and 10), or a scene without its calibration match and frame (``export_plausibility`` writes both)."""
     out = []
+    n, played = len(key), sum(bool(k.get("played")) for k in key)
+    if n != bars.PLAUSIBILITY_SCENES or len({k.get("id") for k in key}) != n:
+        out.append(
+            f"the key holds {n} scenes ({len({k.get('id') for k in key})} distinct), not {bars.PLAUSIBILITY_SCENES}"
+        )
+    if played * 2 != bars.PLAUSIBILITY_SCENES or (n - played) * 2 != bars.PLAUSIBILITY_SCENES:
+        out.append(f"{played} played and {n - played} unplayed scenes, not {bars.PLAUSIBILITY_SCENES // 2} of each")
+    foreign = [
+        k.get("id")
+        for k in key
+        if str(k.get("match")) not in PLAUSIBILITY_MATCHES or not isinstance(k.get("frame"), int)
+    ]
+    if foreign:
+        out.append(f"scenes without a calibration match and frame: {foreign}")
+    return out
+
+
+def plausibility_problems(scores: dict[str, float], key: list[dict]) -> list[str]:
+    """Why the blind ratings cannot decide: a key that is not the PRD's (``plausibility_key_problems``), a scene of
+    the key without a score, a score for no scene of the key, a score that is not a finite number on
+    ``PLAUSIBILITY_RANGE``, or a key without both played and unplayed scenes."""
+    ids = {k["id"] for k in key}
+    out = plausibility_key_problems(key)
     missing, extra = sorted(ids - set(scores)), sorted(set(scores) - ids)
     if missing:
         out.append(f"{len(missing)} of {len(ids)} scenes not rated: {missing}")
@@ -1675,7 +1743,16 @@ def run_speed(events, label_spec: str | None, decisions: int = 200, seed: int = 
         label(engine, q.scene, options, 0)
         times.append(time.perf_counter() - start)
     state, numbers, lines = decide_speed(times)
-    return CheckResult(10, "8-option speed", state, "one 8-option evaluation <= 20 ms on CPU (mean)", numbers, lines)
+    provenance = {"model": label_spec or "label_engine", "inputs": label_input_hashes(label_spec), "seed": seed}
+    return CheckResult(
+        10,
+        "8-option speed",
+        state,
+        "one 8-option evaluation <= 20 ms on CPU (mean)",
+        numbers,
+        lines,
+        provenance=provenance,
+    )
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1877,6 +1954,8 @@ GATE_SCOPES = {
     10: td.SC_DEVELOPMENT,
 }
 MOVEMENT_MODEL_CHECKS = (3,)
+LABEL_ENGINE_CHECKS = (8, 10)  # checks of the corpus label engine: its name and the digests of its fitted files
+INPUT_FILE_CHECKS = (4, 5)  # checks read from another session's file: its digest
 
 
 def record_problems(n: int, d: dict, model: str, revision: str) -> list[str]:
@@ -1897,6 +1976,16 @@ def record_problems(n: int, d: dict, model: str, revision: str) -> list[str]:
         out.append("no model")
     elif n in MOVEMENT_MODEL_CHECKS and prov["model"] != model:
         out.append(f"model {prov['model']!r}, the scoreboard's is {model!r}")
+    elif n in LABEL_ENGINE_CHECKS and prov["model"] != "label_engine":
+        out.append(f"label engine {prov['model']!r}, the corpus's is 'label_engine'")
+    inputs = prov.get("inputs") or {}
+    if n in INPUT_FILE_CHECKS and not inputs:
+        out.append("no input digest")
+    if n in LABEL_ENGINE_CHECKS:
+        now = label_input_hashes(None)
+        stale = sorted(k for k, v in now.items() if inputs.get(k) != v)
+        if stale:
+            out.append(f"label inputs {stale} missing or not the fitted files of this checkout")
     return out
 
 

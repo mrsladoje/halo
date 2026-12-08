@@ -4,6 +4,7 @@ planted bad one, on synthetic data only."""
 import json
 import math
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -242,14 +243,21 @@ def test_check_files_from_other_sessions_are_read(tmp_path):
 # --------------------------------------------------------------------------------------------------------------------
 
 
-def _share(simulated, k, n, ci):
-    return {"simulated": simulated, "measured_k": k, "measured_n": n, "ci": ci,
-            "by_match": {"m1": [k // 2, n // 2], "m2": [k - k // 2, n - n // 2]}}  # fmt: skip
+SHARE_MATCHES = ["m1", "m2", "m3", "m4"]
+
+
+def _share(simulated, k, n, ci=None):
+    """A share measured on 4 matches with uneven per-match shares; its CI is the match-cluster CI of those counts
+    (``measured_share_ci``) unless ``ci`` is given."""
+    ks, ns = [k // 4 - 2, k // 4 + 1, k // 4 + 3, k - 3 * (k // 4) - 2], [n // 4] * 3 + [n - 3 * (n // 4)]
+    by_match = {m: [a, b] for m, a, b in zip(SHARE_MATCHES, ks, ns, strict=True)}
+    ci = g.measured_share_ci(by_match) if ci is None else ci
+    return {"simulated": simulated, "measured_k": k, "measured_n": n, "ci": ci, "by_match": by_match}
 
 
 def test_event_shares_must_lie_inside_the_measured_ci(tmp_path):
-    good = {name: _share(0.62, 60, 100, [0.5, 0.7]) for name in g.REQUIRED_EVENT_SHARES}
-    bad = {**good, "corner_after_shot": _share(0.30, 10, 100, [0.04, 0.2])}
+    good = {name: _share(0.62, 60, 100) for name in g.REQUIRED_EVENT_SHARES}
+    bad = {**good, "corner_after_shot": _share(0.30, 10, 100)}
     assert g.decide_event_shares(good)[0] == "pass"
     assert g.decide_event_shares(bad)[0] == "fail"
     assert g.decide_event_shares({})[0] == g.INVALID
@@ -327,8 +335,8 @@ def test_check_4_refuses_nonfinite_scores_missing_identities_and_missing_cost_ro
 
 def test_check_5_needs_every_required_share_well_formed():
     assert g.REQUIRED_EVENT_SHARES == PASS_SHARES + SHOT_SHARES
-    good = {name: _share(0.62, 60, 100, [0.5, 0.7]) for name in g.REQUIRED_EVENT_SHARES}
-    one = {"out_of_play_pass": _share(0.5, 1, 2, [0.1, 0.9])}
+    good = {name: _share(0.62, 60, 100) for name in g.REQUIRED_EVENT_SHARES}
+    one = {"out_of_play_pass": _share(0.5, 10, 20)}
     assert g.decide_event_shares(one)[0] == g.INVALID  # the review's false pass: one of nine shares
     for name, broken in (
         ("rebound_goal", {**good["rebound_goal"], "simulated": math.nan}),
@@ -337,8 +345,21 @@ def test_check_5_needs_every_required_share_well_formed():
         ("rebound_goal", {**good["rebound_goal"], "by_match": {"m1": [1, 5]}}),
     ):
         assert g.decide_event_shares({**good, name: broken})[0] == g.INVALID
-    assert g.decide_event_shares(good, ["m1", "m2"])[0] == "pass"
+    assert g.decide_event_shares(good, SHARE_MATCHES)[0] == "pass"
     assert g.decide_event_shares(good, ["m1"])[0] == g.INVALID  # counts from a match outside the scope
+
+
+def test_check_5_needs_every_match_and_the_ci_its_counts_give():
+    """Codex round 2: nine shares, all from one of 18 matches, each with a supplied CI of [0, 1], passed."""
+    good = {name: _share(0.62, 60, 100) for name in g.REQUIRED_EVENT_SHARES}
+    assert g.decide_event_shares(good, [*SHARE_MATCHES, "m5"])[0] == g.INVALID  # m5 supplies no counts
+    one_match = {
+        name: {"simulated": 0.8, "measured_k": 0, "measured_n": 2, "ci": [0, 1], "by_match": {"m1": [0, 2]}}
+        for name in g.REQUIRED_EVENT_SHARES
+    }
+    assert g.decide_event_shares(one_match, SHARE_MATCHES)[0] == g.INVALID
+    wide = {**good, "rebound_goal": _share(0.62, 60, 100, [0.0, 1.0])}
+    assert g.decide_event_shares(wide, SHARE_MATCHES)[0] == g.INVALID  # not the CI of its counts
 
 
 def test_check_7_refuses_missing_responses_matches_and_ratings(tmp_path, monkeypatch):
@@ -346,13 +367,20 @@ def test_check_7_refuses_missing_responses_matches_and_ratings(tmp_path, monkeyp
     assert g.decide_anticipation([0.0, 0.0], ["a", "b"])[0] == "pass"
     assert g.decide_anticipation([0.0, 0.0, np.nan], groups)[0] == g.INVALID  # the review's false pass
     assert g.decide_anticipation([0.0, 0.0], ["a", "b"], expected_groups=["a", "b", "c"])[0] == g.INVALID
-    key = [{"id": f"s{i}", "played": i < 10} for i in range(20)]
+    key = [{"id": f"s{i}", "played": i < 10, "match": g.PLAUSIBILITY_MATCHES[i % 18], "frame": i} for i in range(20)]
     full = {f"s{i}": 4.0 for i in range(20)}
     assert g.decide_plausibility(full, key)[0] == "pass"
     assert g.decide_plausibility({"s0": 22, "s10": 22}, key)[0] == g.INVALID  # two of twenty, off the scale
     assert g.decide_plausibility(dict.fromkeys(full, 99), key)[0] == g.INVALID
     assert g.decide_plausibility({**full, "s3": math.nan}, key)[0] == g.INVALID
     assert g.decide_plausibility({**full, "extra": 3.0}, key)[0] == g.INVALID
+    # Codex round 2: a two-scene key, and 1 played against 19 unplayed scenes without provenance, both passed.
+    two = [{"id": "a", "played": False, "match": key[0]["match"], "frame": 1}, {**key[0], "id": "b"}]
+    assert g.decide_plausibility({"a": 3, "b": 3}, two)[0] == g.INVALID
+    skew = [{"id": f"scene-{k}", "played": k != 0} for k in range(20)]
+    assert g.decide_plausibility({r["id"]: 3 for r in skew}, skew)[0] == g.INVALID
+    no_source = [{k: v for k, v in r.items() if k != "match"} for r in key]
+    assert g.decide_plausibility(full, no_source)[0] == g.INVALID
     assert g.combine_check_7("pass", None) == "waits"
     assert g.combine_check_7("pass", "pass") == "pass"
     assert g.combine_check_7("pass", g.INVALID) == g.INVALID
@@ -407,9 +435,17 @@ def test_scoreboard_reads_only_gate_records_of_this_model_revision_and_scope(tmp
         assert got["state"] == "stale" and got["recorded"] == "pass"
     (tmp_path / "check_3.json").write_text(json.dumps({"name": "old", "state": "pass", "log": []}))
     assert g.gate_files(tmp_path, "learned", "abc")["3"]["state"] == "stale"  # no provenance at all
-    record(8, model="label_engine")
+    record(8, model="label_engine", inputs=g.label_input_hashes(None))
     assert g.gate_files(tmp_path, "learned", "abc")["8"]["state"] == "pass"  # check 8's model is its label engine
     assert g.gate_files(tmp_path, "learned", "abc-dirty")["8"]["state"] == "stale"
+    # Codex round 2: a record declaring this revision passed with another label engine and no input digest.
+    for bad in ({"model": "learned_label"}, {"inputs": {}}, {"inputs": {"value_shape.json": "0" * 64}}):
+        record(8, **{"model": "label_engine", "inputs": g.label_input_hashes(None), **bad})
+        assert g.gate_files(tmp_path, "learned", "abc")["8"]["state"] == "stale"
+    record(5, model="event_shares.json")
+    assert g.gate_files(tmp_path, "learned", "abc")["5"]["state"] == "stale"  # no digest of its input file
+    record(5, model="event_shares.json", inputs={"event_shares.json": "ab"})
+    assert g.gate_files(tmp_path, "learned", "abc")["5"]["state"] == "pass"
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -610,16 +646,22 @@ def test_mirrored_query_mirrors_the_ball_across_the_tracked_release_ball(event):
     np.testing.assert_array_equal(m.ball_xyz[:, 0], q.ball_xyz[:, 0])
 
 
-def test_plausibility_review_export_and_bar(event, tmp_path):
-    scenes_path, key_path = g.export_plausibility([event, event], g.constant_velocity_factory, tmp_path)
+def test_plausibility_review_export_and_bar(event, tmp_path, monkeypatch):
+    monkeypatch.setattr(g, "PLAUSIBILITY_MATCHES", ("synthetic",))
+    scenes_path, key_path = g.export_plausibility([event] * 20, g.constant_velocity_factory, tmp_path)
     scenes, key = json.loads(scenes_path.read_text()), json.loads(key_path.read_text())
-    assert sorted(k["played"] for k in key) == [False, True]
+    assert sorted(k["played"] for k in key) == [False] * 10 + [True] * 10
     assert "played" not in json.dumps(scenes)
     assert scenes[0]["response"][-1]["t"] == pytest.approx(2.0)
-    played = next(k["id"] for k in key if k["played"])
-    unplayed = next(k["id"] for k in key if not k["played"])
-    assert g.decide_plausibility({played: 4.0, unplayed: 3.6}, key)[0] == "pass"
-    assert g.decide_plausibility({played: 4.0, unplayed: 3.0}, key)[0] == "fail"
+    played = [k["id"] for k in key if k["played"]]
+    unplayed = [k["id"] for k in key if not k["played"]]
+    assert g.decide_plausibility({**dict.fromkeys(played, 4.0), **dict.fromkeys(unplayed, 3.6)}, key)[0] == "pass"
+    assert g.decide_plausibility({**dict.fromkeys(played, 4.0), **dict.fromkeys(unplayed, 3.0)}, key)[0] == "fail"
+    # Codex round 2: a two-scene export passed with two ratings. The key must be the PRD's 20 scenes, 10 and 10.
+    _, short = g.export_plausibility([event, event], g.constant_velocity_factory, tmp_path / "short")
+    short_key = json.loads(short.read_text())
+    two = {k["id"]: 4.0 for k in short_key}
+    assert g.decide_plausibility(two, short_key)[0] == g.INVALID
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1038,3 +1080,30 @@ def test_decompose_noise_splits_variance_and_counts_flips():
     assert got["share_movement_draw"] > 0.8
     assert got["best_option_flip_share"] == 0.25
     assert got["share_event_tree_draws"] == 0.0
+
+
+def test_check_4_refuses_turnovers_from_another_population(tmp_path):
+    """Codex round 2: valid pass groups with turnover rows from another match passed."""
+    pop = {"frame": [0.8, 0.2] * 3, "true": [0.1, 0.9] * 3, "model": [0.1, 0.9] * 3}
+    path = tmp_path / "value_gain.json"
+    v = {**pop, "own_shot_10s": [False, True] * 3, "groups": ["A", "A", "B", "B", "C", "C"]}
+    c = {**pop, "opp_shot_10s": [False, True] * 3, "groups": ["A", "A", "B", "B", "C", "C"]}
+    for c_groups, want in ((c["groups"], "pass"), (["other"] * 6, g.INVALID), (None, g.INVALID)):
+        dev = {"v": v, "c": {**c, "groups": c_groups} if c_groups else {k: x for k, x in c.items() if k != "groups"}}
+        path.write_text(json.dumps({"oracle": {"v_go": True, "c_go": True}, "development": dev}))
+        assert g.run_value_gain(path, ["A", "B", "C"]).state == want
+        assert g.run_value_gain(path).state == want
+
+
+def test_check_7_weighs_every_defender_alike(monkeypatch):
+    """Codex round 2 (check7_weighting): per match, a release with 1 defender (response 0) and one with 11 (0.09 m).
+    Equal release weights gave 0.045 m and a pass; the PRD's unit is each defender, so the mean is 0.0825 m."""
+    events = [SimpleNamespace(match_id=m, n=n) for m in ("a", "b", "c") for n in (1, 11)]
+    monkeypatch.setattr(g, "resolve", lambda spec: None)
+    monkeypatch.setattr(
+        g, "anticipation_responses", lambda e, f: (np.full(e.n, 0.0 if e.n == 1 else 0.09), np.zeros(e.n))
+    )
+    responses, _, groups = g.anticipation_rows(events, "x", _InlinePool())
+    assert len(responses) == 36 and list(groups[:12]) == ["a"] * 12
+    state, numbers, _ = g.decide_anticipation(responses, groups)
+    assert state == "fail" and numbers["mean_response_m"].estimate == pytest.approx(0.0825)
