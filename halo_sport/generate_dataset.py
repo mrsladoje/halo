@@ -309,12 +309,20 @@ def keep(d: Decision | None) -> bool:
     return drop_reason(d) is None
 
 
-def drop_counts(reasons: list[str | None], balance_dropped: int = 0) -> dict[str, dict[str, float]]:
-    """Per filter (``FILTERS``, then the balance cap), the decisions it drops and their share of all ``reasons``
-    (one per labelled moment; ``None`` = passed the filters). Each decision counts at its first failing filter."""
+def drop_counts(reasons: list[str | None], balance_dropped: int = 0, rows: int | None = None,
+                row_drops: dict[str, int] | None = None) -> dict[str, dict]:  # fmt: skip
+    """The drops of each filter, each labelled with its unit and its share of the total of that unit.
+
+    The generator filters (``FILTERS``) drop moments: one entry of ``reasons`` per labelled moment (``None`` = passed
+    every filter), each moment counted at its first failing filter, the share over ``len(reasons)``. The balance cap
+    and the ``row_drops`` filters drop rows (a counterfactual pair is two rows of one moment): their share is over the
+    ``rows`` written before those filters (``None`` when ``rows`` is not given)."""
     n = max(1, len(reasons))
-    counts = {f: sum(r == f for r in reasons) for f in FILTERS} | {BALANCE_CAP: balance_dropped}
-    return {f: {"count": c, "share": c / n} for f, c in counts.items()}
+    out: dict[str, dict] = {f: {"unit": "moment", "count": c, "share": c / n}
+                            for f in FILTERS for c in [sum(r == f for r in reasons)]}  # fmt: skip
+    for f, c in {BALANCE_CAP: balance_dropped, **(row_drops or {})}.items():
+        out[f] = {"unit": "row", "count": c, "share": None if rows is None else c / max(1, rows)}
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -829,7 +837,7 @@ def merge(dirs: list[Path], out: Path) -> dict:
         "kinds": {k: sum(r.get("kind") == k for r in results) for k in ("trap", "safe", "neither")},
         "passed_g_min": sum(r["g"] >= r["g_min"] for r in labelled),
         "bands_kept": {b: sum(r["kept"] and r.get("band") == b for r in results) for b, _ in BANDS},
-        "drops": drop_counts([r["dropped"] for r in results], capped),
+        "drops": drop_counts([r["dropped"] for r in results], capped, len(rows)),
         "rows_before_balance": len(rows),
         "rows_written": len(balanced),
         "pairs": pair_report(results, balanced),

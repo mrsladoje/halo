@@ -334,3 +334,11 @@ def test_balance_is_exact_in_every_band_on_random_pairs():
         report = gd.balance_report(kept)
         assert all(report[b]["trap"] == report[b]["safe"] for b in ("easy", "medium", "hard"))
         assert gd.balance(rows) == (kept, len(rows) - len(kept))
+
+
+def test_drop_shares_count_moments_and_rows_separately():
+    """Dropping four rows of two moments was reported as a 200% drop share (Codex round 2)."""
+    counts = gd.drop_counts([None, None], balance_dropped=4, rows=4)
+    assert counts[gd.BALANCE_CAP] == {"unit": "row", "count": 4, "share": 1.0}
+    assert all(counts[f]["unit"] == "moment" for f in gd.FILTERS)
+    assert all(c["share"] is None or 0 <= c["share"] <= 1 for c in counts.values())
