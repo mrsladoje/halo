@@ -63,12 +63,12 @@ def _config_cli(args) -> None:
 
 def _check_cli(args) -> None:
     """In the halo image: parse each run's config as the environmental script does and run its pre-load checks."""
-    from halo.data.chat_render import render_generation_prompt, tokenize_rendered  # noqa: PLC0415
-    from halo.environments.registry import build_environment  # noqa: PLC0415
-    from halo.trainers.grpo.grpo_rules import reject_conflicting_maxrl, reject_inert_std_floor  # noqa: PLC0415
     import transformers.training_args  # noqa: PLC0415
     from transformers import AutoTokenizer  # noqa: PLC0415
 
+    from halo.data.chat_render import render_generation_prompt, tokenize_rendered  # noqa: PLC0415
+    from halo.environments.registry import build_environment  # noqa: PLC0415
+    from halo.trainers.grpo.grpo_rules import reject_conflicting_maxrl, reject_inert_std_floor  # noqa: PLC0415
     from halo_sport import evaluate as ev  # noqa: PLC0415
     from halo_sport.env import register  # noqa: PLC0415
     from halo_sport.reward import SYSTEM_PROMPT  # noqa: PLC0415
@@ -129,7 +129,7 @@ def _check_cli(args) -> None:
         same = mine == theirs
         bad |= not same
         if not same:
-            k = next((i for i, (x, y) in enumerate(zip(mine, theirs)) if x != y), min(len(mine), len(theirs)))
+            k = next((i for i, (x, y) in enumerate(zip(mine, theirs, strict=False)) if x != y), min(len(mine), len(theirs)))
             sys.stdout.write(f"RENDER DIFF at token {k}: spike {tok.decode(mine[max(0, k - 8):k + 8])!r} | "
                              f"trainer {tok.decode(theirs[max(0, k - 8):k + 8])!r} ids {mine[k:k + 4]} {theirs[k:k + 4]}\n")  # fmt: skip
         sys.stdout.write(f"RENDER {'SAME' if same else 'DIFFERENT'} {r['id']}: {len(mine)} vs {len(theirs)} tokens; "

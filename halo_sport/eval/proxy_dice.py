@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import itertools
 import json
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
@@ -81,7 +82,7 @@ def decision(rng: np.random.Generator, trap: bool, safe_positive: bool, pool: li
         k = int(rng.integers(2, 5))
         picks = [pool[int(i)] for i in rng.choice(len(pool), k, replace=False)]
         ps = [p for _, p in picks]
-        if len(set(ps)) < k or not 0.02 <= min(ps) or max(ps) >= 1.0:
+        if len(set(ps)) < k or not min(ps) >= 0.02 or max(ps) >= 1.0:
             continue
         if safe_positive and max(ps) < 0.8:
             continue
@@ -148,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "items.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     (args.out / "manifest.json").write_text(json.dumps(man, indent=1) + "\n")
-    print(json.dumps(man, indent=1))
+    sys.stdout.write(json.dumps(man, indent=1) + "\n")
 
 
 if __name__ == "__main__":
