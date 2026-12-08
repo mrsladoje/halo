@@ -8,9 +8,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from halo_sport import movement as mv
 from halo_sport import tracking_data as td
 from halo_sport.fit_value_shape import QueryFuture, resolve_query_ball
 from halo_sport.kscev import (
+    _SIM_DT,
     BALL_TYPES,
     PITCH_X,
     PITCH_Y,
@@ -456,7 +458,16 @@ def test_scene_context_handles_empty_defenders_without_warning():
 def test_v2_network_causality_mirror_and_mlx_parity():
     from halo_sport.movement import V2_DEFAULT_CONFIG
 
-    cfg = dict(V2_DEFAULT_CONFIG, dec_layers=2, dec_ff=160, dec_no_pre_ff=1, dec_act="relu", tau_obs=0.21, run_through=1, goal_lead=0.0)
+    cfg = dict(
+        V2_DEFAULT_CONFIG,
+        dec_layers=2,
+        dec_ff=160,
+        dec_no_pre_ff=1,
+        dec_act="relu",
+        tau_obs=0.21,
+        run_through=1,
+        goal_lead=0.0,
+    )
     w = random_weights(cfg, seed=11)
     model = MovementModel(Network(w, cfg), CONSTS)
     scene = _scene(9)
@@ -505,11 +516,15 @@ def test_v2_network_causality_mirror_and_mlx_parity():
             "path": mx.array(path_features(path)[:n_path][None].astype(np.float32)),
             "pos": mx.array(np.concatenate([scene.attackers.pos, scene.defenders.pos])[None].astype(np.float32)),
             "vel": mx.array(np.concatenate([scene.attackers.vel, scene.defenders.vel])[None].astype(np.float32)),
-            "kin": mx.array(np.column_stack([
-                np.concatenate([scene.attackers.top_speed, scene.defenders.top_speed]),
-                np.concatenate([scene.attackers.max_acc, scene.defenders.max_acc]),
-                np.concatenate([scene.attackers.max_dec, scene.defenders.max_dec]),
-            ])[None].astype(np.float32)),
+            "kin": mx.array(
+                np.column_stack(
+                    [
+                        np.concatenate([scene.attackers.top_speed, scene.defenders.top_speed]),
+                        np.concatenate([scene.attackers.max_acc, scene.defenders.max_acc]),
+                        np.concatenate([scene.attackers.max_dec, scene.defenders.max_dec]),
+                    ]
+                )[None].astype(np.float32)
+            ),
         }
         p_mx = {k: mx.array(v.astype(np.float32)) for k, v in w.items()}
         logits_m, out_m = network_v2(p_mx, cfg, w_mx, mx.array(vis_np[:, :n_path]))
@@ -614,3 +629,45 @@ def test_a_defender_cannot_be_assigned_a_sideways_point_out_of_his_two_dimension
         if c.side == 1:
             off = np.asarray(c.point) - (dfn.pos[0] + c.until * dfn.vel[0])
             assert np.hypot(*off) <= 7 * 0.05 * 0.05 * 14 * 15 / 2 + 0.005 + 1e-6
+
+
+def test_a_legal_discrete_braking_path_can_be_at_its_point():
+    """Codex round 2 (physics_edge): 14 steps of full braking from 8 m/s (the step controller brakes before each
+    step's move) end at x = 43.7625 at 0.7 s; the occupancy test wanted the continuous 43.885 and refused it."""
+    team = Team.build([[40.0, 34.0]], [[8.0, 0.0]])
+    dec = float(team.max_dec[0])
+    n = 14
+    v, x = 8.0, 40.0
+    for _ in range(n):
+        v -= dec * _SIM_DT
+        x += v * _SIM_DT
+    t = n * _SIM_DT
+    assert mv._can_be_at(team, np.array([0]), np.array([[x, 34.0]]), np.array([t]), 0.0).all()
+    # Still a bound: half a metre short of the braking path is out of reach.
+    assert not mv._can_be_at(team, np.array([0]), np.array([[x - 0.5, 34.0]]), np.array([t]), 0.0).any()
+
+
+def test_a_sampled_future_spreads_as_the_scaled_covariance_says():
+    """Codex round 2 (movement_edges): the covariance scale changed the reported covariance (x 0.873 at 1 s) but not
+    one sampled position. A draw's offset from the reference future now grows by sqrt(scale(t))."""
+    rng = np.random.default_rng(3875)
+    scene = Scene(
+        Team.build(rng.uniform([30, 15], [75, 53], (11, 2)), rng.normal(0, 0.5, (11, 2)), gk=0),
+        Team.build(rng.uniform([30, 15], [75, 53], (11, 2)), rng.normal(0, 0.5, (11, 2)), gk=0),
+        0,
+    )
+    t = np.arange(mv.N_PATH) * mv.PATH_DT
+    path = BallPath.from_samples(np.column_stack((scene.ball + np.outer(t, [5.0, -3.0]), t * 0.5)), 0.1, 2.0)
+    model = MovementModel.load()
+    assert model.covariance_scale is not None
+    unscaled = MovementModel(model.network, model.consts)
+    draw = Draw(0.4, rng.standard_normal((22, 2)))
+    for h in (1.0, 4.0):
+        ref = unscaled.future(scene, path).at(h)
+        free = unscaled.future(scene, path, draw=draw).at(h)
+        scaled = model.future(scene, path, draw=draw).at(h)
+        k = np.sqrt(model.covariance_scale.at(h))
+        assert k != pytest.approx(1.0, abs=0.01)
+        for team in ("attackers", "defenders"):
+            want = getattr(ref, team).pos + k * (getattr(free, team).pos - getattr(ref, team).pos)
+            np.testing.assert_allclose(getattr(scaled, team).pos, want, atol=1e-6)

@@ -552,8 +552,18 @@ def uses_closed_kinematics(config: dict) -> bool:
 
 
 def _pack_closed_batch(
-    pos, vel, goals, effort, vmax, acc, dec, chase, reaction: float = 0.0,
-    chase_goal=None, chase_until=None, run_through: bool = False,
+    pos,
+    vel,
+    goals,
+    effort,
+    vmax,
+    acc,
+    dec,
+    chase,
+    reaction: float = 0.0,
+    chase_goal=None,
+    chase_until=None,
+    run_through: bool = False,
 ):
     """Compile the closed-form segment table once for a batch ``(B, n)`` so any future time ``t`` evaluates in O(1)."""
     shape = np.broadcast_shapes(np.shape(pos)[:-1], np.shape(chase))
@@ -669,7 +679,9 @@ class _ClosedBatch:
             cout = None
             for s, _, drift, seg, cpx, cpy, cvx, cvy in c_segs:
                 here = _state(NUMPY_OPS, seg, np.maximum(tc - s, 0.0), drift, cpx, cpy, cvx, cvy)
-                cout = here if cout is None else tuple(np.where(tc >= s, h, o) for h, o in zip(here, cout, strict=True))
+                cout = (
+                    here if cout is None else tuple(np.where(tc >= s, h, o) for h, o in zip(here, cout, strict=True))
+                )
             p[:, c_mask] = np.stack([cout[0], cout[1]], axis=-1)
             v[:, c_mask] = np.stack([cout[2], cout[3]], axis=-1)
         return p, v
@@ -958,7 +970,11 @@ def _attention(q_in, kv_in, w, prefix: str, heads: int, mask=None, bias=None):
         v = qkv[..., 2, :, :].swapaxes(-2, -3)
     else:
         scale = np.float32(1.0 / math.sqrt(dh))
-        q = ((q_in.reshape(-1, width) @ w[f"{prefix}.wq"] + w[f"{prefix}.bq"]) * scale).reshape(*lead, lq, heads, dh).swapaxes(-2, -3)
+        q = (
+            ((q_in.reshape(-1, width) @ w[f"{prefix}.wq"] + w[f"{prefix}.bq"]) * scale)
+            .reshape(*lead, lq, heads, dh)
+            .swapaxes(-2, -3)
+        )
         kv2 = kv_in.reshape(-1, width)
         k = (kv2 @ w[f"{prefix}.wk"] + w[f"{prefix}.bk"]).reshape(*lead, lk, heads, dh).swapaxes(-2, -3)
         v = (kv2 @ w[f"{prefix}.wv"] + w[f"{prefix}.bv"]).reshape(*lead, lk, heads, dh).swapaxes(-2, -3)
@@ -1041,7 +1057,9 @@ def v2_derived_player_features_np(
     rel_bvel = (vel - ball_vel_xy[None]) / np.float32(10.0)
 
     # 3. Goal, touchline, offside line & formation slot error (7)
-    d_att_goal = np.sqrt((pos[:, 0] - np.float32(PITCH_X)) ** 2 + (pos[:, 1] - np.float32(PITCH_Y / 2)) ** 2 + np.float32(1e-6))
+    d_att_goal = np.sqrt(
+        (pos[:, 0] - np.float32(PITCH_X)) ** 2 + (pos[:, 1] - np.float32(PITCH_Y / 2)) ** 2 + np.float32(1e-6)
+    )
     d_def_goal = np.sqrt(pos[:, 0] ** 2 + (pos[:, 1] - np.float32(PITCH_Y / 2)) ** 2 + np.float32(1e-6))
     d_side = np.minimum(pos[:, 1], np.float32(PITCH_Y) - pos[:, 1]) / np.float32(PITCH_Y / 2)
     d_end = np.minimum(pos[:, 0], np.float32(PITCH_X) - pos[:, 0]) / np.float32(PITCH_X / 2)
@@ -1148,7 +1166,7 @@ def v2_path_features_np(path_f: np.ndarray) -> np.ndarray:
     by = (path_f[..., 1] + np.float32(1.0)) * np.float32(PITCH_Y / 2)
     dx0 = (bx - bx[..., :1]) / np.float32(30.0)
     dy0 = (by - by[..., :1]) / np.float32(30.0)
-    d0 = np.sqrt(dx0 ** 2 + dy0 ** 2 + np.float32(1e-6))
+    d0 = np.sqrt(dx0**2 + dy0**2 + np.float32(1e-6))
     return np.concatenate([path_f, np.stack([bspeed, dx0, dy0, d0], axis=-1)], axis=-1).astype(np.float32)
 
 
@@ -1168,7 +1186,10 @@ def v2_rel_pb_np(pos: np.ndarray, vel: np.ndarray, path_f: np.ndarray, vis_raw: 
     rows = np.arange(b)[:, None]
     pk = path_f[rows, j_k]  # (B, K, 10)
     b_k = np.stack(
-        [(pk[..., 0] + np.float32(1.0)) * np.float32(PITCH_X / 2), (pk[..., 1] + np.float32(1.0)) * np.float32(PITCH_Y / 2)],
+        [
+            (pk[..., 0] + np.float32(1.0)) * np.float32(PITCH_X / 2),
+            (pk[..., 1] + np.float32(1.0)) * np.float32(PITCH_Y / 2),
+        ],
         axis=-1,
     )
     bv_k = pk[..., 3:5] * np.float32(15.0)
@@ -1196,12 +1217,12 @@ def v2_rel_pb_np(pos: np.ndarray, vel: np.ndarray, path_f: np.ndarray, vis_raw: 
     d_proj = b_proj[:, :, None, :] - p_cv
     m_proj = np.sqrt(d_proj[..., 0] ** 2 + d_proj[..., 1] ** 2 + np.float32(1e-6))
 
-    ball_to_me = (
-        bv_k[:, :, None, 0] * (-d_cv[..., 0]) + bv_k[:, :, None, 1] * (-d_cv[..., 1])
-    ) / (np.maximum(m_cv, np.float32(0.5)) * np.float32(15.0))
-    me_to_proj = (
-        v0[..., 0] * d_proj[..., 0] + v0[..., 1] * d_proj[..., 1]
-    ) / (np.maximum(m_proj, np.float32(0.5)) * np.float32(8.0))
+    ball_to_me = (bv_k[:, :, None, 0] * (-d_cv[..., 0]) + bv_k[:, :, None, 1] * (-d_cv[..., 1])) / (
+        np.maximum(m_cv, np.float32(0.5)) * np.float32(15.0)
+    )
+    me_to_proj = (v0[..., 0] * d_proj[..., 0] + v0[..., 1] * d_proj[..., 1]) / (
+        np.maximum(m_proj, np.float32(0.5)) * np.float32(8.0)
+    )
     b_shift = np.broadcast_to((b_k - b_0)[:, :, None, :] / np.float32(30.0), d_start.shape)
     bz = np.broadcast_to(pk[:, :, None, 2], m_start.shape)
     bvz = np.broadcast_to(pk[:, :, None, 5], m_start.shape)
@@ -1279,7 +1300,9 @@ def weight_shapes(config: dict) -> dict[str, tuple[int, ...]]:
                 shapes[f"{name}.b{x}"] = (dim,)
 
         def feed_forward(name, dim, hid):
-            shapes.update({f"{name}.w1": (dim, hid), f"{name}.b1": (hid,), f"{name}.w2": (hid, dim), f"{name}.b2": (dim,)})
+            shapes.update(
+                {f"{name}.w1": (dim, hid), f"{name}.b1": (hid,), f"{name}.w2": (hid, dim), f"{name}.b2": (dim,)}
+            )
 
         for i in range(int(config["enc_layers"])):
             norm(f"enc.{i}.ln1", w)
@@ -1458,7 +1481,9 @@ class Network:
                     w[f"enc.{i}.ln1.w"],
                     w[f"enc.{i}.ln1.b"],
                     np.ascontiguousarray(
-                        np.concatenate([w[f"enc.{i}.attn.wq"] * inv_s, w[f"enc.{i}.attn.wk"], w[f"enc.{i}.attn.wv"]], axis=1)
+                        np.concatenate(
+                            [w[f"enc.{i}.attn.wq"] * inv_s, w[f"enc.{i}.attn.wk"], w[f"enc.{i}.attn.wv"]], axis=1
+                        )
                     ),
                     np.ascontiguousarray(
                         np.concatenate([w[f"enc.{i}.attn.bq"] * inv_s, w[f"enc.{i}.attn.bk"], w[f"enc.{i}.attn.bv"]])
@@ -1487,7 +1512,9 @@ class Network:
                     w[f"dec.{i}.ln2.w"],
                     w[f"dec.{i}.ln2.b"],
                     np.ascontiguousarray(
-                        np.concatenate([w[f"dec.{i}.self.wq"] * inv_s, w[f"dec.{i}.self.wk"], w[f"dec.{i}.self.wv"]], axis=1)
+                        np.concatenate(
+                            [w[f"dec.{i}.self.wq"] * inv_s, w[f"dec.{i}.self.wk"], w[f"dec.{i}.self.wv"]], axis=1
+                        )
                     ),
                     np.ascontiguousarray(
                         np.concatenate([w[f"dec.{i}.self.bq"] * inv_s, w[f"dec.{i}.self.bk"], w[f"dec.{i}.self.bv"]])
@@ -1595,9 +1622,26 @@ class Network:
         null = w["embed.null"]  # (D,)
         x = (unique_tokens + knot_embed[None, None, :]).astype(np.float32)  # (U, n, D)
         for (
-            _ln1w, _ln1b, _cwq, _cbq, cwkv, cbkv, cwo, cbo,
-            ln2w, ln2b, swqkv, sbqkv, swo, sbo,
-            ln3w, ln3b, ffw1, ffb1, ffw2, ffb2,
+            _ln1w,
+            _ln1b,
+            _cwq,
+            _cbq,
+            cwkv,
+            cbkv,
+            cwo,
+            cbo,
+            ln2w,
+            ln2b,
+            swqkv,
+            sbqkv,
+            swo,
+            sbo,
+            ln3w,
+            ln3b,
+            ffw1,
+            ffb1,
+            ffw2,
+            ffb2,
         ) in self._dec_packed:
             # Cross-attention to single null token: softmax weight is 1.0, so output is just V(null) @ wo + bo!
             v_null = (null @ cwkv[:, width:] + cbkv[width:]) @ cwo + cbo
@@ -1755,9 +1799,26 @@ class Network:
                 knot_emb = w["embed.knot"][act_knots]  # (Ka, D)
                 x = (uniq_tokens[enc_idx, None, :, :] + knot_emb[None, :, None, :]).astype(np.float32)
                 for layer_i, (
-                    ln1w, ln1b, cwq, cbq, cwkv, cbkv, cwo, cbo,
-                    ln2w, ln2b, swqkv, sbqkv, swo, sbo,
-                    ln3w, ln3b, ffw1, ffb1, ffw2, ffb2,
+                    ln1w,
+                    ln1b,
+                    cwq,
+                    cbq,
+                    cwkv,
+                    cbkv,
+                    cwo,
+                    cbo,
+                    ln2w,
+                    ln2b,
+                    swqkv,
+                    sbqkv,
+                    swo,
+                    sbo,
+                    ln3w,
+                    ln3b,
+                    ffw1,
+                    ffb1,
+                    ffw2,
+                    ffb2,
                 ) in enumerate(self._dec_packed):
                     # Layer 0: Q depends only on unique encodings (usually 2 instead of 16!)
                     if layer_i == 0 and len(uniq_encs) < n_paths:
@@ -1799,8 +1860,8 @@ class Network:
                     x = x + (ff @ ffw2 + ffb2).reshape(n_paths, ka, n, width)
 
                 x2d = _layer_norm(x.reshape(-1, width), w["dec.ln.w"], w["dec.ln.b"])
-                out_all[:, act_knots] = (x2d @ w["head.w"] + w["head.b"]).astype(float).reshape(
-                    n_paths, ka, n, N_MODES, 5
+                out_all[:, act_knots] = (
+                    (x2d @ w["head.w"] + w["head.b"]).astype(float).reshape(n_paths, ka, n, N_MODES, 5)
                 )
             out = np.moveaxis(out_all, 3, 1)  # (paths, M, K, n, 5)
         else:
@@ -1941,6 +2002,9 @@ class PlannedFuture:
         self.plan = plan  # (goal, effort, chase, chase_goal, chase_until) of one future: rolls the tracks on
         self.mixture: tuple | None = None  # (mode tracks (M, P, S + 1, n, 2) at the sigma points, prob (M,))
         self.covariance_scale: CovarianceScale | None = None
+        # A sampled future whose spread follows ``covariance_scale``: (reference future, scale). Its unchecked
+        # position at ``t`` is the reference's plus sqrt(scale(t)) times its own offset from the reference.
+        self.scaled_from: tuple[PlannedFuture, CovarianceScale] | None = None
         self._cache: dict[float, Scene] = {}
         self._checked_pos: dict[float, np.ndarray] = {}
         self._closed_batch = _closed_batch
@@ -2065,18 +2129,30 @@ def plan_futures(
             empty = np.empty((0, len(team), 2), float)
             return [
                 PlannedFuture(
-                    scene, empty, empty,
+                    scene,
+                    empty,
+                    empty,
                     (goal[b], effort[b], chase[b], *(None if x is None else x[b] for x in (chase_goal, chase_until))),
-                    consts, run_through, True, batch, b,
+                    consts,
+                    run_through,
+                    True,
+                    batch,
+                    b,
                 )
                 for b in range(len(goal))
             ]
         p, v = batch.eval_grid(np.arange(n_steps + 1) * DT)
         return [
             PlannedFuture(
-                scene, p[:, b], v[:, b],
+                scene,
+                p[:, b],
+                v[:, b],
                 (goal[b], effort[b], chase[b], *(None if x is None else x[b] for x in (chase_goal, chase_until))),
-                consts, run_through, True, batch, b,
+                consts,
+                run_through,
+                True,
+                batch,
+                b,
             )
             for b in range(len(goal))
         ]
@@ -2158,6 +2234,11 @@ def _prefetch_group(rows: list[tuple[PlannedFuture, float]]) -> None:
         for batch, idxs, bs, tqs in batch_groups.values():
             p_b, _ = batch.eval_grid_interp_batch(np.array(bs, int), np.array(tqs, float), need_vel=False)
             free[idxs] = p_b
+        for idx, (f, tq) in enumerate(items):
+            if f.scaled_from is not None:
+                ref, scale = f.scaled_from
+                base = _free_position(ref, tq)
+                free[idx] = base + math.sqrt(scale.at(tq)) * (free[idx] - base)
         t_arr = np.repeat([tq for _, tq in items], n)
         who = np.tile(np.arange(n), m)
         checked = _checked(team, who, free.reshape(-1, 2), t_arr, consts.reaction).reshape(m, n, 2)
@@ -2170,6 +2251,18 @@ def _prefetch_group(rows: list[tuple[PlannedFuture, float]]) -> None:
         behind = f._checked_pos[t_lo] if t_lo > 0.0 else team.pos
         vel = (pos - behind) / (t - t_lo)
         f._store(t, pos, vel)
+
+
+def _free_position(f: PlannedFuture, t: float) -> np.ndarray:
+    """``f``'s unchecked positions ``(n, 2)`` at ``t`` (its tracks, or rolled on past them)."""
+    have = len(f.track_pos) - 1
+    if have >= 0 and t <= have * DT + 1e-9:
+        return _interp_steps(f.track_pos, t)
+    if f.closed and f._closed_batch is not None:
+        return f._closed_batch.eval_grid_interp_batch(np.array([f._batch_idx]), np.array([t], float), need_vel=False)[
+            0
+        ][0]
+    return f.raw(t)[0]
 
 
 def _checked(team: Team, who: np.ndarray, free: np.ndarray, t: np.ndarray, reaction: float) -> np.ndarray:
@@ -2408,6 +2501,9 @@ class MovementModel:
         intents = self.intents(encoded, paths)
         plans = [_contest_arrays(scene, *_pick(it, draw), c) for it, c in zip(intents, contests, strict=True)]
         futures = _plan_batch(scene, plans, consts, t_max, *self.network.kinematics, lazy=lazy and not covariance)
+        if draw is not None:
+            refs = [_contest_arrays(scene, *_pick(it, None), c) for it, c in zip(intents, contests, strict=True)]
+            self._scale_draws(scene, futures, refs, consts, t_max, lazy and not covariance)
         if covariance:
             for f, it, contest in zip(futures, intents, contests, strict=True):
                 runs = [
@@ -2435,7 +2531,22 @@ class MovementModel:
         draw."""
         it = self.intents(self.encode(scene, context), [path])[0]
         runs = [_contest_arrays(scene, *_pick(it, d), contest) for d in draws]
-        return _plan_batch(scene, runs, self.consts if consts is None else consts, t_max, *self.network.kinematics)
+        consts = self.consts if consts is None else consts
+        futures = _plan_batch(scene, runs, consts, t_max, *self.network.kinematics)
+        self._scale_draws(
+            scene, futures, [_contest_arrays(scene, *_pick(it, None), contest)] * len(futures), consts, t_max
+        )
+        return futures
+
+    def _scale_draws(self, scene, futures, refs, consts, t_max, lazy: bool = False) -> None:
+        """Give each sampled future the spread ``PlannedFuture.covariance`` reports: its offset from the reference
+        future (the most likely mode without noise, the centre of that covariance) grows by sqrt(covariance_scale(t)),
+        so the sampled positions' second moment around the reference is the scaled covariance."""
+        if self.covariance_scale is None or not futures:
+            return
+        rolled = _plan_batch(scene, refs, consts, t_max, *self.network.kinematics, lazy=lazy)
+        for f, ref in zip(futures, rolled, strict=True):
+            f.scaled_from = (ref, self.covariance_scale)
 
     def future(self, scene: Scene, path: BallPath, **kwargs) -> PlannedFuture:
         contest = kwargs.pop("contest", None)
@@ -2545,11 +2656,15 @@ def _can_be_at(team: Team, who: np.ndarray, pts: np.ndarray, t: np.ndarray, reac
     moving = speed > 1e-9
     inv = np.where(moving, 1.0 / np.where(moving, speed, 1.0), 0.0)
     along = (disp[:, 0] * v0[:, 0] + disp[:, 1] * v0[:, 1]) * inv
-    t_b = speed / dec
+    # The step controller (``simulate_steps``) applies each step's braking before the step's move, so n full braking
+    # steps cover exactly the continuous braking distance from a speed half a step's braking lower:
+    # v0 n dt - dec dt^2 n (n + 1) / 2 = (v0 - dec dt / 2) T - dec T^2 / 2 with T = n dt.
+    brake = np.maximum(speed - 0.5 * dec * _SIM_DT, 0.0)
+    t_b = brake / dec
     tau_rem = np.maximum(tau - t_b, 0.0)
     t_acc = vmax / acc
     d_back = np.where(tau_rem <= t_acc, 0.5 * acc * tau_rem * tau_rem, vmax * tau_rem - 0.5 * vmax * vmax / acc)
-    min_along = np.where(tau <= t_b, speed * tau - 0.5 * dec * tau * tau, 0.5 * speed * speed / dec - d_back)
+    min_along = np.where(tau <= t_b, brake * tau - 0.5 * dec * tau * tau, 0.5 * brake * brake / dec - d_back)
     at_drift = np.hypot(disp[:, 0], disp[:, 1]) <= 0.005 + 1e-6
     # Fixed-time occupancy in two dimensions: the controller changes the velocity by at most max(acc, dec) per second
     # (one change per step, applied before the step's move), plus an instant drop of any speed above top speed. So
@@ -2626,9 +2741,7 @@ def contest_players(
     his part of that mass up to the arrival over the whole of it, so the loose-ball and miscontrol mass at the arrival
     is nobody's interception, and a lone interceptor is chased however small the pass's interception chance.
     """
-    return contest_players_batch(
-        scene, [(path, samples, intercept, receiver, arrival_sample)], consts, share
-    )[0]
+    return contest_players_batch(scene, [(path, samples, intercept, receiver, arrival_sample)], consts, share)[0]
 
 
 def contest_players_batch(
@@ -2676,7 +2789,9 @@ def contest_players_batch(
     rec_tgt = np.stack(rec_tgt_list)
     def_who = np.concatenate(who_parts) if who_parts else np.zeros(0, int)
     def_tgt = np.concatenate(tgt_parts) if tgt_parts else np.zeros((0, 2))
-    all_t = reach_time_pairs(both, np.concatenate([rec_who, def_who]), np.concatenate([rec_tgt, def_tgt]), consts.reaction)
+    all_t = reach_time_pairs(
+        both, np.concatenate([rec_who, def_who]), np.concatenate([rec_tgt, def_tgt]), consts.reaction
+    )
     t_recs = all_t[: len(live_idx)]
     t_defs_flat = all_t[len(live_idx) :]
 
