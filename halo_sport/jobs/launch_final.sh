@@ -32,7 +32,7 @@
 # (replace a sealed repo), SFT_TIMEOUT / GRPO_TIMEOUT (default: from the measured step times below), HF, PY.
 set -euo pipefail
 
-STAGE=${1:?stage: data, plain, plain-fetch, sft, gate2, grpo or verify}
+STAGE=${1:?stage: data, plain, plain-fetch, general, sft, gate2, grpo or verify}
 CAND=${2:-}
 HF=${HF:-/Users/admin/.venvs/hfjobs/bin/hf}
 PY=${PY:-/Users/admin/.venvs/halo-movement/bin/python}
@@ -40,7 +40,7 @@ HUBPY=${HUBPY:-$(dirname "$HF")/python}  # has huggingface_hub; runs hub_sync.py
 NS=${HF_NAMESPACE:-mrsladoje}
 BUCKET="hf://buckets/$NS/halo-runs"
 REPLAY=${REPLAY:-/Users/admin/Projects/white/data/replay}
-case "$STAGE" in plain|plain-fetch) DATA=${DATA:-$REPLAY} ;; esac
+case "$STAGE" in plain|plain-fetch|general) DATA=${DATA:-$REPLAY} ;; esac
 DATA=${DATA:?set DATA to the final data dir (sft.jsonl, grpo.jsonl, final_manifest.json)}
 ENGINE_COMMIT=${ENGINE_COMMIT:?set ENGINE_COMMIT to the engine commit the corpus was generated at}
 ENG8=${ENGINE_COMMIT:0:8}
@@ -223,6 +223,40 @@ EOF
     cp "$REPLAY/plain_$CAND/plain_answers_$CAND.jsonl" "$REPLAY/plain_answers_$CAND.jsonl"
     cat "$REPLAY/plain_$CAND/summary.json"
     echo "next: PLAIN=$REPLAY/plain_answers_$CAND.jsonl GENERAL=$REPLAY/general.jsonl ROWS=... STEPS=... DATA=... $0 data"
+    ;;
+
+  general)
+    # SFT v3 on-policy general replay (general_onpolicy.py): the BASE model answers the selected single-turn
+    # UltraChat prompts, thinking off, T = 0, max 1,536 tokens, through the Gate 2 render (evaluate.user_ids) and
+    # `vllm serve` on stock vLLM. Raw answers go into the job log (gzip+base64) and the bucket; the CPU filter runs
+    # on the laptop (general_onpolicy.py filter). No weights are written.
+    ONPOL=${ONPOL:-$REPLAY/onpolicy_v3}
+    [ -f "$ONPOL/prompts.jsonl" ] || { echo "no $ONPOL/prompts.jsonl: run general_onpolicy.py prompts first" >&2; exit 1; }
+    N_PROMPTS=$(wc -l < "$ONPOL/prompts.jsonl" | tr -d ' ')
+    GEN_TIMEOUT=${GEN_TIMEOUT:-45m}
+    echo "estimate $CAND general: $N_PROMPTS prompts x <= 1536 tokens; model download + ~4.5 min vLLM start + ~5-10 min" \
+      "generation; job ~20 min ~ \$$(calc "20 / 60 * $PRICE_H200"); timeout $GEN_TIMEOUT caps it at" \
+      "\$$(calc "${GEN_TIMEOUT%m} / 60 * $PRICE_H200")"
+    [ "$MODE" = --detach ] && snapshot general
+    JOBIN=$ONPOL/_job  # only the prompts, never the downloaded dataset
+    mkdir -p "$JOBIN" && cp "$ONPOL/prompts.jsonl" "$ONPOL/prompts_manifest.json" "$JOBIN/"
+    run_job "fin-general-$CAND" --flavor h200 --timeout "$GEN_TIMEOUT" --secrets HF_TOKEN --label "final=$ENG8-general" \
+      -e HF_HOME=/tmp/hf -v "$CODE/halo_sport:/src/halo_sport:ro" -v "$JOBIN:/onpol:ro" -v "$BUCKET:/outputs" \
+      "$VLLM_IMAGE" -- bash -lc "set -euo pipefail
+        test -f /src/halo_sport/jobs/general_onpolicy.py || { echo 'halo_sport not mounted at /src/halo_sport' >&2; exit 97; }
+        test -f /onpol/prompts.jsonl || { echo 'prompts not mounted at /onpol' >&2; exit 97; }
+        R=/tmp/gen; mkdir -p \$R $OUT/general; cd /src; sha256sum /onpol/prompts.jsonl
+        python3 -m halo_sport.jobs.general_onpolicy generate --prompts /onpol/prompts.jsonl --model $MODEL --out \$R/raw.jsonl
+        echo GEN_RAW_B64_BEGIN; gzip -c \$R/raw.jsonl | base64 -w 0; echo; echo GEN_RAW_B64_END
+        cp \$R/raw.jsonl $OUT/general/raw_$CAND.jsonl || true
+        hf buckets cp \$R/raw.jsonl $BUCKET/final/$ENG8/$CAND/general/raw_$CAND.jsonl || true
+        sync; sleep 30"
+    if [ "$MODE" = --detach ]; then
+      check_jobs "$JOB_ID"
+      echo "after it ends: decode GEN_RAW_B64 from the log into $ONPOL/raw.jsonl, then general_onpolicy.py filter"
+    else
+      echo "dry run: nothing submitted. SUBMIT=1 ENGINE_COMMIT=$ENGINE_COMMIT $0 general $CAND submits 1x h200." >&2
+    fi
     ;;
 
   sft)
