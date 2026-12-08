@@ -66,7 +66,10 @@ case "$CAND" in
   "") [ "$STAGE" = data ] || { echo "candidate: gemma4 or qwen36" >&2; exit 2; } ;;
   *) echo "unknown candidate $CAND (gemma4 or qwen36)" >&2; exit 2 ;;
 esac
-SFT_REPO=$NS/halo-final-$CAND-sft-$ENG8
+# SFT_TAG (for example e2) names a separate SFT run and its repo; every stage (sft, gate2, grpo) uses the same one.
+# EPOCHS: SFT epochs (PRD §6.4 Stage 1: a second epoch only when the measured yield is below the target row count).
+SFT_REPO=$NS/halo-final-$CAND-sft${SFT_TAG:+-$SFT_TAG}-$ENG8
+EPOCHS=${EPOCHS:-1}
 # ARM=choice: the choice-only reward arm (PRD §6.4 reward comparison, analysis_plan P1): same sealed SFT model, pool,
 # seed and STEPS as the full arm; only environment_kwargs.choice_only differs; its own adapter repo.
 ARM=${ARM:-full}
@@ -225,7 +228,7 @@ EOF
   sft)
     need_data
     SFT_ROWS=$("$PY" -c "import json; m=json.load(open('$DATA/final_manifest.json')); print(m.get('sft_rows_total', m['sft_rows']))")  # football + replay rows
-    SFT_STEPS=$(( (SFT_ROWS + ROWS_PER_SFT_STEP - 1) / ROWS_PER_SFT_STEP ))
+    SFT_STEPS=$(( EPOCHS * ((SFT_ROWS + ROWS_PER_SFT_STEP - 1) / ROWS_PER_SFT_STEP) ))
     TRAIN_MIN=$(minutes "$SFT_STEPS * $SFT_S / 60")
     SFT_TIMEOUT=${SFT_TIMEOUT:-$(minutes "$TRAIN_MIN * 1.3 + 45")m}  # + model load, merge, ~50-70 GB upload
     echo "estimate $CAND sft: $SFT_ROWS rows ~ $SFT_STEPS steps x ${SFT_S} s = ${TRAIN_MIN} min training;" \
@@ -234,7 +237,7 @@ EOF
     [ "$MODE" = --detach ] && snapshot sft
     run_job "fin-sft-$CAND" --flavor h200 --timeout "$SFT_TIMEOUT" --secrets HF_TOKEN \
       --label "final=$ENG8-sft" -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
-      -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -e ENGINE_COMMIT="$ENGINE_COMMIT" -e HUB_SYNC_SKIP="tokenizer.json,optimizer.pt,scheduler.pt,rng_state*.pth,training_args.bin" \
       -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/jinja-templates:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
@@ -246,7 +249,7 @@ EOF
         date +%s > $OUT/sft_start; df -h /tmp
         python -m halo_sport.jobs.hub_sync watch --repo $SFT_REPO --dir \$R/sft --stop-file \$R/train_done --prefix checkpoints &
         W=\$!
-        RC=0; halo launch sft halo_sport/jobs/sft_final_$CAND.yaml --output_dir=\$R/sft || RC=\$?
+        RC=0; halo launch sft halo_sport/jobs/sft_final_$CAND.yaml --output_dir=\$R/sft --num_train_epochs=$EPOCHS || RC=\$?
         touch \$R/train_done; WRC=0; wait \$W || WRC=\$?
         [ \$RC = 0 ] || { echo \"SFT failed (exit \$RC); pushed checkpoints are in $SFT_REPO/checkpoints\" >&2; exit \$RC; }
         ADAPTER=\$(ls -d \$R/sft/checkpoint-* | sort -V | tail -1)
