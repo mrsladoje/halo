@@ -4,7 +4,9 @@ traps and safe cases, and rendered as prompt and target rows.
 
 ``python -m halo_sport.generate_dataset --out DIR`` writes ``rows.jsonl``, ``decisions.jsonl`` and ``manifest.json``.
 ``--shard i --shards n`` labels one shard (rows before balancing); ``--merge DIR... --out OUT`` balances and writes
-the corpus from all shards, the same corpus one unsharded run writes.
+the corpus from all shards, the same corpus one unsharded run writes. Each kept single row also carries up to
+``RESAMPLES`` re-sampled option sets of its moment (``resampled_rows``); the merge uses them for the Gate 1b
+simple-rule balance (``rule_balance``, ``shortcut_rules``).
 
 Implementation choices beyond the PRD (release search, ``real_releases``): throw-ins are not kicks and give no
 moment; a kick is the frame within ``KICK_SEARCH_S`` = 2.0 s of the event time stamp where the ball speed rises by
@@ -30,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 from halo_sport import ball_events as be
-from halo_sport import tag_verifier
+from halo_sport import shortcut_rules, tag_verifier
 from halo_sport import tracking_data as td
 from halo_sport.causal_tags import OptionTags, option_tags, perceived_scene
 from halo_sport.decision import (
@@ -52,7 +54,7 @@ from halo_sport.decision import (
 )
 from halo_sport.gate1a_movement import decision_frame, label_engine, metres_per_unit, query_at, track
 from halo_sport.kscev import Option, offside_mask
-from halo_sport.options import SHOT, SPACE, decision_options, leads, pass_option
+from halo_sport.options import SHOT, SPACE, candidate_options, decision_options, leads, pass_option
 from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
 
 CORPUS_KEY_SAMPLES = 48  # Task 1A: antithetic 48 meets the label-noise target (flip rate <= 1.7%, 95% CI)
@@ -867,6 +869,205 @@ def render_row(d: Decision, layout: str, seed: int) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Gate 1b balance fallback: re-sampled option sets (PRD §6.2 Balance, §8 Gate 1b "Re-sample options")
+# ---------------------------------------------------------------------------------------------------------------------
+
+RESAMPLES = 8  # re-sampled option sets written per kept single row (DEFAULT)
+RESAMPLE_DRAWS = 64  # option sets drawn per kept single row, to pick the written ones from (DEFAULT)
+RULE_BALANCE = "rule_balance"  # rows dropped by the Gate 1b fallback when no re-sampled option set fixes a rule
+
+
+def resampled_decisions(d: Decision, seed: int, consts: PerceptionConstants, n: int = RESAMPLES
+                        ) -> list[tuple[int, Decision]]:  # fmt: skip
+    """Up to ``n`` variants of decision ``d`` with another option set drawn from the same candidate pool
+    (``options.candidate_options`` on the perceived scene): the same option count, the shot kept when the pool has
+    it, a uniform random draw of the other options and a uniform random order, seeded by ``(seed, 13, a)`` for the
+    ``a``-th variant (1-based). The perception, the IDs, the rule and the hidden states stay those of ``d``: the extra
+    pool options are labelled on the hidden states ``d`` drew (the rng replayed to the state ``label_frame`` hands to
+    ``answer_key``). An option's label does not depend on the other options of its set, so every variant's labels
+    are the labels the engine gives that option set. ``g``, ``g_min``, the class and the band are those of the new
+    set. The filters are not applied here. Variants with ``d``'s option set (in any order) are left out."""
+    pool, who = candidate_options(perceived_scene(d.perception, d.offside))
+    primary = [pool.index(o) for o in d.options]
+    extra = [i for i in range(len(pool)) if i not in primary]
+    if not extra or n <= 0:
+        return []
+    rng = np.random.default_rng(seed)
+    rng.random()
+    perceive(true_frame(d.moment), rng, consts)
+    assign_ids(d.perception, rng)
+    engine = label_engine()
+    opts = [pool[i] for i in extra]
+    keys = dict(zip(primary, d.keys, strict=True)) | dict(
+        zip(extra, answer_key(d.perception, opts, engine, rng, consts, d.offside), strict=True))
+    tags = dict(zip(primary, d.tags, strict=True)) | dict(
+        zip(extra, option_tags(d.perception, d.ids, opts, None, engine, d.offside), strict=True))
+    shown = prompt_options(d.perception, d.ids, pool, who)
+    must = [i for i in range(len(pool)) if who[i] == SHOT]
+    rest = [i for i in range(len(pool)) if who[i] != SHOT]
+    k = len(d.options)
+    seen = {frozenset(primary)}
+    out = []
+    for a in range(1, n + 1):
+        r = np.random.default_rng([seed, 13, a])
+        pick = must + [rest[int(i)] for i in r.choice(len(rest), k - len(must), replace=False)]
+        if frozenset(pick) in seen:
+            continue
+        seen.add(frozenset(pick))
+        pick = [pick[int(i)] for i in r.permutation(k)]
+        ks = [keys[i] for i in pick]
+        g, g_min = decision_gap(ks, consts.antithetic, SE_MULT)
+        out.append((a, replace(d, prompt_options=[shown[i] for i in pick], options=[pool[i] for i in pick], keys=ks,
+                               tags=[tags[i] for i in pick], g=g, g_min=g_min, kind=balance_class(ks),
+                               band=band_of(g))))  # fmt: skip
+    return out
+
+
+def rule_wins(d: Decision) -> int:
+    """How many simple and position rules (``shortcut_rules.RULES``) pick the best option of ``d``."""
+    picks = shortcut_rules.rule_picks([k.p for k in d.keys], [o.aim for o in d.options], [k.is_shot for k in d.keys])
+    best = int(np.argmax([k.ev for k in d.keys]))
+    return sum(i == best for i in picks.values())
+
+
+def resampled_rows(d: Decision, layout: str, seed: int, consts: PerceptionConstants, n: int = RESAMPLES,
+                   draws: int = RESAMPLE_DRAWS) -> list[dict]:  # fmt: skip
+    """Up to ``n`` written rows of ``resampled_decisions`` (``draws`` drawn), re-sampled against the shortcuts: of the
+    variants that pass every generator filter and keep ``d``'s class and band (so the corpus balance can swap them in
+    without moving a band's 50/50 or its quotas), the ones where the fewest rules pick the best option
+    (``rule_wins``), ties in draw order, each passing the verifier. Each row is marked with its ``options_variant``;
+    the rows share the row id of ``d``'s row, and the corpus writes at most one of them."""
+    fit = [(rule_wins(v), a, v) for a, v in resampled_decisions(d, seed, consts, draws)
+           if v.kind == d.kind and v.band == d.band and drop_reason(v) is None]  # fmt: skip
+    out = []
+    for _, a, v in sorted(fit, key=lambda x: x[:2]):
+        if len(out) >= n:
+            break
+        row = render_row(v, layout, seed)
+        if tag_verifier.verify_written(row["prompt"], row["target"]):
+            continue
+        out.append(row | {"options_variant": a})
+    return out
+
+
+def _rule_vectors(rows: list[dict], scopes=shortcut_rules.GATED_SCOPES, rules=shortcut_rules.RULES
+                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+    """Per row: its skill and top-1 contribution to every (scope, rule) total, and its count contribution."""
+    cells = [(s, r) for s in scopes for r in rules]
+    skill = np.zeros((len(rows), len(cells)))
+    top1 = np.zeros((len(rows), len(cells)))
+    count = np.zeros((len(rows), len(cells)))
+    for j, row in enumerate(rows):
+        o = shortcut_rules.row_rules(row)
+        for c, (s, r) in enumerate(cells):
+            if s in o.scopes and o.skill[r] is not None:
+                skill[j, c], top1[j, c], count[j, c] = o.skill[r], float(o.top1[r]), 1.0
+    return skill, top1, count
+
+
+def _excess(skill, top1, count, tol: float, cap: float) -> np.ndarray:
+    """The rows by which the totals miss the limits (last axis: the (scope, rule) cells), summed over the cells."""
+    return (np.maximum(0.0, np.abs(skill) - tol * count) + np.maximum(0.0, top1 - cap * count)).sum(axis=-1)
+
+
+def rule_balance(rows: list[dict], variants: dict[str, list[dict]] | None = None, tol: float = 0.045,
+                 cap: float = 0.24, rules=shortcut_rules.RULES) -> tuple[list[dict], dict]:  # fmt: skip
+    """The Gate 1b fallback (PRD §8): bring every simple rule and position rule within the limits of
+    ``shortcut_rules`` (``tol`` and ``cap``: the PRD's 0.05 and 25% less a small margin) on the corpus, the pass-only
+    decisions and each band, by changing only which option set a decision shows and which rows the corpus keeps.
+
+    1. Re-sample: a single row (no counterfactual pair) may swap to one of its ``variants`` (``resampled_rows``) of the
+       same class and band, so the 50/50 balance per band, the hidden-speed and no-offside cells and the option-count
+       distribution stay as they were. Each step takes the swap that most lowers the total excess (``_excess``, in
+       rows); ties go to the earlier row and variant. It stops when no swap lowers it.
+    2. Select rows: while the excess stays above 0, drop the single row whose loss lowers it most, with the single row
+       of the other class in the same band whose loss then lowers it most (or raises it least), so every band keeps
+       as many traps as safe cases. It stops when no such pair lowers the excess.
+
+    Deterministic: the result depends on the rows, their order and their variants only. Labels are never changed.
+    Returns the rows in input order and a report (before and after tables, swaps, drops, remaining failures)."""
+    variants = variants or {}
+    before = shortcut_rules.report(rows)
+    single = [r.get("pair_id") is None for r in rows]
+    cand = [(j, None) for j in range(len(rows))]  # (row, variant index); None is the row as written
+    for j, r in enumerate(rows):
+        if single[j]:
+            cand += [(j, v) for v, alt in enumerate(variants.get(r["id"], []))
+                     if alt["kind"] == r["kind"] and alt["band"] == r["band"]]  # fmt: skip
+    rows_of = [rows[j] if v is None else variants[rows[j]["id"]][v] for j, v in cand]
+    sk, t1, cn = _rule_vectors(rows_of, rules=rules)
+    owner = np.array([j for j, _ in cand])
+    cur = np.arange(len(rows))  # the candidate each row shows (its own row first)
+    total_s, total_t, total_n = sk[cur].sum(0), t1[cur].sum(0), cn[cur].sum(0)
+    swaps = 0
+    alt_idx = np.arange(len(rows), len(cand))
+    while len(alt_idx):
+        now = _excess(total_s, total_t, total_n, tol, cap)
+        if now <= 1e-9:
+            break
+        ds = sk[alt_idx] - sk[cur[owner[alt_idx]]]
+        dt = t1[alt_idx] - t1[cur[owner[alt_idx]]]
+        new = _excess(total_s + ds, total_t + dt, total_n, tol, cap)
+        new[cur[owner[alt_idx]] == alt_idx] = np.inf
+        b = int(np.argmin(new))
+        if new[b] >= now - 1e-9:
+            break
+        c = int(alt_idx[b])
+        total_s, total_t = total_s + ds[b], total_t + dt[b]
+        # swapping back to the written row is a candidate too
+        back = owner[c]
+        alt_idx = np.append(alt_idx, back) if back not in alt_idx and cur[back] == back else alt_idx
+        cur[back] = c
+        swaps += 1
+    alive = np.ones(len(rows), bool)
+    drops = 0
+    kinds = np.array([r["kind"] for r in rows])
+    bands = np.array([r["band"] for r in rows])
+    singles = np.array(single)
+    while True:
+        now = _excess(total_s, total_t, total_n, tol, cap)
+        if now <= 1e-9:
+            break
+        idx = np.flatnonzero(alive & singles)
+        if len(idx) < 2:
+            break
+        c = cur[idx]
+        first = _excess(total_s - sk[c], total_t - t1[c], total_n - cn[c], tol, cap)
+        best = None
+        for pos in np.argsort(first, kind="stable")[:5]:  # the 5 best first drops, each with its best partner
+            j = idx[pos]
+            mates = idx[(kinds[idx] != kinds[j]) & (bands[idx] == bands[j])]
+            if not len(mates):
+                continue
+            cj, cm = cur[j], cur[mates]
+            pair = _excess(total_s - sk[cj] - sk[cm], total_t - t1[cj] - t1[cm], total_n - cn[cj] - cn[cm], tol, cap)
+            m = int(np.argmin(pair))
+            if best is None or pair[m] < best[0] - 1e-12:
+                best = (float(pair[m]), j, int(mates[m]))
+        if best is None or best[0] >= now - 1e-9:
+            break
+        for j in best[1:]:
+            alive[j] = False
+            total_s, total_t, total_n = total_s - sk[cur[j]], total_t - t1[cur[j]], total_n - cn[cur[j]]
+        drops += 2
+    out = [rows_of[cur[j]] for j in range(len(rows)) if alive[j]]
+    after = shortcut_rules.report(out)
+    info = {
+        "rows_in": len(rows),
+        "rows_with_variants": sum(bool(variants.get(r["id"])) for r in rows),
+        "swaps": int(sum(cur[j] != j for j in range(len(rows)) if alive[j])),
+        "swap_steps": swaps,
+        "dropped": drops,
+        "rows_out": len(out),
+        "before": before,
+        "after": after,
+        "failures_before": shortcut_rules.failures(before),
+        "failures_after": shortcut_rules.failures(after),
+    }
+    return out, info
+
+
 def _job(args) -> dict:
     """Label one moment and render its rows. Every written row passes ``tag_verifier.verify_written`` (an independent
     second calculation from the printed prompt and target): a base row that disagrees drops the moment
@@ -900,6 +1101,8 @@ def _job(args) -> dict:
             if twin is not None:
                 out["rows"].append(twin_row)
                 pair_rows(out["rows"], twin)
+        if len(out["rows"]) == 1 and RESAMPLES:
+            out["variants"] = resampled_rows(d, layout, seed, consts)
         out["seconds"] = time.perf_counter() - start
     return out
 
@@ -1069,7 +1272,8 @@ def _sum_counts(parts: list[dict]) -> dict:
 def merge(dirs: list[Path], out: Path) -> dict:
     """Merge the shard outputs in ``dirs`` into one corpus at ``out``: check that the shards come from one run
     (``SHARED_KEYS``), cover every shard and every job exactly once and repeat no row id; apply the 50/50 balance
-    per band (``balance``) to the rows in job order, as one unsharded run does; write ``rows.jsonl``,
+    per band (``balance``) to the rows in job order, as one unsharded run does, then the Gate 1b simple-rule fallback
+    (``rule_balance``, with the re-sampled option sets the jobs wrote under ``variants``); write ``rows.jsonl``,
     ``decisions.jsonl`` and ``manifest.json``."""
     infos = [json.loads((Path(d) / SHARD_FILE).read_text()) for d in dirs]
     if not infos:
@@ -1090,13 +1294,18 @@ def merge(dirs: list[Path], out: Path) -> dict:
     if [r["job"] for r in results] != list(range(first["jobs_total"])):
         raise ValueError("the shards do not hold every job exactly once")
     rows = [row for r in results for row in r.pop("rows", [])]
+    variants: dict[str, list[dict]] = {}
+    for r in results:
+        for v in r.pop("variants", []):
+            variants.setdefault(v["id"], []).append(v)
     ids = [row["id"] for row in rows]
     if len(set(ids)) != len(ids):
         dup = sorted({i for i in ids if ids.count(i) > 1})
         raise ValueError(f"duplicate row ids: {dup[:5]}")
     out.mkdir(parents=True, exist_ok=True)
     paired, unpaired = flip_quota(rows)
-    balanced, capped = balance(paired)
+    capped_rows, capped = balance(paired)
+    balanced, rule_info = rule_balance(capped_rows, variants)
     with (out / "rows.jsonl").open("w") as f:
         f.writelines(json.dumps(row) + "\n" for row in balanced)
     (out / "decisions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results))
@@ -1118,11 +1327,13 @@ def merge(dirs: list[Path], out: Path) -> dict:
         "kinds": {k: sum(r.get("kind") == k for r in results) for k in ("trap", "safe", "neither")},
         "passed_g_min": sum(r["g"] >= r["g_min"] for r in labelled),
         "bands_kept": {b: sum(r["kept"] and r.get("band") == b for r in results) for b, _ in BANDS},
-        "drops": drop_counts([r["dropped"] for r in results], capped, len(rows), {FLIP_QUOTA: unpaired}),
+        "drops": drop_counts([r["dropped"] for r in results], capped, len(rows),
+                             {FLIP_QUOTA: unpaired, RULE_BALANCE: rule_info["dropped"]}),
         "rows_before_balance": len(rows),
         "rows_written": len(balanced),
         "pairs": pair_report(results, balanced),
         "balance": balance_report(balanced),
+        "shortcut_rules": rule_info,
         "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])) if results else 0.0,
         "shards": [{k: i[k] for k in ("shard", "jobs", "labelled", "rows_before_balance", "workers", "wall_seconds")}
                    | {"dir": str(d)} for d, i in sorted(zip(dirs, infos, strict=True), key=lambda x: x[1]["shard"])],

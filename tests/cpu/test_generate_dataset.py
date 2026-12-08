@@ -190,6 +190,15 @@ def fake_generator(monkeypatch):
              for k, m in enumerate(["J03WMX", "1874553"] * 60)]  # fmt: skip
     monkeypatch.setattr(gd, "moments", lambda matches, carries=True: found)
     monkeypatch.setattr(gd, "_job", _fake_job)
+    monkeypatch.setattr(gd.shortcut_rules, "row_rules", _neutral_rules)
+
+
+def _neutral_rules(row: dict):
+    """The fake rows have no prompt: every rule scores the average option and never picks the best."""
+    rules = gd.shortcut_rules
+    skill = dict.fromkeys(rules.RULES, 0.0) | {"shoot": None}
+    top1 = dict.fromkeys(rules.RULES, False) | {"shoot": None}
+    return rules.RowRules(skill, top1, dict(skill), ("all", "pass_only", row["band"]))
 
 
 def _strip(path) -> list[dict]:
