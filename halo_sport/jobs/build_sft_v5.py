@@ -89,6 +89,7 @@ def main(argv: list[str] | None = None) -> None:
     views, tags = _jsonl(args.views), _jsonl(args.tags)
     v4_sft, pool = _jsonl(args.v4 / "sft.jsonl"), _jsonl(args.v4 / "grpo.jsonl")
     plain = [r for r in v4_sft if r["source"] == "plain_football"]
+    v4_manifest = json.loads((args.v4 / "final_manifest.json").read_text())
     general, gfacts = pick_general(_jsonl(args.general))
 
     rows = (
@@ -141,11 +142,14 @@ def main(argv: list[str] | None = None) -> None:
             for p in (args.views, args.tags, args.general, args.v4 / "sft.jsonl", args.v4 / "grpo.jsonl")
         },
         "sft_rows_total": len(rows),
+        "sft_rows": len(views) + len(tags),  # football decision + drill rows (launch_final.sh reads this key)
         "sft_sources": dict(Counter(r["source"] for r in rows)),
         "general": gfacts,
         "completion_chars": dict(chars),
         "completion_char_share": {k: round(v / total, 4) for k, v in chars.items()},
         "pool_rows": len(pool),
+        # the unchanged v4 pool: launch_final.sh grpo reads these keys
+        **{k: v4_manifest[k] for k in ("engine_commit", "steps", "prompts_per_step", "passes", "pool_size")},
         "pool_overlap": dict(overlap) or {"id": 0, "scene": 0, "prompt": 0},
         "outputs": {n: _sha(args.out / n) for n in ("sft.jsonl", "grpo.jsonl")},
     }
