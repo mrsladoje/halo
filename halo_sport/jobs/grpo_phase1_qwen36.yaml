@@ -1,0 +1,73 @@
+# GRPO phase 1 (PRD §6.4 Stage 2), environmental, kscev_decision, Qwen3.6-35B-A3B: 1 trainer H200 + 1 vLLM H200 in one HF
+# Jobs network group, both on the merged SFT model of launch_final.sh sft (a private model repo, pinned revision;
+# never the bucket mount). One new LoRA adapter (r=64, alpha 128, attention) on the merged model (PRD adapters rule).
+# Settings as grpo_env_smoke_qwen36.yaml (Gate 1c ran it 10 steps): G = 16, T = 0.8, top-p = 0.95, 360-token cap,
+# dr_grpo, beta 0.02, lr 3e-6 cosine, thinking off. Data: make_final_data.py grpo.jsonl (phase 1 pool, 30/50/20).
+# Base: examples/grpo/environmental/qwen3_5/vllm/qwen3.6-35b-a3b-code-contests-lora-ep1.yaml (template, attention,
+# LoRA r=64 on attention, chunked log-probs, MoE settings) with the PRD settings: G = 16, T = 0.8, top-p = 0.95,
+# 360-token cap, dr_grpo, beta 0.02, thinking off, one turn, no tools, no judge.
+# The launcher sets on the command line: --model_name_or_path (the SFT repo downloaded to the container disk),
+# --max_steps (STEPS), --output_dir and --rollout_server_url. Checkpoints every 25 steps go to a private model repo
+# with hub_sync.py watch (upload, list, size check) while training runs.
+# Launch: DATA=<dir> ENGINE_COMMIT=<sha> STEPS=<n> halo_sport/jobs/launch_final.sh grpo qwen36
+
+model_name_or_path: /tmp/run/sft-merged   # replaced by --model_name_or_path (merged SFT repo, downloaded)
+chat_template: jinja-templates/qwen3/qwen3.6-reasoning-effort.jinja
+force_chat_template: true
+attn_implementation: flash_attention_2
+expert_parallel_size: 1
+fsdp_reshard_after_forward: false
+
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules: [q_proj, k_proj, v_proj, o_proj]
+
+environment_type: kscev_decision
+max_turns: 1
+
+rollout_server_url: "http://localhost:8000"   # replaced by --rollout_server_url on the command line
+rollout_connection_timeout: 2400.0            # both jobs start together; the server loads the checkpoint first
+request_timeout: 300.0
+max_retries: 1
+episode_timeout: 900
+rollout_thinking: false
+rollout_temperature: 0.8
+rollout_top_p: 0.95
+rollout_max_tokens: 360
+
+dataset:
+- /data/grpo.jsonl
+test_size: 0.05
+max_prompt_length: 1536       # measured p99 1245 tokens (summary layout) under this template; 1024 drops half the rows
+
+num_generations: 16
+use_chunked_grpo_logprobs: true
+loss_type: dr_grpo
+beta: 0.02
+drop_degenerate_groups: true
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 16
+max_steps: 200                # replaced by --max_steps=$STEPS
+learning_rate: 3.0e-06
+lr_scheduler_type: cosine
+warmup_steps: 1
+moe_balancing: none
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+fp32_grad_reduce: true
+
+output_dir: /tmp/run/grpo     # container disk; replaced by --output_dir
+save_strategy: steps
+save_steps: 25
+save_only_model: true
+save_completions: true
+eval_strategy: "no"
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# HF Jobs containers cap threads: 256 Ray actors crashed the pool (pthread_create failed). 16 rows per round.
+rollout_actor_budget: 16
+max_concurrent_rollouts: 16

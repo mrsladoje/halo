@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# Final SFT (PRD §6.4 Stage 1) and GRPO phase 1 (§6.4 Stage 2) on Hugging Face Jobs, for one candidate per call.
+#
+#   ROWS=<corpus rows.jsonl> STEPS=<n> DATA=<dir> ENGINE_COMMIT=<sha> launch_final.sh data          # CPU, this machine
+#   DATA=<dir> ENGINE_COMMIT=<sha>            launch_final.sh sft    <gemma4|qwen36>   # 1x H200: SFT, merge, push
+#   DATA=<dir> ENGINE_COMMIT=<sha> STEPS=<n>  launch_final.sh grpo   <gemma4|qwen36>   # 2x 1x H200: vLLM + trainer
+#   DATA=<dir> ENGINE_COMMIT=<sha> [STEPS=n]  launch_final.sh verify <gemma4|qwen36>   # laptop: list repos, check sizes
+#
+# DRY RUN BY DEFAULT: `hf jobs run --dry-run` prints the job spec, submits nothing and costs nothing. SUBMIT=1 submits,
+# prints the job IDs, and 2 minutes later checks that each job is RUNNING and that its log grows.
+#
+# Weights never go through the bucket mount (Dec 8: it dropped every large file of both Gate 1d SFT jobs, which still
+# ended COMPLETED). Every weight directory goes to a private model repo with halo_sport/jobs/hub_sync.py: upload, list
+# the repo, compare file count, sizes and SHA-256 with the local files, exit 1 on any mismatch; `seal` writes
+# _verified.json only after every part passed. Only small files (manifests, trainer_state, marker) go to /outputs.
+#   SFT repo:  $NS/halo-final-<cand>-sft-<engine 8>    root = merged model; sft-adapter/; checkpoints/checkpoint-*;
+#              meta/ (final_manifest.json, run.json); _manifests/; _verified.json
+#   GRPO repo: $NS/halo-final-<cand>-grpo1-<engine 8>  checkpoint-* (pushed during training, every 25 steps), the
+#              final output dir; _manifests/; _verified.json
+# The GRPO server and trainer load the merged SFT model from the SFT repo at the revision of its seal, never from the
+# bucket mount; `grpo` refuses an SFT repo without _verified.json (dry run: warns and uses main).
+#
+# Env: DATA (required), ENGINE_COMMIT (required), STEPS (data, grpo), ROWS (data), SEED (data), SUBMIT=1, FORCE=1
+# (replace a sealed repo), SFT_TIMEOUT / GRPO_TIMEOUT (default: from the measured step times below), HF, PY.
+set -euo pipefail
+
+STAGE=${1:?stage: data, sft, grpo or verify}
+CAND=${2:-}
+HF=${HF:-/Users/admin/.venvs/hfjobs/bin/hf}
+PY=${PY:-/Users/admin/.venvs/halo-movement/bin/python}
+HUBPY=${HUBPY:-$(dirname "$HF")/python}  # has huggingface_hub; runs hub_sync.py verify on this machine
+NS=${HF_NAMESPACE:-mrsladoje}
+BUCKET="hf://buckets/$NS/halo-runs"
+DATA=${DATA:?set DATA to the final data dir (sft.jsonl, grpo.jsonl, final_manifest.json)}
+ENGINE_COMMIT=${ENGINE_COMMIT:?set ENGINE_COMMIT to the engine commit the corpus was generated at}
+ENG8=${ENGINE_COMMIT:0:8}
+TRAIN_IMAGE=public.ecr.aws/whitecircle/halo:hopper-1.3.0
+VLLM_IMAGE=public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0
+MODE=--dry-run
+[ "${SUBMIT:-0}" = 1 ] && MODE=--detach
+FORCE_FLAG=
+[ "${FORCE:-0}" = 1 ] && FORCE_FLAG=--force
+cd "$(git rev-parse --show-toplevel)"
+CODE=.
+
+# Measured (Gate 1d sft stage, 1,500 rows = 30 steps; Gate 1c GRPO smoke, 10 steps, wall time between steps).
+ROWS_PER_SFT_STEP=50
+PRICE_H200=5.00  # $/h, `hf jobs hardware`, Dec 8
+case "$CAND" in
+  gemma4)
+    MODEL=google/gemma-4-26B-A4B-it SFT_S=7.7 GRPO_S=34
+    SERVE=(--moe-backend triton --reasoning-parser gemma4 --chat-template /jinja-templates/gemma4/gemma4-reasoning-effort.jinja) ;;
+  qwen36)
+    MODEL=Qwen/Qwen3.6-35B-A3B SFT_S=9.7 GRPO_S=39
+    SERVE=(--moe-backend triton --reasoning-parser qwen3 --chat-template /jinja-templates/qwen3/qwen3.6-reasoning-effort.jinja) ;;
+  "") [ "$STAGE" = data ] || { echo "candidate: gemma4 or qwen36" >&2; exit 2; } ;;
+  *) echo "unknown candidate $CAND (gemma4 or qwen36)" >&2; exit 2 ;;
+esac
+SFT_REPO=$NS/halo-final-$CAND-sft-$ENG8
+GRPO_REPO=$NS/halo-final-$CAND-grpo1-$ENG8
+OUT=/outputs/final/$ENG8/$CAND
+RL_FLAGS=(--port 8000 --dtype auto --weight-transfer-config '{"backend":"nccl"}' --return-tokens-as-token-ids
+  --logprobs-mode processed_logprobs --enable-prefix-caching --max-model-len 4096)
+# Qwen3.6: tilelang for the gated delta rule's backward, then the image's own torch/triton/NVIDIA wheels back (NCCL
+# 2.31.2), exactly as Gate 1c's fix 8533a636.
+PREP=true
+[ "$CAND" = qwen36 ] && PREP="pip list --format=freeze | grep -E '^(torch|triton|nvidia-)' > /tmp/pin.txt && pip install -q tilelang && pip install -q --no-deps -r /tmp/pin.txt && python -c 'import torch; print(\"NCCL\", torch.cuda.nccl.version())'"
+
+manifest_get() { "$PY" -c "import json,sys; print(json.load(open('$DATA/final_manifest.json'))[sys.argv[1]])" "$1"; }
+minutes() { "$PY" -c "import math; print(math.ceil($1))"; }
+calc() { "$PY" -c "print(round($1, 2))"; }
+
+need_data() {
+  for f in sft.jsonl grpo.jsonl final_manifest.json run.json; do
+    [ -f "$DATA/$f" ] || { echo "no $DATA/$f: run the data stage first" >&2; exit 1; }
+  done
+}
+
+# SUBMIT=1: freeze the code the jobs mount, so later edits do not change a running job.
+snapshot() {
+  local dir=$DATA/_launch/$1-$CAND
+  mkdir -p "$dir/code"
+  rsync -a --delete ./halo_sport/ "$dir/code/halo_sport/"
+  rsync -a --delete ./jinja-templates/ "$dir/code/jinja-templates/"
+  printf '%s\n' "REPO_COMMIT=$(git rev-parse HEAD)" "ENGINE_COMMIT=$ENGINE_COMMIT" "CAND=$CAND" "STEPS=${STEPS:-}" \
+    "SUBMITTED_AT=$(date -u +%Y-%m-%dT%H:%M:%S)" > "$dir/run.env"
+  CODE=$dir/code
+}
+
+# Submit one job (args after the name go to `hf jobs run`); prints the output and sets JOB_ID on SUBMIT=1.
+JOB_ID=
+run_job() {
+  local name=$1 out
+  shift
+  out=$("$HF" jobs run "$MODE" --name "$name" "$@")
+  echo "$out"
+  JOB_ID=
+  if [ "$MODE" = --detach ]; then
+    JOB_ID=$(grep -oE '[0-9a-f]{24}' <<< "$out" | head -1)
+    [ -n "$JOB_ID" ] || { echo "no job id in the submit output of $name" >&2; exit 1; }
+    echo "JOB $name $JOB_ID https://huggingface.co/jobs/$NS/$JOB_ID"
+  fi
+}
+
+job_stage() { "$HF" jobs inspect "$1" --json | "$PY" -c "import json,sys; d=json.load(sys.stdin); d=d[0] if isinstance(d,list) else d; s=d['status']; print(s['stage'] if isinstance(s,dict) else s)"; }
+log_bytes() { "$HF" jobs logs "$1" 2>/dev/null | wc -c | tr -d ' '; }
+
+# 2 minutes after submit: each job must be RUNNING (up to 8 more minutes of SCHEDULING allowed) and its log must grow.
+check_jobs() {
+  local bad=0 id st a b
+  echo "check in 2 min: $*" >&2
+  sleep 120
+  for id in "$@"; do
+    st=$(job_stage "$id")
+    for _ in $(seq 16); do
+      [ "$st" = SCHEDULING ] || break
+      sleep 30
+      st=$(job_stage "$id")
+    done
+    if [ "$st" != RUNNING ]; then
+      echo "CHECK FAILED $id: stage $st, not RUNNING. Logs: $HF jobs logs $id" >&2
+      bad=1
+      continue
+    fi
+    a=$(log_bytes "$id")
+    sleep 60
+    b=$(log_bytes "$id")
+    if [ "$b" -gt "$a" ]; then
+      echo "CHECK OK $id: RUNNING, log grew $a -> $b bytes in 60 s"
+    else
+      echo "CHECK FAILED $id: RUNNING but the log did not grow in 60 s ($a bytes). Logs: $HF jobs logs $id" >&2
+      bad=1
+    fi
+  done
+  return $bad
+}
+
+case "$STAGE" in
+  data)
+    ROWS=${ROWS:?set ROWS to the corpus rows.jsonl}
+    STEPS=${STEPS:?set STEPS to the planned GRPO phase 1 steps (pool = STEPS x 16 / 2)}
+    mkdir -p "$DATA"
+    "$PY" -m halo_sport.jobs.make_final_data --rows "$ROWS" --steps "$STEPS" --engine-commit "$ENGINE_COMMIT" \
+      ${SEED:+--seed "$SEED"} --out "$DATA"
+    "$PY" - "$DATA/run.json" "$ROWS" "$ENGINE_COMMIT" "$(git rev-parse HEAD)" "$STEPS" <<'EOF'
+import json, sys, time
+out, rows, engine, repo, steps = sys.argv[1:]
+json.dump({"rows": rows, "engine_commit": engine, "repo_commit": repo, "steps": int(steps),
+           "made_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, open(out, "w"), indent=1)
+EOF
+    echo "data -> $DATA (not uploaded; the sft and grpo jobs mount it read-only)"
+    ;;
+
+  sft)
+    need_data
+    SFT_ROWS=$(manifest_get sft_rows)
+    SFT_STEPS=$(( (SFT_ROWS + ROWS_PER_SFT_STEP - 1) / ROWS_PER_SFT_STEP ))
+    TRAIN_MIN=$(minutes "$SFT_STEPS * $SFT_S / 60")
+    SFT_TIMEOUT=${SFT_TIMEOUT:-$(minutes "$TRAIN_MIN * 1.3 + 45")m}  # + model load, merge, ~50-70 GB upload
+    echo "estimate $CAND sft: $SFT_ROWS rows ~ $SFT_STEPS steps x ${SFT_S} s = ${TRAIN_MIN} min training;" \
+      "job ~$(( TRAIN_MIN + 30 )) min ~ \$$(calc "($TRAIN_MIN + 30) / 60 * $PRICE_H200"); timeout $SFT_TIMEOUT" \
+      "caps it at \$$(calc "${SFT_TIMEOUT%m} / 60 * $PRICE_H200")"
+    [ "$MODE" = --detach ] && snapshot sft
+    run_job "fin-sft-$CAND" --flavor h200 --timeout "$SFT_TIMEOUT" --secrets HF_TOKEN \
+      --label "final=$ENG8-sft" -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
+      -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
+      "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
+        test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
+        test -f /data/sft.jsonl && test -f /data/final_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
+        R=/tmp/run; mkdir -p \$R/meta $OUT; cp /data/final_manifest.json /data/run.json \$R/meta/; cp \$R/meta/* $OUT/
+        python -m halo_sport.jobs.hub_sync preflight --repo $SFT_REPO $FORCE_FLAG
+        $PREP
+        date +%s > $OUT/sft_start; df -h /tmp
+        python -m halo_sport.jobs.hub_sync watch --repo $SFT_REPO --dir \$R/sft --stop-file \$R/train_done --prefix checkpoints &
+        W=\$!
+        RC=0; halo launch sft halo_sport/jobs/sft_final_$CAND.yaml --output_dir=\$R/sft || RC=\$?
+        touch \$R/train_done; WRC=0; wait \$W || WRC=\$?
+        [ \$RC = 0 ] || { echo \"SFT failed (exit \$RC); pushed checkpoints are in $SFT_REPO/checkpoints\" >&2; exit \$RC; }
+        ADAPTER=\$(ls -d \$R/sft/checkpoint-* | sort -V | tail -1)
+        python -m halo_sport.jobs.hub_sync summary --trainer-state \$ADAPTER/trainer_state.json
+        cp \$ADAPTER/trainer_state.json $OUT/trainer_state.json || true
+        python scripts/after_training/merge_peft_adapters.py --adapter_dir \$ADAPTER --output_dir \$R/merged --device_map auto
+        du -sh \$R/merged; ls -la \$R/merged
+        python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$R/merged
+        python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$ADAPTER --path-in-repo sft-adapter
+        python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$R/meta --path-in-repo meta
+        [ \$WRC = 0 ] || echo 'WARNING: a mid-run checkpoint push failed; the final adapter is in sft-adapter/' >&2
+        python -m halo_sport.jobs.hub_sync seal --repo $SFT_REPO --meta stage=sft --meta candidate=$CAND \
+          --meta engine_commit=$ENGINE_COMMIT --meta base=$MODEL --meta adapter=\$(basename \$ADAPTER) --out \$R/verified.json
+        cp \$R/verified.json $OUT/sft_verified.json; date +%s > $OUT/sft_end; sync; sleep 30"
+    if [ "$MODE" = --detach ]; then
+      check_jobs "$JOB_ID"
+      echo "after it ends: DATA=$DATA ENGINE_COMMIT=$ENGINE_COMMIT $0 verify $CAND"
+    else
+      echo "dry run: nothing submitted. SUBMIT=1 DATA=$DATA ENGINE_COMMIT=$ENGINE_COMMIT $0 sft $CAND submits 1x h200." >&2
+    fi
+    ;;
+
+  grpo)
+    need_data
+    STEPS=${STEPS:?set STEPS to the GRPO phase 1 steps}
+    POOL=$(manifest_get pool_size)
+    MAKE_STEPS=$(manifest_get steps)
+    [ "$STEPS" -le "$MAKE_STEPS" ] || { echo "STEPS=$STEPS exceeds the $MAKE_STEPS steps the pool ($POOL rows) was sized for: more than 2 passes" >&2; exit 1; }
+    # The merged SFT model: the sealed revision of the SFT repo.
+    SFT_REV=$("$HUBPY" -c "
+import sys
+from huggingface_hub import HfApi
+api = HfApi()
+try:
+    if not api.file_exists('$SFT_REPO', '_verified.json'):
+        sys.exit(3)
+    print(api.model_info('$SFT_REPO').sha)
+except Exception as e:
+    print(e, file=sys.stderr); sys.exit(4)
+" 2>/dev/null) || SFT_REV=
+    if [ -z "$SFT_REV" ]; then
+      [ "$MODE" = --detach ] && { echo "$SFT_REPO is missing or not sealed (_verified.json): run sft first, then verify" >&2; exit 1; }
+      echo "WARNING (dry run): $SFT_REPO is missing or not sealed; the spec uses revision main" >&2
+      SFT_REV=main
+    fi
+    TRAIN_MIN=$(minutes "$STEPS * $GRPO_S / 60")
+    GRPO_TIMEOUT=${GRPO_TIMEOUT:-$(minutes "$TRAIN_MIN * 1.3 + 40")m}  # + SFT download, vLLM start, final push
+    SERVER_TIMEOUT=$(( ${GRPO_TIMEOUT%m} + 15 ))m
+    echo "estimate $CAND grpo: $STEPS steps x ${GRPO_S} s = ${TRAIN_MIN} min training; 2 jobs ~$(( TRAIN_MIN + 25 )) min each" \
+      "~ \$$(calc "2 * ($TRAIN_MIN + 25) / 60 * $PRICE_H200"); timeouts $GRPO_TIMEOUT + $SERVER_TIMEOUT cap it at" \
+      "\$$(calc "(${GRPO_TIMEOUT%m} + ${SERVER_TIMEOUT%m}) / 60 * $PRICE_H200"). Pool $POOL rows, $(( STEPS * 16 )) prompts drawn."
+    echo "SFT model: $SFT_REPO@$SFT_REV -> GRPO adapter repo $GRPO_REPO"
+    [ "$MODE" = --detach ] && snapshot grpo
+    GROUP="fin-grpo-$CAND-$(date +%m%d%H%M%S)"  # unique: a reused group name routes the trainer to an older server
+    run_job "fin-vllm-$CAND" --flavor h200 --timeout "$SERVER_TIMEOUT" --label "final=$ENG8-grpo" \
+      --network-group "$GROUP" --network-alias vllm -e VLLM_SERVER_DEV_MODE=1 -e HF_HOME=/tmp/hf --secrets HF_TOKEN \
+      -v "$CODE/jinja-templates:/jinja-templates:ro" \
+      "$VLLM_IMAGE" -- vllm serve "$SFT_REPO" --revision "$SFT_REV" --tokenizer "$MODEL" "${RL_FLAGS[@]}" "${SERVE[@]}"
+    SERVER_ID=$JOB_ID
+    run_job "fin-grpo-$CAND" --flavor h200 --timeout "$GRPO_TIMEOUT" --label "final=$ENG8-grpo" --network-group "$GROUP" \
+      --secrets HF_TOKEN -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
+      -e DIST_NCCL_TIMEOUT_MINUTES=60 -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
+      "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
+        test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
+        test -f /data/grpo.jsonl && test -f /data/final_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
+        R=/tmp/run; mkdir -p \$R $OUT/grpo; cp /data/final_manifest.json /data/run.json $OUT/grpo/
+        python -m halo_sport.jobs.hub_sync preflight --repo $GRPO_REPO $FORCE_FLAG
+        $PREP
+        python -c \"from huggingface_hub import snapshot_download as s; print(s('$SFT_REPO', revision='$SFT_REV', local_dir='/tmp/run/sft-merged', ignore_patterns=['checkpoints/*', 'sft-adapter/*', 'meta/*', '_manifests/*']))\"
+        test -f \$R/sft-merged/config.json && test -f \$R/sft-merged/_verified.json || { echo 'merged SFT model not downloaded or not sealed' >&2; exit 1; }
+        du -sh \$R/sft-merged
+        python -m halo_sport.jobs.hub_sync watch --repo $GRPO_REPO --dir \$R/grpo --stop-file \$R/train_done --prefix '' &
+        W=\$!
+        RC=0
+        torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py halo_sport/jobs/grpo_phase1_$CAND.yaml \
+          --model_name_or_path=\$R/sft-merged --max_steps=$STEPS --output_dir=\$R/grpo \
+          --rollout_server_url=http://\${HF_NETWORK_GROUP_PREFIX}vllm:8000 || RC=\$?
+        touch \$R/train_done; WRC=0; wait \$W || WRC=\$?
+        LAST=\$(ls -d \$R/grpo/checkpoint-* 2>/dev/null | sort -V | tail -1 || true)
+        [ -n \"\$LAST\" ] && python -m halo_sport.jobs.hub_sync summary --trainer-state \$LAST/trainer_state.json && cp \$LAST/trainer_state.json $OUT/grpo/ || true
+        python -m halo_sport.jobs.hub_sync push --repo $GRPO_REPO --dir \$R/grpo
+        python -m halo_sport.jobs.hub_sync seal --repo $GRPO_REPO --meta stage=grpo1 --meta candidate=$CAND \
+          --meta engine_commit=$ENGINE_COMMIT --meta sft_repo=$SFT_REPO --meta sft_revision=$SFT_REV \
+          --meta steps=$STEPS --meta trainer_exit=\$RC --out \$R/verified.json
+        cp \$R/verified.json $OUT/grpo/grpo_verified.json; sync
+        [ \$WRC = 0 ] || echo 'WARNING: a checkpoint push during training failed; the final push above covers it' >&2
+        exit \$RC"
+    TRAINER_ID=$JOB_ID
+    if [ "$MODE" = --detach ]; then
+      echo "server $SERVER_ID trainer $TRAINER_ID (network group $GROUP)"
+      echo "STOP THE SERVER when the trainer ends: $HF jobs cancel $SERVER_ID   (its --timeout $SERVER_TIMEOUT caps the cost)"
+      echo "  trainer state: $HF jobs inspect $TRAINER_ID"
+      check_jobs "$SERVER_ID" "$TRAINER_ID" || true
+      echo "STOP THE SERVER when the trainer ends: $HF jobs cancel $SERVER_ID"
+      echo "then: DATA=$DATA ENGINE_COMMIT=$ENGINE_COMMIT STEPS=$STEPS $0 verify $CAND"
+    else
+      echo "after a real submit, stop the server when the trainer ends: $HF jobs cancel <fin-vllm-$CAND job id>" >&2
+      echo "dry run: nothing submitted. SUBMIT=1 DATA=$DATA ENGINE_COMMIT=$ENGINE_COMMIT STEPS=$STEPS $0 grpo $CAND submits 2x h200." >&2
+    fi
+    ;;
+
+  verify)
+    RC=0
+    echo "== SFT $SFT_REPO: expected merged model (config.json, model*.safetensors), sft-adapter/, meta/, checkpoints/, _verified.json"
+    PYTHONPATH=. "$HUBPY" -m halo_sport.jobs.hub_sync verify --repo "$SFT_REPO" --require-sealed --expect \
+      config.json 'model*.safetensors' sft-adapter/adapter_model.safetensors sft-adapter/adapter_config.json \
+      meta/final_manifest.json 'checkpoints/checkpoint-*/adapter_model.safetensors' _verified.json || RC=1
+    GEXP=('checkpoint-*/adapter_model.safetensors' _verified.json)
+    [ -n "${STEPS:-}" ] && GEXP+=("checkpoint-$STEPS/adapter_model.safetensors")
+    echo "== GRPO $GRPO_REPO: expected checkpoint-*/ (every 25 steps), ${STEPS:+checkpoint-$STEPS/, }_verified.json"
+    PYTHONPATH=. "$HUBPY" -m halo_sport.jobs.hub_sync verify --repo "$GRPO_REPO" --require-sealed --expect "${GEXP[@]}" || RC=1
+    echo "== small files in the bucket: $BUCKET/final/$ENG8/$CAND"
+    "$HF" buckets ls "${BUCKET#hf://buckets/}/final/$ENG8/$CAND" -R 2>&1 || true
+    exit $RC
+    ;;
+  *) echo "unknown stage $STAGE (data, sft, grpo, verify)" >&2; exit 2 ;;
+esac
