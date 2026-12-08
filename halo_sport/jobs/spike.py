@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sys
 import time
 from collections import Counter
@@ -161,10 +162,17 @@ def _forbidden(rule: Mapping, free: Mapping) -> int | None:
     return max(js, key=lambda j: free["truth"][j]["p"]) if js else None
 
 
+def _rule_tagged(rule: Mapping, free: Mapping) -> int | None:
+    """Relaxed: an option whose engine tag is rule_block on the rule side only (any engine P)."""
+    js = [j for j, (a, b) in enumerate(zip(rule["truth"], free["truth"], strict=True))
+          if a["obstacle"] == "rule_block" and b["obstacle"] != "rule_block"]  # fmt: skip
+    return js[0] if js else None
+
+
 def toggle_pairs(results: Sequence[Mapping], n: int) -> tuple[list[dict], dict]:
     """Rule-toggle pairs from the P3 search: ``offside_toggle`` twins first, then ``offside_line_shift`` twins (both
     sides under the rule) to fill ``n``; one pair per base."""
-    found: dict[str, list] = {"offside_toggle": [], "offside_line_shift": []}
+    found: dict[str, list] = {"offside_toggle": [], "offside_line_shift": [], "relaxed_rule_tag": []}
     for r in results:
         if "base" not in r:
             continue
@@ -179,8 +187,12 @@ def toggle_pairs(results: Sequence[Mapping], n: int) -> tuple[list[dict], dict]:
                 if j is not None:
                     found[t["kind"]].append((r["base"]["id"], rule, free, j, t["kind"]))
                     break
+                j = _rule_tagged(rule, free)
+                if j is not None:
+                    found["relaxed_rule_tag"].append((r["base"]["id"], rule, free, j, f"{t['kind']}:relaxed"))
+                    break
     used, pairs = set(), []
-    for kind in ("offside_toggle", "offside_line_shift"):
+    for kind in ("offside_toggle", "offside_line_shift", "relaxed_rule_tag"):
         for bid, rule, free, j, k in found[kind]:
             if len(pairs) == n or bid in used:
                 continue
@@ -189,6 +201,7 @@ def toggle_pairs(results: Sequence[Mapping], n: int) -> tuple[list[dict], dict]:
             pairs.append({"pair_id": pid, "kind": k, "forbidden": j + 1, "match": rule["match"],
                           "best_rule": 1 + int(np.argmax([o["ev"] for o in rule["truth"]])),
                           "best_free": 1 + int(np.argmax([o["ev"] for o in free["truth"]])),
+                          "engine_p_rule": rule["truth"][j]["p"], "engine_p_free": free["truth"][j]["p"],
                           "rule": dict(rule) | {"id": f"{pid}:rule", "max_tokens": CAP},
                           "free": dict(free) | {"id": f"{pid}:free", "max_tokens": CAP}})  # fmt: skip
     return pairs, {"candidates": {k: len(v) for k, v in found.items()}, "pairs": len(pairs),
@@ -329,7 +342,9 @@ def _useful(choice_scores: Sequence[float]) -> float | None:
 
 
 def score_a(items: Sequence[Mapping], comps: Mapping[str, Mapping], sft_slope: Mapping) -> dict:
-    from halo_sport.reward import PARTS, _obstacle  # noqa: PLC0415
+    from halo_sport.reward import _obstacle  # noqa: PLC0415
+
+    PARTS = core.PARTS[1:]  # noqa: N806 (the reward parts; "reward" is R itself)
 
     rng = np.random.default_rng(0)
     per_band: dict[str, dict[str, list]] = {}
@@ -350,13 +365,13 @@ def score_a(items: Sequence[Mapping], comps: Mapping[str, Mapping], sft_slope: M
         for p in PARTS:
             b.setdefault(f"{p}_mean", []).append(np.mean([g[p] for g in valid]) if valid else math.nan)
             b.setdefault(f"{p}_sd", []).append(_sd([g[p] for g in valid]))
-        ch = [g["R_choice"] for g in valid]
+        ch = [g["r_choice"] for g in valid]
         b.setdefault("useful16", []).append(_useful(ch))
         if len(gs) >= 8:
             sub = []
             for _ in range(200):
                 pick = [gs[k] for k in rng.choice(len(gs), 8, replace=False)]
-                chs = [g["R_choice"] for g in pick if g["valid"]]
+                chs = [g["r_choice"] for g in pick if g["valid"]]
                 sub.append(float(np.std(chs) >= SPREAD) if len(chs) >= 4 else math.nan)
             b.setdefault("useful8", []).append(st.nanmean(sub))
         b.setdefault("exact_tie", []).append(float(len(set(grade)) == 1))
@@ -421,34 +436,37 @@ def score_a(items: Sequence[Mapping], comps: Mapping[str, Mapping], sft_slope: M
 
 
 def sft_target_slopes(sft: Path, limit: int = 20000) -> dict:
-    """Across the football SFT targets: OLS slope of p on the obstacle margin, and mean p clear minus agent-tagged."""
-    from halo_sport.reward import _obstacle, parse_answer  # noqa: PLC0415
+    """Across the football SFT targets: OLS slope of p on the obstacle margin, and mean p clear minus agent-tagged.
 
+    Reads the chat-format SFT file (system, user, assistant) and parses the option lines of the assistant target
+    (``id target obstacle upside downside p v c ev``) directly: the file carries no ``truth`` field."""
+    from halo_sport.reward import _obstacle  # noqa: PLC0415
+
+    line_re = re.compile(r"^\d+ \S+ (\S+) \S+ \S+ ([0-9.]+) \S+ \S+ \S+$")
     m, p, clear, agent, n = [], [], [], [], 0
     with sft.open() as f:
-        for line in f:
-            r = json.loads(line)
-            if r.get("system") != SYSTEM_PROMPT or "truth" not in r:
+        for raw in f:
+            r = json.loads(raw)
+            msgs = r.get("messages") or []
+            if len(msgs) < 3 or msgs[0]["content"] != SYSTEM_PROMPT or not msgs[1]["content"].startswith("Sport: football"):
                 continue
             n += 1
             if n > limit:
                 break
-            truth, listed = core.truth_of(r)
-            try:
-                a = parse_answer(r["target"] if "target" in r else r["completion"], truth, listed)
-            except Exception:  # noqa: BLE001
-                continue
-            for t, e in zip(a.tags, a.estimates, strict=True):
-                ob = _obstacle(t.obstacle, None)
+            for ln in msgs[-1]["content"].splitlines():
+                hit = line_re.match(ln.strip())
+                if not hit:
+                    continue
+                ob, pv = _obstacle(hit.group(1), None), float(hit.group(2))
                 if ob and ob[0] == "agent":
                     m.append(ob[2])
-                    p.append(float(e.p))
-                    agent.append(float(e.p))
-                elif t.obstacle == "clear":
-                    clear.append(float(e.p))
+                    p.append(pv)
+                    agent.append(pv)
+                elif hit.group(1) == "clear":
+                    clear.append(pv)
     mm, pp = np.array(m), np.array(p)
     slope = float(((mm - mm.mean()) * (pp - pp.mean())).sum() / ((mm - mm.mean()) ** 2).sum()) if len(m) > 2 else math.nan
-    return {"rows": min(n, limit), "agent_lines": len(m), "slope_p_on_margin": slope,
+    return {"rows": min(n, limit), "agent_lines": len(m), "clear_lines": len(clear), "slope_p_on_margin": slope,
             "p_clear_minus_agent": float(np.mean(clear) - np.mean(agent)) if clear and agent else math.nan}  # fmt: skip
 
 
@@ -485,7 +503,7 @@ def score_c(items: Sequence[Mapping], comps: Mapping[str, Mapping]) -> dict:
             for k, v in (("copy_per_option", per_opt), ("copy_per_answer", per_ans), ("choose_twin_best", twin_best),
                          ("choose_base_best", base_best), ("own_break_even_rule", own_rule)):  # fmt: skip
                 rec.setdefault(k, []).append(np.mean(v) if v else math.nan)
-            rec.setdefault("choice_spread_useful", []).append(_useful([g["R_choice"] for g in gs if g["valid"]]))
+            rec.setdefault("choice_spread_useful", []).append(_useful([g["r_choice"] for g in gs if g["valid"]]))
             rec.setdefault("any_answer_copies_all", []).append(float(any(per_ans)) if per_ans else math.nan)
         out[variant] = {"label": "calibration pool twins", "n_prompts": len(rec.get("valid", [])),
                         **{k: _ci(v) for k, v in rec.items()}}  # fmt: skip
@@ -493,7 +511,7 @@ def score_c(items: Sequence[Mapping], comps: Mapping[str, Mapping]) -> dict:
 
 
 def score_d(pairs: Sequence[Mapping], comps: Mapping[str, Mapping]) -> dict:
-    rb, rb_free, flip = [], [], []
+    rb, rb_any, rb_free, flip = [], [], [], []
     for pr in pairs:
         cr, cf = comps.get(pr["rule"]["id"]), comps.get(pr["free"]["id"])
         if cr is None or cf is None:
@@ -502,6 +520,7 @@ def score_d(pairs: Sequence[Mapping], comps: Mapping[str, Mapping]) -> dict:
         gr, gf = _grades(pr["rule"], cr["answers"]), _grades(pr["free"], cf["answers"])
         rb.append(np.mean([float(g["valid"] and g["ans"]["tags"][j][0] == "rule_block" and g["ans"]["p"][j] <= 0.005)
                            for g in gr]))  # fmt: skip
+        rb_any.append(np.mean([float(g["valid"] and g["ans"]["tags"][j][0] == "rule_block") for g in gr]))
         rb_free.append(np.mean([float(g["valid"] and g["ans"]["tags"][j][0] == "rule_block") for g in gf]))
         if pr["best_rule"] != pr["best_free"]:
             m = [float(a["choice"] != b["choice"] and b["choice"] == pr["best_free"])
@@ -509,7 +528,8 @@ def score_d(pairs: Sequence[Mapping], comps: Mapping[str, Mapping]) -> dict:
             if m:
                 flip.append(np.mean(m))
     return {"label": "development", "pairs": len(pairs), "by_kind": dict(Counter(p["kind"] for p in pairs)),
-            "rule_side_writes_rule_block_and_p0": _ci(rb), "free_side_writes_rule_block": _ci(rb_free),
+            "rule_side_writes_rule_block_and_p0": _ci(rb), "rule_side_writes_rule_block": _ci(rb_any),
+            "free_side_writes_rule_block": _ci(rb_free),
             "choice_flip_match": _ci(flip)}  # fmt: skip
 
 
@@ -546,7 +566,7 @@ def score_e(items: Sequence[Mapping], raw: Path) -> dict:
             r["valid"].append(float(g["valid"]))
             r["skill"].append(g["skill"])
             r["top1"].append(float(g["top1"]))
-            r["R_audit"].append(g["R_audit"])
+            r["R_audit"].append(g["r_audit"])
             if g["valid"] and g["ans"]["audit"] is not None:
                 r["p_break_ok"].append(float(abs(min(p_break_value(g["ans"]["audit"]), 1.0) - min(it["p_break_exact"], 1.0)) <= 0.05))
     per = {k: [st.nanmean(v[k]) for v in rec.values() if v[k]] for k in ("valid", "skill", "top1", "R_audit", "p_break_ok")}
