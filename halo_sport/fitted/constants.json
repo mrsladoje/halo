@@ -88,10 +88,11 @@
   "keeper_beyond_speed": 4.5,
   "keeper_timing_scale": 0.75,
   "shot_p_map": [
-   1.2424533991276725,
-   2.8225480477490847e-16,
-   0.5654504678761128
-  ]
+   0.8179729876857197,
+   0.0,
+   0.5483905995007393
+  ],
+  "shot_p_distance": -0.05819995736523029
  },
  "shot_provenance": {
   "matches": [
@@ -121,10 +122,11 @@
    "sweeps": "2",
    "outer_folds": "6",
    "starts": "8",
-   "workers": "16",
-   "out": "/private/tmp/claude-501/s/161099381746/scratchpad/shot_check_new"
+   "no_distance": "False",
+   "workers": "8",
+   "out": "/private/tmp/claude-501/s/161099381746/scratchpad/fixK/shot_check"
   },
-  "revision": "8533a636ed2e9afd0eaaeafbf195a85eddb0f7cf",
+  "revision": "16b456365b6cec83e2a6083fdc404bb80780a6d5",
   "sha256": {
    "inputs": {
     "skillcorner_1874553_105x68.npz": "05ce43333e2ae10cdd1029c21b382edd11bc19350eec6a42602c268672337a30",
@@ -148,11 +150,11 @@
     "constants.json without shot": "3ecedcfc32ce9f1fa8efc7dd089c370ac10697016554bf71edb9e32139d03eed"
    },
    "code": {
-    "kscev.py": "7e2c60852e120b95d2308f2ae38fe58b7cdc47654cad1773ff7ff251e90dbb1f",
-    "event_trees.py": "36c3793d627664223594c23f6b41319dbeab6274ec8cc4b8283477f59a39bb45",
-    "fit_shots.py": "885e17d9c233ca06d3e99aeae0af7185c0db792f6cbb6500c94c3420f27305ae",
+    "kscev.py": "b3342d695ac792661d4729f0420ae2a7e3f68cfa519c1bbb3935a97046e9efd2",
+    "event_trees.py": "94e2140459b11ae8f5efd691bce3001ceb213c4cff18c6da90de340bc3a25af7",
+    "fit_shots.py": "bb8ed4740b5e2e9f929c7eb9cdb190bde0784d6d75c3ac1297290421637210a7",
     "fit_event_trees.py": "5ae7bcc9c0befe17364ec74bba83293aa96ec2083958a3a3f4943f625c88d0c3",
-    "event_shares.py": "8b2f5378da7fa3df6c87758c8ea50dd3684ec3f176a66624fc51750031cde24a",
+    "event_shares.py": "33f1e2a367ad7d46018b94e8ea21cfbd0534a4a348979e5ad61ab03d0d2ca94c",
     "tracking_data.py": "d26a0fa76e991fcd292f161b568d77c86ba5befeeccf9ea328e4a4644119f107",
     "calibration.py": "d301a30847170d712c5c076685848efb5c6163b5296663a7f8bbd01b82806e9f"
    }
