@@ -1,8 +1,14 @@
 """The ``kscev_decision`` environment (PRD §6.4 Stage 2, Gate 1c): its episode grade is ``(R + 1) / 2`` of
 ``reward.score`` on the same completion, a cut or empty answer grades 0, and a rows.jsonl row converts losslessly."""
 
+import importlib
+import importlib.util
 import json
+import math
 import random
+import sys
+import types
+from unittest.mock import patch
 
 import pytest
 
@@ -106,6 +112,92 @@ def test_an_invented_agent_id_grades_zero():
     assert grade == 0.0 and not breakdown.valid
     grade, breakdown = grade_completion(engine_answer(TRUTH), TRUTH, frozenset())
     assert grade == 0.0 and not breakdown.valid  # no listed agents: O3 and O7 are invented
+
+
+# --- The Gate 1c checkers (halo_sport/jobs): grades of a smoke run, and trainer-vs-vLLM log-prob parity ---
+
+
+def _import_with_stubs(module: str, *stubs: str):
+    """Import a jobs module whose GPU-image dependencies (pandas, transformers) this venv may lack."""
+    fakes = {name: types.ModuleType(name) for name in stubs if importlib.util.find_spec(name) is None}
+    for fake in fakes.values():
+        fake.AutoTokenizer = object
+    with patch.dict(sys.modules, fakes):
+        sys.modules.pop(module, None)
+        return importlib.import_module(module)
+
+
+@pytest.fixture(scope="module")
+def check_grades():
+    return _import_with_stubs("halo_sport.jobs.check_grades", "pandas")
+
+
+@pytest.fixture(scope="module")
+def parity():
+    return _import_with_stubs("halo_sport.jobs.logprob_parity", "transformers")
+
+
+def _smoke_episodes():
+    record = grpo_record(ROW)
+    keys = {record["prompt"]: answer_key(record["answer"])}
+    text = engine_answer(TRUTH)
+    good = (record["prompt"], text, grade_of(score(text, TRUTH, frozenset(LISTED)).reward))
+    return keys, good
+
+
+def test_check_grades_passes_a_matching_ten_step_run(check_grades):
+    keys, good = _smoke_episodes()
+    assert check_grades.verdict([good] * 3, keys, steps=check_grades.MIN_STEPS)["pass"]
+
+
+@pytest.mark.parametrize("case", ["nonfinite grade", "unmatched episode", "wrong grade", "too few steps", "empty"])
+def test_check_grades_fails(check_grades, case):
+    keys, good = _smoke_episodes()
+    prompt, text, grade = good
+    episodes, steps = {
+        "nonfinite grade": ([good, (prompt, text, math.nan)], 10),
+        "unmatched episode": ([good, ("a prompt the run never saw", text, 0.0)], 10),
+        "wrong grade": ([good, (prompt, text, grade - 0.01)], 10),
+        "too few steps": ([good], 9),
+        "empty": ([], 10),
+    }[case]
+    assert not check_grades.verdict(episodes, keys, steps)["pass"]
+
+
+def _parity_row(i: int, n: int = 3, gap: float = 0.0, merged_gap: float = 0.0) -> dict:
+    logp = [-0.5] * n
+    return {"id": str(i), "ids": list(range(5 + n)), "start": 5,
+            "logps": {"base": logp, "merged": logp},
+            "engine": {"base": [x + gap for x in logp], "merged": [x + merged_gap for x in logp]}}  # fmt: skip
+
+
+def test_parity_passes_twenty_prompts_within_the_margin(parity):
+    rows = [_parity_row(i, gap=0.3, merged_gap=0.34) for i in range(parity.MIN_PROMPTS)]
+    verdict = parity.parity_verdict(rows)
+    assert verdict["pass"], verdict
+    assert verdict["gap_merged_nats"] == pytest.approx(0.34)
+    over = [_parity_row(i, gap=0.3, merged_gap=0.36) for i in range(parity.MIN_PROMPTS)]
+    assert not parity.parity_verdict(over)["pass"]
+
+
+@pytest.mark.parametrize("case", ["one token from one prompt", "19 prompts", "repeated prompt", "no target token",
+                                  "short engine row", "nonfinite log-prob"])  # fmt: skip
+def test_parity_rejects_too_little_or_broken_evidence(parity, case):
+    rows = [_parity_row(i) for i in range(parity.MIN_PROMPTS)]
+    if case == "one token from one prompt":
+        rows = [_parity_row(0, n=1)]
+    elif case == "19 prompts":
+        rows = rows[:19]
+    elif case == "repeated prompt":
+        rows[1]["id"] = rows[0]["id"]
+    elif case == "no target token":
+        rows[0] = _parity_row(0, n=0)
+    elif case == "short engine row":
+        rows[0]["engine"]["merged"] = rows[0]["engine"]["merged"][:-1]
+    else:
+        rows[0]["engine"]["base"][0] = math.nan
+    verdict = parity.parity_verdict(rows)
+    assert not verdict["pass"] and verdict["reasons"], verdict
 
 
 # --- The Halo environment itself (needs Halo's training stack: skipped in the engine venv) ---

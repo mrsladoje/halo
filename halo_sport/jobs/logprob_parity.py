@@ -11,13 +11,16 @@ Two halves, one per Halo image, joined by a JSON file in the job bucket:
         --out parity.json
 
 The scored tokens are the target's: ids = generation prompt (thinking off) + target tokens. The gap is the mean
-absolute difference per target token, in nats. Pass: gap(merged) <= gap(base) + 0.05 (DEFAULT).
+absolute difference per target token, in nats. Pass: gap(merged) <= gap(base) + 0.05 (DEFAULT), on at least
+``MIN_PROMPTS`` distinct prompts (Gate 1c: 20 prompts), each with at least one target token, every log-prob finite,
+and the trainer and engine scoring the same number of tokens per row. Anything less is ``pass: false``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import shlex
 import subprocess
 import sys
@@ -30,6 +33,7 @@ import transformers
 from transformers import AutoTokenizer
 
 MARGIN_NATS = 0.05
+MIN_PROMPTS = 20  # Gate 1c: "on 20 prompts"
 
 
 def _rows(path: Path) -> list[dict]:
@@ -95,6 +99,34 @@ def _wait(url: str, proc: subprocess.Popen, timeout_s: float) -> None:
     raise SystemExit(f"no /health from {url} after {timeout_s:.0f} s")
 
 
+def parity_verdict(rows: list[dict]) -> dict:
+    """The Gate 1c verdict over rows holding ``ids``, ``start``, and trainer ``logps`` and ``engine`` log-probs for
+    ``base`` and ``merged``. ``reasons`` lists every failed precondition; a pass needs none and the gap within the margin.
+    """
+    reasons = []
+    prompts = {r.get("id") for r in rows}
+    if len(rows) < MIN_PROMPTS or len(prompts) < len(rows):
+        reasons.append(f"{len(prompts)} distinct prompts in {len(rows)} rows, need {MIN_PROMPTS}")
+    gaps, tokens = {}, sum(len(r["ids"]) - r["start"] for r in rows)
+    for name in ("base", "merged"):
+        diffs = []
+        for r in rows:
+            n = len(r["ids"]) - r["start"]
+            trainer, served = r["logps"].get(name, []), r.get("engine", {}).get(name, [])
+            if n < 1 or len(trainer) != n or len(served) != n:
+                reasons.append(f"row {r.get('id')} {name}: {len(trainer)} trainer and {len(served)} engine "
+                               f"log-probs for {n} target tokens")  # fmt: skip
+                continue
+            if not all(math.isfinite(x) for x in (*trainer, *served)):
+                reasons.append(f"row {r.get('id')} {name}: a non-finite log-prob")
+                continue
+            diffs += [abs(a - b) for a, b in zip(trainer, served, strict=True)]
+        gaps[name] = sum(diffs) / len(diffs) if diffs else math.nan
+    ok = not reasons and gaps["merged"] <= gaps["base"] + MARGIN_NATS
+    return {"tokens": tokens, "prompts": len(prompts), "min_prompts": MIN_PROMPTS, "gap_base_nats": gaps["base"],
+            "gap_merged_nats": gaps["merged"], "margin_nats": MARGIN_NATS, "reasons": reasons, "pass": ok}  # fmt: skip
+
+
 def engine(args) -> None:
     data = json.loads(Path(args.trainer_json).read_text())
     base_url = f"http://localhost:{args.port}"
@@ -117,19 +149,7 @@ def engine(args) -> None:
             proc.terminate()
             proc.wait(timeout=300)
 
-    gaps = {}
-    for name in ("base", "merged"):
-        diffs = [
-            abs(a - b) for row in data["rows"] for a, b in zip(row["logps"][name], row["engine"][name], strict=True)
-        ]
-        gaps[name] = sum(diffs) / len(diffs)
-    verdict = {
-        "tokens": sum(len(r["ids"]) - r["start"] for r in data["rows"]),
-        "gap_base_nats": gaps["base"],
-        "gap_merged_nats": gaps["merged"],
-        "margin_nats": MARGIN_NATS,
-        "pass": gaps["merged"] <= gaps["base"] + MARGIN_NATS,
-    }
+    verdict = parity_verdict(data["rows"])
     Path(args.out).write_text(json.dumps({"verdict": verdict, "rows": data["rows"]}))
     sys.stdout.write(json.dumps(verdict, indent=1) + "\n")
 
