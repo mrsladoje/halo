@@ -65,7 +65,7 @@ CHECK = """
 from halo_sport import generate_dataset as gd
 from halo_sport.decision import PerceptionConstants
 found = gd.moments(gd.CALIBRATION)
-consts = PerceptionConstants(key_samples=2, antithetic=True)
+consts = PerceptionConstants(key_samples=4, antithetic=True)
 seen = {}
 for k, m in enumerate(found):
     if m.match not in seen:
