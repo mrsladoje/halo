@@ -11,6 +11,7 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
 
 SYSTEM_PROMPT = (
@@ -245,6 +246,19 @@ def _finite(text: str) -> float:
     return x
 
 
+def _written(text: str) -> Decimal:
+    """The exact written value of a number, for range and sign checks. ``Decimal`` keeps every digit and any exponent,
+    so ``1.0000000000000001`` stays above 1 and ``-1e-400`` stays below 0, where ``float`` rounds them to 1.0 and -0.0.
+    A minus with only zero digits (``-0.00``) is zero, not negative."""
+    _finite(text)
+    return Decimal(text)
+
+
+def _check_unit(text: str, what: str) -> None:
+    if not 0 <= _written(text) <= 1:
+        raise InvalidAnswer(f"{what} {text} outside [0, 1]")
+
+
 def _decimal(text: str) -> Fraction:
     """The exact value of a written finite number. Past 400 mantissa characters or a 5-digit exponent, the float's
     own decimal stands in: those digits are beyond any float, and an exact 10 ** exponent would not finish."""
@@ -265,11 +279,12 @@ def _parse_audit(line: str, k: int) -> AuditFields:
     safe, chal = _id(match.group(1)), _id(match.group(2))
     if not (1 <= safe <= k and 1 <= chal <= k) or safe == chal:
         raise InvalidAnswer(f"audit names safe={safe} chal={chal}, not two different listed IDs")
+    _check_unit(match.group(3), "audit probability")
     p = _finite(match.group(3))
     p_break = match.group(4)
+    if p_break != ABOVE_ONE:
+        _check_unit(p_break, "audit p_break")
     p_star = None if p_break == ABOVE_ONE else _decimal(p_break)
-    if not 0.0 <= p <= 1.0 or (p_star is not None and not 0 <= p_star <= 1):
-        raise InvalidAnswer("audit probability outside [0, 1]")
     return AuditFields(safe, chal, p, p_break, match.group(5), p_star)
 
 
@@ -315,13 +330,13 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
             raise InvalidAnswer(f"invalid upside tag {tags.upside!r}")
         if _downside(tags.downside) is None:
             raise InvalidAnswer(f"invalid downside tag {tags.downside!r}")
-        p, v, c, ev = (_decimal(match.group(i)) for i in range(5, 9))
-        if not 0 <= p <= 1:
-            raise InvalidAnswer(f"probability {match.group(5)} outside [0, 1]")
-        if v < 0:
+        # Range and sign checks read the written decimal (``_written``), never a rounded float or Fraction.
+        _check_unit(match.group(5), "probability")
+        if _written(match.group(6)) < 0:
             raise InvalidAnswer(f"negative value {match.group(6)}")
-        if c < 0 and not truth[option_id - 1].is_shot:
+        if _written(match.group(7)) < 0 and not truth[option_id - 1].is_shot:
             raise InvalidAnswer(f"negative cost {match.group(7)} on a pass")
+        p, v, c, ev = (_decimal(match.group(i)) for i in range(5, 9))
         by_id[option_id] = (OptionEstimate(p, v, c, ev), tags)
     choice = _id(choice_match.group(1))
     if choice not in by_id:

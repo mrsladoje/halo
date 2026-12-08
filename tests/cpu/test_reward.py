@@ -125,6 +125,19 @@ INVALID = {
     "negative cost on a pass": _with(0, "1 clear low loss 0.89 4.2 -1.1 3.62"),
     "nan number": _with(0, "1 clear low loss 0.89 4.2 1.1 nan"),
     "infinite number": _with(0, "1 clear low loss 0.89 4.2 1e999 3.62"),
+    # Past float precision: float() rounds these to 1.0 or -0.0, so the check reads the written decimal (review r3).
+    "audit p just above 1": _with(4, "audit safe=1 chal=2 p=1.0000000000000001 p_break=0.31 verdict=chal"),
+    "audit p tiny negative": _with(4, "audit safe=1 chal=2 p=-1e-400 p_break=0.31 verdict=chal"),
+    "audit p negative huge exponent": _with(4, "audit safe=1 chal=2 p=-1e-1000000 p_break=0.31 verdict=chal"),
+    "audit p_break just above 1": _with(4, "audit safe=1 chal=2 p=0.48 p_break=1.0000000000000001 verdict=chal"),
+    "audit p_break tiny negative": _with(4, "audit safe=1 chal=2 p=0.48 p_break=-1e-1000000 verdict=chal"),
+    "probability just above 1": _with(0, "1 clear low loss 1.0000000000000001 4.2 1.1 3.62"),
+    "probability long mantissa above 1": _with(0, f"1 clear low loss 1.{'0' * 500}1 4.2 1.1 3.62"),
+    "probability tiny negative": _with(0, "1 clear low loss -1e-1000000 4.2 1.1 3.62"),
+    "value tiny negative": _with(0, "1 clear low loss 0.89 -1e-1000000 1.1 3.62"),
+    "value tiny negative short exponent": _with(0, "1 clear low loss 0.89 -1e-400 1.1 3.62"),
+    "pass cost tiny negative": _with(0, "1 clear low loss 0.89 4.2 -1e-1000000 3.62"),
+    "pass cost tiny negative short exponent": _with(0, "1 clear low loss 0.89 4.2 -1e-400 3.62"),
 }
 
 
@@ -167,6 +180,22 @@ def test_negative_cost_is_allowed_on_a_shot_only():
     assert TRUTH[3].is_shot and score(_block(*LINES), TRUTH, LISTED).valid
     as_pass = [*TRUTH[:3], OptionTruth(0.06, 100.0, -1.0, 6.94, False, "O7:-0.1s", "direct_win", "net_pos")]
     assert not score(_block(*LINES), as_pass, LISTED).valid
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "1 clear low loss -0.00 4.2 1.1 3.62",
+        "1 clear low loss 0e-1000000 4.2 1.1 3.62",
+        "1 clear low loss 0.89 -0 1.1 3.62",
+        "1 clear low loss 0.89 4.2 -0.0e5 3.62",
+        "1 clear low loss 1.000000000000000000000 4.2 1.1 3.62",
+        "1 clear low loss 1e-1000000 4.2 1.1 3.62",
+    ],
+)
+def test_signed_zero_and_exact_edges_stay_valid(line):
+    # a minus with only zero digits is zero, not negative; exactly 1 and a tiny positive p are inside [0, 1]
+    assert score(_with(0, line), TRUTH, LISTED).valid
 
 
 def test_free_text_before_the_block_is_allowed_and_counted():
