@@ -5,6 +5,11 @@ traps and safe cases, and rendered as prompt and target rows.
 ``python -m halo_sport.generate_dataset --out DIR`` writes ``rows.jsonl``, ``decisions.jsonl`` and ``manifest.json``.
 ``--shard i --shards n`` labels one shard (rows before balancing); ``--merge DIR... --out OUT`` balances and writes
 the corpus from all shards, the same corpus one unsharded run writes.
+
+Implementation choices beyond the PRD (release search, ``real_releases``): throw-ins are not kicks and give no
+moment; a kick is the frame within ``KICK_SEARCH_S`` = 2.0 s of the event time stamp where the ball speed rises by
+``KICK_RISE`` = 2.0 m/s or more over 3 frames with the kicker within 1.5 m of the ball. A mirrored job draws its own
+perception and offside rule (a valid second state, PRD §6.2), not the base's draws.
 """
 
 from __future__ import annotations
