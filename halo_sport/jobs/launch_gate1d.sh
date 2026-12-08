@@ -6,6 +6,14 @@
 #   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh sft   [gemma4 qwen36]  # 1 epoch LoRA SFT + merge (1x H200 each)
 #   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh probe [gemma4 qwen36]  # after sft ends: vLLM probe (1x H200 each)
 #   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh choose                 # CPU: fetch both summaries, apply the rule
+#   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh watch sft|probe [cands] [--once] [--no-retry]  # hf_watch.py
+#   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh retry g1d-sft-gemma4-r1  # that one job again, same spec
+#
+# SUBMIT=1 sft/probe snapshot halo_sport/ and jinja-templates/ into $DATA/_launch/<stage>/code, mount the snapshot,
+# record the stage (run.env) and start `watch` in the background (nohup, log $DATA/_launch/<stage>/watch.log). The
+# watcher resubmits a job killed by infrastructure through `retry`, at most twice, never one that failed in code.
+# retry reuses the snapshot, image, volumes, env and timeout; for sft it sets FORCE=1, so the retry replaces the
+# failed attempt's own outputs under $BUCKET/gate1d/<engine 8>/<cand>/ and nothing else.
 #
 # `split` runs on this machine (CPU): halo_sport/jobs/gate1d_split.py refuses any non-calibration match and any corpus
 # whose manifest names another engine commit, and writes sft.jsonl, probe.jsonl, split_manifest.json (row hashes)
@@ -14,10 +22,18 @@
 # With no candidate, a stage submits both, detached, so they run in parallel. Outputs: $BUCKET/gate1d/<engine 8>/<cand>/.
 set -euo pipefail
 
-STAGE=${1:?stage: split, sft, probe or choose}
+STAGE=${1:?stage: split, sft, probe, choose, watch or retry}
 shift
-CANDS=("$@")
-[ ${#CANDS[@]} -eq 0 ] && CANDS=(gemma4 qwen36)
+CANDS=()
+WATCH_ARGS=()
+for a in "$@"; do
+  if [[ "$a" == --* ]]; then WATCH_ARGS+=("$a"); else CANDS+=("$a"); fi
+done
+if [ "$STAGE" = watch ]; then
+  WSTAGE=${CANDS[0]:?watch sft|probe [candidates]}
+  CANDS=("${CANDS[@]:1}")
+fi
+[ "$STAGE" != retry ] && [ ${#CANDS[@]} -eq 0 ] && CANDS=(gemma4 qwen36)
 HF=${HF:-/Users/admin/.venvs/hfjobs/bin/hf}
 PY=${PY:-/Users/admin/.venvs/halo-movement/bin/python}
 NS=${HF_NAMESPACE:-mrsladoje}
@@ -29,9 +45,91 @@ VLLM_IMAGE=public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0
 MODE=--dry-run
 [ "${SUBMIT:-0}" = 1 ] && MODE=--detach
 cd "$(git rev-parse --show-toplevel)"
+SELF=$(pwd)/halo_sport/jobs/launch_gate1d.sh
+CODE=.  # holds halo_sport/ and jinja-templates/; the stage's snapshot on SUBMIT=1 and on retry
 
 need_split() {
   [ -f "$DATA/split_manifest.json" ] || { echo "no $DATA/split_manifest.json: run the split stage first" >&2; exit 1; }
+}
+
+model_of() {
+  case "$1" in
+    gemma4) echo google/gemma-4-26B-A4B-it ;;
+    qwen36) echo Qwen/Qwen3.6-35B-A3B ;;
+    *) echo "unknown candidate $1" >&2; exit 2 ;;
+  esac
+}
+
+# SUBMIT=1: freeze the code this stage's jobs (and their retries) mount, and record the stage for watch and retry.
+snapshot_stage() {
+  local st=$1 dir=$DATA/_launch/$1
+  mkdir -p "$dir/code"
+  rsync -a --delete ./halo_sport/ "$dir/code/halo_sport/"
+  rsync -a --delete ./jinja-templates/ "$dir/code/jinja-templates/"
+  printf '%s\n' "REPO_COMMIT=$(git rev-parse HEAD)" "ENGINE_COMMIT=$ENGINE_COMMIT" "CANDS=(${CANDS[*]})" \
+    "SUBMITTED_AT=$(date -u -v-10M +%Y-%m-%dT%H:%M:%S)" > "$dir/run.env"
+  CODE=$dir/code
+}
+
+# One job: stage sft or probe for one candidate, under the given name. Label gate1d=<engine 8>-<stage>.
+submit_one() {
+  local st=$1 CAND=$2 name=$3 force=${4:-${FORCE:-0}} MODEL OUT PREP
+  MODEL=$(model_of "$CAND")
+  OUT=/outputs/gate1d/${ENGINE_COMMIT:0:8}/$CAND
+  if [ "$st" = sft ]; then
+    # Qwen3.6: tilelang for the gated delta rule's backward, then the image's own torch/triton/NVIDIA wheels back
+    # (NCCL 2.31.2), exactly as Gate 1c's fix 8533a636.
+    PREP=true
+    [ "$CAND" = qwen36 ] && PREP="pip list --format=freeze | grep -E '^(torch|triton|nvidia-)' > /tmp/pin.txt && pip install -q tilelang && pip install -q --no-deps -r /tmp/pin.txt && python -c 'import torch; print(\"NCCL\", torch.cuda.nccl.version())'"
+    "$HF" jobs run "$MODE" --name "$name" --flavor h200 --timeout 60m --secrets HF_TOKEN \
+      --label "gate1d=${ENGINE_COMMIT:0:8}-sft" \
+      -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
+      "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
+        test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
+        test -f /data/split_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
+        if [ -e $OUT/sft_start ] && [ '$force' != 1 ]; then echo '$OUT already holds a run (FORCE=1 replaces it)' >&2; exit 1; fi
+        rm -rf $OUT/sft $OUT/sft-merged $OUT/sft_end $OUT/probe
+        mkdir -p $OUT && cp /data/split_manifest.json /data/run.json $OUT/
+        $PREP
+        date +%s > $OUT/sft_start
+        halo launch sft halo_sport/jobs/sft_gate1d_$CAND.yaml --output_dir=$OUT/sft
+        ADAPTER=\$(ls -d $OUT/sft/checkpoint-* | sort -V | tail -1)
+        python scripts/after_training/merge_peft_adapters.py --adapter_dir \"\$ADAPTER\" --output_dir $OUT/sft-merged --device_map auto
+        date +%s > $OUT/sft_end"
+  else
+    "$HF" jobs run "$MODE" --name "$name" --flavor h200 --timeout 45m --secrets HF_TOKEN \
+      --label "gate1d=${ENGINE_COMMIT:0:8}-probe" \
+      -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" -e PYTHONPATH=/src \
+      -v "$CODE/halo_sport:/src/halo_sport:ro" -v "$CODE/jinja-templates:/src/jinja-templates:ro" \
+      -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
+      "$VLLM_IMAGE" -- bash -lc "set -euo pipefail
+        test -f /src/halo_sport/__init__.py || { echo 'halo_sport not mounted at /src/halo_sport' >&2; exit 97; }
+        test -f /data/probe.jsonl || { echo 'data not mounted at /data' >&2; exit 97; }
+        test -f $OUT/sft_end || { echo 'no merged SFT model yet: $OUT/sft_end missing' >&2; exit 1; }
+        cd /src && python3 -m halo_sport.probe_models run --model $OUT/sft-merged --tokenizer $MODEL \
+          --candidate $CAND --questions /data/probe.jsonl --template-root /src \
+          --serve-args '--moe-backend triton --max-model-len 4096' --out $OUT/probe
+        cp /data/split_manifest.json /data/run.json $OUT/probe/"
+  fi
+}
+
+# Submit one stage for every candidate; on SUBMIT=1 start its watcher in the background.
+submit_stage() {
+  local st=$1
+  need_split
+  for CAND in "${CANDS[@]}"; do model_of "$CAND" > /dev/null; done
+  [ "$MODE" = --detach ] && snapshot_stage "$st"
+  for CAND in "${CANDS[@]}"; do
+    submit_one "$st" "$CAND" "g1d-$st-$CAND"
+  done
+  if [ "$MODE" = --detach ]; then
+    local log=$DATA/_launch/$st/watch.log
+    ENGINE_COMMIT=$ENGINE_COMMIT GATE1D_DATA=$DATA SUBMIT=1 nohup "$SELF" watch "$st" "${CANDS[@]}" > "$log" 2>&1 &
+    echo "watcher: PID $! log $log status $DATA/_launch/$st/watch_status.json" >&2
+  else
+    echo "dry run: nothing submitted. SUBMIT=1 $0 $st submits ${#CANDS[@]} x h200 jobs." >&2
+  fi
 }
 
 case "$STAGE" in
@@ -56,54 +154,41 @@ json.dump({"corpus": corpus, "engine_commit": engine, "repo_commit": repo, "halo
 EOF
     echo "data -> $DATA"
     ;;
-  sft)
+  sft) submit_stage sft ;;
+  probe) submit_stage probe ;;
+  retry)
+    NAME=${CANDS[0]:?retry <job name>, e.g. g1d-sft-gemma4-r1}
+    BASE=$NAME
+    while [[ "$BASE" =~ ^(.+)-(r[0-9]+|retry(-?[0-9]+)?)$ ]]; do BASE=${BASH_REMATCH[1]}; done
+    [[ "$BASE" =~ ^g1d-(sft|probe)-([a-z0-9]+)$ ]] || { echo "$NAME is not a Gate 1d sft or probe job" >&2; exit 2; }
+    ST=${BASH_REMATCH[1]}
+    CAND=${BASH_REMATCH[2]}
+    [ -f "$DATA/_launch/$ST/run.env" ] || { echo "no $DATA/_launch/$ST/run.env: $ST was not submitted with SUBMIT=1" >&2; exit 1; }
+    CODE=$DATA/_launch/$ST/code
+    [ -f "$CODE/halo_sport/__init__.py" ] || { echo "no snapshot at $CODE" >&2; exit 1; }
     need_split
-    for CAND in "${CANDS[@]}"; do
-      case "$CAND" in
-        gemma4) MODEL=google/gemma-4-26B-A4B-it ;;
-        qwen36) MODEL=Qwen/Qwen3.6-35B-A3B ;;
-        *) echo "unknown candidate $CAND" >&2; exit 2 ;;
-      esac
-      OUT=/outputs/gate1d/${ENGINE_COMMIT:0:8}/$CAND
-      # Qwen3.6: tilelang for the gated delta rule's backward, then the image's own torch/triton/NVIDIA wheels back
-      # (NCCL 2.31.2), exactly as Gate 1c's fix 8533a636.
-      PREP=true
-      [ "$CAND" = qwen36 ] && PREP="pip list --format=freeze | grep -E '^(torch|triton|nvidia-)' > /tmp/pin.txt && pip install -q tilelang && pip install -q --no-deps -r /tmp/pin.txt && python -c 'import torch; print(\"NCCL\", torch.cuda.nccl.version())'"
-      "$HF" jobs run "$MODE" --name "g1d-sft-$CAND" --flavor h200 --timeout 60m --secrets HF_TOKEN \
-        -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
-        -v ./halo_sport:/workspace/halo_sport:ro -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
-        "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
-          if [ -e $OUT/sft_start ] && [ '${FORCE:-0}' != 1 ]; then echo '$OUT already holds a run (FORCE=1 replaces it)' >&2; exit 1; fi
-          rm -rf $OUT/sft $OUT/sft-merged $OUT/sft_end $OUT/probe
-          mkdir -p $OUT && cp /data/split_manifest.json /data/run.json $OUT/
-          $PREP
-          date +%s > $OUT/sft_start
-          halo launch sft halo_sport/jobs/sft_gate1d_$CAND.yaml --output_dir=$OUT/sft
-          ADAPTER=\$(ls -d $OUT/sft/checkpoint-* | sort -V | tail -1)
-          python scripts/after_training/merge_peft_adapters.py --adapter_dir \"\$ADAPTER\" --output_dir $OUT/sft-merged --device_map auto
-          date +%s > $OUT/sft_end"
-    done
+    submit_one "$ST" "$CAND" "$NAME" 1  # FORCE=1: replace the failed attempt's own outputs
     ;;
-  probe)
-    need_split
-    for CAND in "${CANDS[@]}"; do
-      case "$CAND" in
-        gemma4) MODEL=google/gemma-4-26B-A4B-it ;;
-        qwen36) MODEL=Qwen/Qwen3.6-35B-A3B ;;
-        *) echo "unknown candidate $CAND" >&2; exit 2 ;;
-      esac
-      OUT=/outputs/gate1d/${ENGINE_COMMIT:0:8}/$CAND
-      "$HF" jobs run "$MODE" --name "g1d-probe-$CAND" --flavor h200 --timeout 45m --secrets HF_TOKEN \
-        -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" -e PYTHONPATH=/src \
-        -v ./halo_sport:/src/halo_sport:ro -v ./jinja-templates:/src/jinja-templates:ro \
-        -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
-        "$VLLM_IMAGE" -- bash -lc "set -euo pipefail
-          test -f $OUT/sft_end || { echo 'no merged SFT model yet: $OUT/sft_end missing' >&2; exit 1; }
-          cd /src && python3 -m halo_sport.probe_models run --model $OUT/sft-merged --tokenizer $MODEL \
-            --candidate $CAND --questions /data/probe.jsonl --template-root /src \
-            --serve-args '--moe-backend triton --max-model-len 4096' --out $OUT/probe
-          cp /data/split_manifest.json /data/run.json $OUT/probe/"
-    done
+  watch)
+    [[ "$WSTAGE" =~ ^(sft|probe)$ ]] || { echo "watch sft|probe [candidates]" >&2; exit 2; }
+    ENV=$DATA/_launch/$WSTAGE/run.env
+    SINCE=()
+    if [ -f "$ENV" ]; then
+      # shellcheck disable=SC1090
+      source "$ENV"
+      SINCE=(--since "$SUBMITTED_AT")
+    fi
+    if [ "${SUBMIT:-0}" != 1 ] && [[ " ${WATCH_ARGS[*]-} " != *" --no-retry "* ]]; then
+      echo "watch without SUBMIT=1 is read only (--no-retry)" >&2
+      WATCH_ARGS+=(--no-retry)
+    fi
+    mkdir -p "$DATA/_launch/$WSTAGE"
+    NAMES=()
+    for CAND in "${CANDS[@]}"; do NAMES+=("g1d-$WSTAGE-$CAND"); done
+    export ENGINE_COMMIT GATE1D_DATA=$DATA SUBMIT=${SUBMIT:-0}
+    exec "$PY" -m halo_sport.jobs.hf_watch --hf "$HF" --namespace "$NS" --label "gate1d=${ENGINE_COMMIT:0:8}-$WSTAGE" \
+      --expect "${NAMES[@]}" --retry-cmd "$SELF retry" --status-file "$DATA/_launch/$WSTAGE/watch_status.json" \
+      ${SINCE[@]+"${SINCE[@]}"} ${WATCH_ARGS[@]+"${WATCH_ARGS[@]}"}
     ;;
   choose)
     mkdir -p "$DATA/results"
