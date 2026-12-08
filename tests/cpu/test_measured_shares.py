@@ -354,3 +354,14 @@ def test_a_touch_goal_on_a_branch_with_exits_only_and_no_race_points():
     assert goal.sum() == 1 and got.exit_row[goal].tolist() == [1]
     assert got.exit_mass[goal].tolist() == pytest.approx([0.4 * 0.1])
     assert _branch_total(got, 1, 2) == pytest.approx(0.1, abs=1e-12)
+
+
+def test_a_touch_goal_on_a_branch_with_goal_exits_only_keeps_its_total():
+    """A branch whose only entries are goal exits has nothing to give up: it keeps its total (round 5, control at
+    event_trees.py:867)."""
+    race = _two_branch_race(["goal_for", "goal_for", "side_line"])
+    race = event_trees.LooseBallRace(*[getattr(race, f.name) for f in __import__("dataclasses").fields(race)])
+    race.p_us[:] = 0.0
+    race.p_them[:] = 0.0
+    got = event_trees.with_touch_goal(race, 0, 2, np.array([0.1, 0.2]), 0.4)
+    assert _branch_total(got, 0, 2) == pytest.approx(_branch_total(race, 0, 2), abs=1e-12)

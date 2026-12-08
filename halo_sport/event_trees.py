@@ -861,8 +861,8 @@ def with_goal_mass(race: LooseBallRace, rows: np.ndarray, exits: np.ndarray, goa
     now = float(race.exit_mass[into].sum())
     total = float(race.p_us[rows].sum() + race.p_them[rows].sum() + race.exit_mass[exits].sum())
     rest = total - now
-    if now <= 1e-12 or total <= 1e-12:
-        return race
+    if now <= 1e-12 or total <= 1e-12 or rest <= 1e-12:
+        return race  # no path into the goal, or no other entry to take the rest: the branch keeps its total
     goal = min(goal, total)
     keep = (total - goal) / rest if rest > 1e-12 else 1.0
     p_us, p_them, mass = race.p_us.copy(), race.p_them.copy(), race.exit_mass.copy()
