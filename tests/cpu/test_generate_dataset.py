@@ -20,12 +20,13 @@ from halo_sport import tracking_data as td
 from halo_sport.decision import PerceptionConstants
 
 
-def test_carry_frames_one_per_second_from_first_touch_to_before_the_kick():
+def test_carry_frames_every_step_from_first_touch_to_before_the_kick():
     fps = 10.0
     controlled = np.zeros(100, bool)
     controlled[20:60] = True  # first touch at frame 20, kick at frame 60
     period = np.ones(100, int)
-    assert gd.carry_frames(controlled, period, 60, fps) == [20, 30, 40, 50]
+    step = max(1, int(round(gd.CARRY_STEP_S * fps)))
+    assert gd.carry_frames(controlled, period, 60, fps) == list(range(20, int(60 - gd.CARRY_END_S * fps) + 1, step))
     assert gd.carry_frames(controlled, period, 60, fps)[-1] <= 60 - gd.CARRY_END_S * fps
 
 
@@ -37,7 +38,8 @@ def test_carry_frames_need_the_minimum_control_time_and_one_period():
     assert gd.carry_frames(controlled, period, 109, fps) == []
     controlled[50:109] = True
     period[80:] = 2  # the carry starts at the period change
-    assert gd.carry_frames(controlled, period, 109, fps) == [80]
+    step = max(1, int(round(gd.CARRY_STEP_S * fps)))
+    assert gd.carry_frames(controlled, period, 109, fps) == list(range(80, int(109 - gd.CARRY_END_S * fps) + 1, step))
 
 
 def test_carry_moments_have_their_own_key():
