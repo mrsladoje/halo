@@ -199,7 +199,7 @@ Pure Python standard library and NumPy. No SciPy, no scikit-learn. The movement 
 
 **Player kinematics**
 
-- Per player, measured from the 7 IDSSE matches (optical, every player visible, 25 fps): top speed, maximum acceleration, maximum deceleration (95th percentile of smoothed values). SkillCorner players use position-group averages from the same data.
+- Measured from the 7 IDSSE matches (optical, every player visible, 25 fps): top speed, maximum acceleration, maximum deceleration (95th percentile of smoothed values). The answer key gives every player the IDSSE population values, because the prompt shows no player capability and the label depends only on what the prompt shows (§6.2).
 - Reaction delay τ, fitted on the 7 IDSSE matches (start value 0.25 s, DEFAULT).
 - Time to reach a point: after τ, the player keeps his current velocity, then brakes with at most his maximum deceleration and accelerates toward the point with at most his maximum acceleration, capped at his top speed. Simulated at 0.05 s steps, or a closed form if a unit test shows less than 0.1 s difference from the simulation.
 - A field player can play a ball at height `z ≤ 2.0 m`. A goalkeeper in his own penalty area can play it at `z ≤ 2.6 m` (DEFAULTS).
