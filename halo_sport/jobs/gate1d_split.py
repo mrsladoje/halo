@@ -139,6 +139,29 @@ def split(rows: list[dict], seed: int, sft_n: int, probe_n: int) -> tuple[list[i
     return probe, sft, facts
 
 
+def split_fixed_probe(rows: list[dict], probe_rows: list[dict]) -> tuple[list[int], dict]:
+    """SFT row indices of ``rows`` when the probe is fixed: every unit of ``rows`` (group joined with pair_id) that
+    touches a probe row's group, pair_id or ID is left out whole; every other row goes to SFT."""
+    groups = {r["group"] for r in probe_rows}
+    pairs = {r["pair_id"] for r in probe_rows if r.get("pair_id")}
+    ids = {r["id"] for r in probe_rows}
+    sft, dropped = [], 0
+    for idx in units(rows).values():
+        if any(rows[i]["group"] in groups or rows[i].get("pair_id") in pairs or rows[i]["id"] in ids for i in idx):
+            dropped += len(idx)
+            continue
+        sft.extend(idx)
+    sft.sort(key=lambda i: rows[i]["id"])
+    facts = {
+        "units": len(units(rows)),
+        "rows_dropped_touching_probe": dropped,
+        "shared_groups": len({rows[i]["group"] for i in sft} & groups),
+        "shared_pairs": len({rows[i]["pair_id"] for i in sft if rows[i].get("pair_id")} & pairs),
+        "shared_ids": len({rows[i]["id"] for i in sft} & ids),
+    }
+    return sft, facts
+
+
 def mix(rows: list[dict]) -> dict:
     n = max(1, len(rows))
     return {
@@ -176,6 +199,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--sft-rows", type=int, default=SFT_ROWS)
     ap.add_argument("--probe-rows", type=int, default=PROBE_ROWS)
+    ap.add_argument("--probe-fixed", type=Path, default=None, help="keep this probe.jsonl; SFT = every disjoint row")
+    ap.add_argument(
+        "--probe-source-rows", type=Path, default=None, help="the corpus rows.jsonl --probe-fixed came from"
+    )
     args = ap.parse_args(argv)
 
     raw = args.rows.read_bytes()
@@ -198,6 +225,9 @@ def main(argv: list[str] | None = None) -> None:
     if bad or unknown:
         sys.exit(f"corpus holds non-calibration matches: development/held-out {bad}, unknown {unknown}")
 
+    if args.probe_fixed is not None:
+        fixed_probe(args, raw, rows, lines, corpus_commit, used, bad + unknown)
+        return
     try:
         probe, sft, facts = split(rows, args.seed, args.sft_rows, args.probe_rows)
     except ValueError as error:
@@ -228,6 +258,50 @@ def main(argv: list[str] | None = None) -> None:
     }
     (args.out / "split_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     summary = {k: manifest[k] for k in ("engine_commit", "corpus_sha256", "seed", "checks")}
+    summary |= {s: {k: v for k, v in manifest[s].items() if k != "row_hashes"} for s in ("sft", "probe")}
+    sys.stdout.write(json.dumps(summary, indent=1) + "\n")
+
+
+def fixed_probe(args, raw: bytes, rows: list[dict], lines: list[str], corpus_commit, used, bad) -> None:
+    """The --probe-fixed path: the probe file is copied unchanged; SFT is every row of --rows disjoint from it."""
+    if args.probe_source_rows is None:
+        sys.exit("--probe-fixed needs --probe-source-rows (the corpus the probe rows came from)")
+    probe_raw = args.probe_fixed.read_bytes()
+    probe_ids = [json.loads(ln)["id"] for ln in probe_raw.decode().splitlines() if ln.strip()]
+    src_lines = {}
+    for ln in args.probe_source_rows.read_text().splitlines():
+        if ln.strip():
+            r = json.loads(ln)
+            if r["id"] in probe_ids:
+                src_lines[r["id"]] = (r, ln)
+    missing = [i for i in probe_ids if i not in src_lines]
+    if missing:
+        sys.exit(f"{len(missing)} probe IDs not in --probe-source-rows, e.g. {missing[:3]}")
+    probe_rows = [src_lines[i][0] for i in probe_ids]
+    sft, facts = split_fixed_probe(rows, probe_rows)
+    if facts["shared_groups"] or facts["shared_pairs"] or facts["shared_ids"]:
+        sys.exit(f"split leaks between sides: {facts}")
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "sft.jsonl").write_text("".join(json.dumps(conversation(rows[i])) + "\n" for i in sft))
+    (args.out / "probe.jsonl").write_bytes(probe_raw)
+    sft_hashes = [(rows[i]["id"], line_hash(lines[i])) for i in sft]
+    probe_hashes = [(i, line_hash(src_lines[i][1])) for i in probe_ids]
+    manifest = {
+        "engine_commit": args.engine_commit,
+        "corpus_engine_commit": corpus_commit,
+        "corpus_rows": str(args.rows),
+        "corpus_sha256": hashlib.sha256(raw).hexdigest(),
+        "corpus_row_count": len(rows),
+        "split_unit": "group (match:frame) joined with pair_id; probe fixed, SFT = every unit not touching it",
+        "probe_fixed": str(args.probe_fixed),
+        "probe_file_sha256": hashlib.sha256(probe_raw).hexdigest(),
+        "probe_source_rows": str(args.probe_source_rows),
+        "checks": facts | {"matches_used": sorted(used), "non_calibration_matches": bad},
+        "sft": {"sha256": side_hash(sft_hashes), **mix([rows[i] for i in sft]), "row_hashes": dict(sft_hashes)},
+        "probe": {"sha256": side_hash(probe_hashes), **mix(probe_rows), "row_hashes": dict(probe_hashes)},
+    }
+    (args.out / "split_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    summary = {k: manifest[k] for k in ("engine_commit", "corpus_sha256", "probe_file_sha256", "checks")}
     summary |= {s: {k: v for k, v in manifest[s].items() if k != "row_hashes"} for s in ("sft", "probe")}
     sys.stdout.write(json.dumps(summary, indent=1) + "\n")
 

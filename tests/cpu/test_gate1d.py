@@ -157,3 +157,17 @@ def test_render_ids_ends_with_the_sft_prefix():
     prefix = pm.CANDIDATES["qwen36"]["prefix"]
     ids = pm.render_ids(_Tok(), "S", "U", prefix, None)
     assert "".join(map(chr, ids)) == "<system>S</system><user>U</user>" + prefix
+
+
+def test_fixed_probe_split_drops_every_unit_touching_the_probe():
+    old = fake_corpus(60)
+    probe_rows = [old[0], old[5]]  # a base row of scene 0 (paired) and a row of another scene
+    new = fake_corpus(60, seed=1) + [
+        _row("J03WMX", 500, 7777, kind="safe", pair="pair0", role="twin", group="J03WMX:500")
+    ]
+    sft, facts = gs.split_fixed_probe(new, probe_rows)
+    assert facts["shared_groups"] == facts["shared_pairs"] == facts["shared_ids"] == 0
+    kept_groups = {new[i]["group"] for i in sft}
+    assert old[0]["group"] not in kept_groups and old[5]["group"] not in kept_groups
+    assert "J03WMX:500" not in kept_groups  # joined to scene 0 through its pair_id
+    assert len(sft) + facts["rows_dropped_touching_probe"] == len(new)

@@ -49,7 +49,12 @@ CHOICE_MARGIN = 0.05  # PRD §6.4: within 5 points, the tie-break order decides
 # ``end`` is the turn-end token the SFT render puts after the target (checked on CPU against the tokenizers): sampling
 # stops on it, whatever the merged model's generation config lists as EOS.
 CANDIDATES = {
-    "gemma4": {"model": "google/gemma-4-26B-A4B-it", "prefix": "<|turn>model\n", "template": None, "end": "<turn|>"},
+    "gemma4": {
+        "model": "google/gemma-4-26B-A4B-it",
+        "prefix": "<|turn>model\n<|channel>thought\n<channel|>",
+        "template": None,
+        "end": "<turn|>",
+    },
     "qwen36": {
         "model": "Qwen/Qwen3.6-35B-A3B",
         "prefix": "<|im_start|>assistant\n<think>\n\n</think>\n\n",

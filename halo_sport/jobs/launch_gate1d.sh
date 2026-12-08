@@ -46,7 +46,10 @@ PY=${PY:-/Users/admin/.venvs/halo-movement/bin/python}
 NS=${HF_NAMESPACE:-mrsladoje}
 BUCKET="hf://buckets/$NS/halo-runs"
 ENGINE_COMMIT=${ENGINE_COMMIT:?set ENGINE_COMMIT to the engine commit the corpus was generated at}
-DATA=${GATE1D_DATA:-$HOME/Projects/white/data/gate1d/${ENGINE_COMMIT:0:8}}
+RUN_TAG=${RUN_TAG:-}  # optional: a second run on one engine commit, e.g. optB -> data and outputs under bb2bd150-optB
+export RUN_TAG
+RUN_ID=${ENGINE_COMMIT:0:8}${RUN_TAG:+-$RUN_TAG}
+DATA=${GATE1D_DATA:-$HOME/Projects/white/data/gate1d/$RUN_ID}
 TRAIN_IMAGE=public.ecr.aws/whitecircle/halo:hopper-1.3.0
 VLLM_IMAGE=public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0
 MODE=--dry-run
@@ -73,7 +76,7 @@ snapshot_stage() {
   mkdir -p "$dir/code"
   rsync -a --delete ./halo_sport/ "$dir/code/halo_sport/"
   rsync -a --delete ./jinja-templates/ "$dir/code/jinja-templates/"
-  printf '%s\n' "REPO_COMMIT=$(git rev-parse HEAD)" "ENGINE_COMMIT=$ENGINE_COMMIT" "CANDS=(${CANDS[*]})" \
+  printf '%s\n' "REPO_COMMIT=$(git rev-parse HEAD)" "ENGINE_COMMIT=$ENGINE_COMMIT" "RUN_TAG=$RUN_TAG" "CANDS=(${CANDS[*]})" \
     "SUBMITTED_AT=$(date -u -v-10M +%Y-%m-%dT%H:%M:%S)" > "$dir/run.env"
   CODE=$dir/code
 }
@@ -82,14 +85,14 @@ snapshot_stage() {
 submit_one() {
   local st=$1 CAND=$2 name=$3 force=${4:-${FORCE:-0}} MODEL OUT PREP
   MODEL=$(model_of "$CAND")
-  OUT=/outputs/gate1d/${ENGINE_COMMIT:0:8}/$CAND
+  OUT=/outputs/gate1d/$RUN_ID/$CAND
   if [ "$st" = sft ]; then
     # Qwen3.6: tilelang for the gated delta rule's backward, then the image's own torch/triton/NVIDIA wheels back
     # (NCCL 2.31.2), exactly as Gate 1c's fix 8533a636.
     PREP=true
     [ "$CAND" = qwen36 ] && PREP="pip list --format=freeze | grep -E '^(torch|triton|nvidia-)' > /tmp/pin.txt && pip install -q tilelang && pip install -q --no-deps -r /tmp/pin.txt && python -c 'import torch; print(\"NCCL\", torch.cuda.nccl.version())'"
     "$HF" jobs run "$MODE" --name "$name" --flavor h200 --timeout 60m --secrets HF_TOKEN \
-      --label "gate1d=${ENGINE_COMMIT:0:8}-sft" \
+      --label "gate1d=$RUN_ID-sft" \
       -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
       -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
@@ -109,7 +112,7 @@ submit_one() {
     [ "$CAND" = qwen36 ] && PREP="pip list --format=freeze | grep -E '^(torch|triton|nvidia-)' > /tmp/pin.txt && pip install -q tilelang && pip install -q --no-deps -r /tmp/pin.txt && python -c 'import torch; print(\"NCCL\", torch.cuda.nccl.version())'"
     local R=/tmp/run
     "$HF" jobs run "$MODE" --name "$name" --flavor h200 --timeout 90m --secrets HF_TOKEN \
-      --label "gate1d=${ENGINE_COMMIT:0:8}-run" \
+      --label "gate1d=$RUN_ID-run" \
       -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
       -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/probe-templates/jinja-templates:ro" \
       -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
@@ -138,11 +141,11 @@ submit_one() {
         echo G1D_SUMMARY_BEGIN; cat $R/probe/summary.json; echo G1D_SUMMARY_END
         echo G1D_COMPLETIONS_B64_BEGIN; gzip -c $R/probe/completions.jsonl | base64 -w 0; echo; echo G1D_COMPLETIONS_B64_END
         cp $R/probe/summary.json $R/probe/completions.jsonl $OUT/probe/
-        for f in summary.json completions.jsonl; do hf buckets cp $R/probe/\$f $BUCKET/gate1d/${ENGINE_COMMIT:0:8}/$CAND/probe/\$f || true; done
+        for f in summary.json completions.jsonl; do hf buckets cp $R/probe/\$f $BUCKET/gate1d/$RUN_ID/$CAND/probe/\$f || true; done
         date +%s > $OUT/run_end; sync; sleep 120"
   else
     "$HF" jobs run "$MODE" --name "$name" --flavor h200 --timeout 45m --secrets HF_TOKEN \
-      --label "gate1d=${ENGINE_COMMIT:0:8}-probe" \
+      --label "gate1d=$RUN_ID-probe" \
       -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" -e PYTHONPATH=/src \
       -v "$CODE/halo_sport:/src/halo_sport:ro" -v "$CODE/jinja-templates:/src/jinja-templates:ro" \
       -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
@@ -188,7 +191,10 @@ case "$STAGE" in
     elif [ -d "$CORPUS" ]; then
       ROWS=$CORPUS/rows.jsonl
     fi
-    "$PY" -m halo_sport.jobs.gate1d_split --rows "$ROWS" --engine-commit "$ENGINE_COMMIT" --out "$DATA"
+    # PROBE_FIXED=<probe.jsonl> PROBE_SOURCE=<its corpus rows.jsonl>: keep that probe, SFT = every disjoint row.
+    FIXED=()
+    [ -n "${PROBE_FIXED:-}" ] && FIXED=(--probe-fixed "$PROBE_FIXED" --probe-source-rows "${PROBE_SOURCE:?set PROBE_SOURCE}")
+    "$PY" -m halo_sport.jobs.gate1d_split --rows "$ROWS" --engine-commit "$ENGINE_COMMIT" --out "$DATA" ${FIXED[@]+"${FIXED[@]}"}
     "$PY" - "$DATA/run.json" "$CORPUS" "$ENGINE_COMMIT" "$(git rev-parse HEAD)" "$(git status --porcelain -- halo_sport | shasum -a 256 | cut -c1-16)" <<'EOF'
 import json, sys, time
 out, corpus, engine, repo, dirty = sys.argv[1:]
@@ -230,14 +236,14 @@ EOF
     NAMES=()
     for CAND in "${CANDS[@]}"; do NAMES+=("g1d-$WSTAGE-$CAND"); done
     export ENGINE_COMMIT GATE1D_DATA=$DATA SUBMIT=${SUBMIT:-0}
-    exec "$PY" -m halo_sport.jobs.hf_watch --hf "$HF" --namespace "$NS" --label "gate1d=${ENGINE_COMMIT:0:8}-$WSTAGE" \
+    exec "$PY" -m halo_sport.jobs.hf_watch --hf "$HF" --namespace "$NS" --label "gate1d=$RUN_ID-$WSTAGE" \
       --expect "${NAMES[@]}" --retry-cmd "$SELF retry" --status-file "$DATA/_launch/$WSTAGE/watch_status.json" \
       ${SINCE[@]+"${SINCE[@]}"} ${WATCH_ARGS[@]+"${WATCH_ARGS[@]}"}
     ;;
   choose)
     mkdir -p "$DATA/results"
     for CAND in "${CANDS[@]}"; do
-      "$HF" buckets cp "$BUCKET/gate1d/${ENGINE_COMMIT:0:8}/$CAND/probe/summary.json" "$DATA/results/$CAND.summary.json"
+      "$HF" buckets cp "$BUCKET/gate1d/$RUN_ID/$CAND/probe/summary.json" "$DATA/results/$CAND.summary.json"
     done
     "$PY" -m halo_sport.probe_models choose "$DATA"/results/*.summary.json
     ;;
