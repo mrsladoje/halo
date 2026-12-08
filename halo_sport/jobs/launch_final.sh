@@ -52,14 +52,14 @@ cd "$(git rev-parse --show-toplevel)"
 CODE=.
 
 # Measured (Gate 1d sft stage, 1,500 rows = 30 steps; Gate 1c GRPO smoke, 10 steps, wall time between steps).
-ROWS_PER_SFT_STEP=50
+ROWS_PER_SFT_STEP=12  # gradient accumulation 4 (Gate 1d rerun: 7,588 rows = 609 steps)
 PRICE_H200=5.00  # $/h, `hf jobs hardware`, Dec 8
 case "$CAND" in
   gemma4)
-    MODEL=google/gemma-4-26B-A4B-it SFT_S=7.7 GRPO_S=34
+    MODEL=google/gemma-4-26B-A4B-it SFT_S=2.0 GRPO_S=34
     SERVE=(--moe-backend triton --reasoning-parser gemma4 --chat-template /jinja-templates/gemma4/gemma4-reasoning-effort.jinja) ;;
   qwen36)
-    MODEL=Qwen/Qwen3.6-35B-A3B SFT_S=9.7 GRPO_S=39
+    MODEL=Qwen/Qwen3.6-35B-A3B SFT_S=2.5 GRPO_S=39
     SERVE=(--moe-backend triton --reasoning-parser qwen3 --chat-template /jinja-templates/qwen3/qwen3.6-reasoning-effort.jinja) ;;
   "") [ "$STAGE" = data ] || { echo "candidate: gemma4 or qwen36" >&2; exit 2; } ;;
   *) echo "unknown candidate $CAND (gemma4 or qwen36)" >&2; exit 2 ;;
@@ -233,9 +233,10 @@ EOF
     run_job "fin-sft-$CAND" --flavor h200 --timeout "$SFT_TIMEOUT" --secrets HF_TOKEN \
       --label "final=$ENG8-sft" -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
       -e ENGINE_COMMIT="$ENGINE_COMMIT" \
-      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/jinja-templates:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
+        test -f /workspace/jinja-templates/gemma4/gemma4-sft-thinking-off.jinja || { echo 'jinja-templates not mounted' >&2; exit 97; }
         test -f /data/sft.jsonl && test -f /data/final_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
         R=/tmp/run; mkdir -p \$R/meta $OUT; cp /data/final_manifest.json /data/run.json \$R/meta/; cp \$R/meta/* $OUT/
         python -m halo_sport.jobs.hub_sync preflight --repo $SFT_REPO $FORCE_FLAG

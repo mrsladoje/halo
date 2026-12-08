@@ -33,7 +33,7 @@ lora_target_modules: [q_proj, k_proj, v_proj, o_proj]
 packing: true
 max_length: 4096
 per_device_train_batch_size: 1
-gradient_accumulation_steps: 16
+gradient_accumulation_steps: 4
 gradient_checkpointing_kwargs:
   use_reentrant: true
 num_train_epochs: 1
