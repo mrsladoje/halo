@@ -235,13 +235,15 @@ def _fitted_xt_values() -> tuple[float, ...]:
     grid = np.asarray(data["xt"], float)
     if grid.shape != XT_SHAPE:
         raise ValueError(
-            f"{XT_GRID_FILE.name} holds a {grid.shape} grid, expected {XT_SHAPE}; rerun halo_sport.xt_fit"
+            f"{XT_GRID_FILE.name} holds a {grid.shape} grid, expected {XT_SHAPE}; rerun halo_sport/offline/fit_xt_wyscout.py"
         )
     return tuple(grid.ravel())
 
 
 def fitted_xt_grid() -> np.ndarray:
-    """The xT grid (12 x 8, attacking +x) fitted on the calibration event files (``halo_sport.xt_fit``)."""
+    """The xT grid (12 x 8, attacking +x) of PRD §6.1: fitted with socceraction ``ExpectedThreat`` on the Wyscout
+    open events of the five 2017/18 leagues (World Cup 2018 and Euro 2016 excluded), pooled with its left-right
+    reflection (``halo_sport/offline/fit_xt_wyscout.py``; the file names its sources and their SHA-256)."""
     return np.array(_fitted_xt_values()).reshape(XT_SHAPE)
 
 

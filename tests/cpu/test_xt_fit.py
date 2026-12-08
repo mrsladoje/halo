@@ -5,9 +5,10 @@ import hashlib
 import json
 
 import numpy as np
+import pytest
 
 from halo_sport import xt_fit
-from halo_sport.kscev import PITCH_Y
+from halo_sport.kscev import PITCH_Y, XT_GRID_FILE, XT_SHAPE, fitted_xt_grid
 
 
 def _lopsided_actions(seed: int) -> xt_fit.Actions:
@@ -54,9 +55,26 @@ def test_xt_artifact_records_input_hashes(monkeypatch, tmp_path):
 
 
 def test_shipped_xt_grid_equals_its_reflection_and_names_its_inputs():
-    data = json.loads(xt_fit.OUT.read_text())
+    """The engine's grid (PRD §6.1) is the socceraction fit on the Wyscout open events of the five 2017/18 leagues,
+    World Cup 2018 and Euro 2016 excluded: it equals its reflection, was pooled with it, and names the SHA-256 of each
+    Wyscout file it read."""
+    data = json.loads(XT_GRID_FILE.read_text())
     grid = np.array(data["xt"])
+    assert grid.shape == XT_SHAPE
     np.testing.assert_array_equal(grid, grid[:, ::-1])
+    np.testing.assert_array_equal(fitted_xt_grid(), grid)
     assert data["fit"]["pooled_with_reflection"] is True
-    assert len(data["input_sha256"]) == len(xt_fit.input_files())
-    assert all(len(h) == 64 for h in data["input_sha256"].values())
+    leagues = ("England", "France", "Germany", "Italy", "Spain")
+    want = {f"{kind}_{lg}.json" for kind in ("events", "matches") for lg in leagues} | {"events.zip", "matches.zip"}
+    assert set(data["input_sha256"]) == want
+    assert all(len(h) == 64 and int(h, 16) >= 0 for h in data["input_sha256"].values())
+    assert "socceraction" in data["fit"]["method"]
+    assert any("World Cup 2018" in e for e in data["source"]["excluded"])
+    assert any("Euro 2016" in e for e in data["source"]["excluded"])
+
+
+def test_the_calibration_xt_fit_never_writes_over_the_shipped_grid(monkeypatch):
+    assert xt_fit.OUT.resolve() != XT_GRID_FILE.resolve()
+    monkeypatch.setattr("sys.argv", ["xt_fit", "--out", str(XT_GRID_FILE)])
+    with pytest.raises(SystemExit, match="Wyscout"):
+        xt_fit.main()

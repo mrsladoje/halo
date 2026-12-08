@@ -1,6 +1,11 @@
-"""Fit the 12 x 8 expected-threat grid (Singh 2019) on the event files of the 18 calibration matches.
+"""Fit a 12 x 8 expected-threat grid (Singh 2019) on the event files of the 18 calibration matches.
 
-    python -m halo_sport.xt_fit [--out halo_sport/fitted/xt_grid.json]
+    python -m halo_sport.xt_fit [--out PATH]
+
+This is not the engine's grid. The engine reads ``halo_sport/fitted/xt_grid.json`` (PRD §6.1: socceraction on the
+Wyscout open events, ``halo_sport/offline/fit_xt_wyscout.py``). This module gives the calibration-only grids the
+oracle and the scene-value checks use, above all ``leave_one_out_grids``: a match held out of a fit never sees its
+own goals through the grid. ``main`` writes its grid to ``OUT`` in the cache, never over the shipped grid.
 
 ``xT(x) = s(x) g(x) + m(x) sum_z T(x, z) xT(z)``, solved by value iteration. ``s`` and ``m`` are the shares of shots
 and moves among the actions that start in cell ``x``; ``T(x, z)`` is the share of moves from ``x`` that reach ``z``
@@ -31,9 +36,10 @@ import numpy as np
 from halo_sport import ball_events as be
 from halo_sport import tracking_data as td
 from halo_sport.calibration import fit_logistic
-from halo_sport.kscev import GOAL_HALF_WIDTH, GOAL_Y, PITCH_X, PITCH_Y, XT_SHAPE, xt_cell
+from halo_sport.kscev import GOAL_HALF_WIDTH, GOAL_Y, PITCH_X, PITCH_Y, XT_GRID_FILE, XT_SHAPE, xt_cell
 
-OUT = Path(__file__).parent / "fitted" / "xt_grid.json"
+# The calibration-only grid ``main`` writes; the engine's grid is ``kscev.XT_GRID_FILE``.
+OUT = td.CACHE / "xt_fit" / "calibration_xt_grid.json"
 MIN_MOVES = 20
 SMOOTH_CELLS = 1.0
 MIN_CARRY_M = 1.0
@@ -255,6 +261,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=OUT)
     path = ap.parse_args().out
+    if path.resolve() == XT_GRID_FILE.resolve():
+        raise SystemExit(f"{XT_GRID_FILE} is the PRD Wyscout grid: write the calibration grid elsewhere")
+    path.parent.mkdir(parents=True, exist_ok=True)
     grid, info = fit_grid(calibration_actions())
     inputs = {name: file_sha256(p) for name, p in sorted(input_files().items())}
     report = {
