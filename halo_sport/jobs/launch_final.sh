@@ -350,7 +350,8 @@ except Exception as e:
       --secrets HF_TOKEN -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
       -e DIST_NCCL_TIMEOUT_MINUTES=60 -e ENGINE_COMMIT="$ENGINE_COMMIT" \
       -e HUB_SYNC_SKIP="tokenizer.json,tokenizer_config.json,chat_template.jinja,processor_config.json,README.md,optimizer.pt,scheduler.pt,rng_state*.pth,training_args.bin" \
-      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/jinja-templates:ro" \
+      -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
         test -f /data/grpo.jsonl && test -f /data/final_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
