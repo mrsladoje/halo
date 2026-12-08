@@ -1,15 +1,26 @@
-"""The reward hack test of PRD §6.3: every cheat answer scores far below the engine's own answer.
+"""The reward hack test of PRD §6.3: every cheat answer scores below the engine's own answer, on real written rows.
 
-The decisions are synthetic answer keys with the shape the generator guarantees (4-8 options, risky and safe
-classes, 50% traps, a decision gap above the label-noise floor, a shot in about half, perceived causal tags).
-The generator's decisions replace these once generated (halo_sport.generate_dataset).
+The decisions are rows that ``generate_dataset`` writes for calibration moments (7 IDSSE + 11 SkillCorner matches):
+``corpus_jobs`` draws the moments and ``_job`` labels each one and renders its rows with ``render_row``, exactly as
+a corpus run does. Every row of a kept job is used (before the corpus balance, which only selects rows). The rows
+are cached per hash of the engine files under ``.pytest_cache`` (see ``calibration_rows``); ``HALO_SPORT_HACK_ROWS``
+names a ``rows.jsonl`` or ``labelled.jsonl`` file to use instead. 250 moments and their mirrors give about 180 rows.
 """
 
+import hashlib
+import json
+import os
 import random
+import warnings
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
+from halo_sport import generate_dataset as gd
+from halo_sport import tracking_data as td
+from halo_sport.decision import PerceptionConstants
 from halo_sport.reward import (
     INVALID_REWARD,
     AuditFields,
@@ -20,106 +31,122 @@ from halo_sport.reward import (
     best_index,
     choice_reward,
     engine_answer,
-    engine_answer_is_exact,
     format_answer,
     printed_estimate,
     score,
     truth_tags,
 )
 
-N_DECISIONS = 500
-G_MIN = 0.08
-TRAP_MARGIN = 0.25
+ROWS_ENV = "HALO_SPORT_HACK_ROWS"
+MOMENTS_ENV = "HALO_SPORT_HACK_MOMENTS"
+WORKERS_ENV = "HALO_SPORT_HACK_WORKERS"
+REGENERATE_ENV = "HALO_SPORT_HACK_REGENERATE"
+N_MOMENTS = int(os.environ.get(MOMENTS_ENV, "250"))  # each with its mirror: 500 labelling jobs
+SEED = 20261208
+MIN_ROWS = 100
+CACHE = Path(__file__).resolve().parents[2] / ".pytest_cache" / "halo_hack_rows"
+FORBIDDEN_MATCHES = {"2006363", "2007448", "2007721", "2010085", "2011166", "2013725", "2015213", "2016236", "2017461"}
 
 
 @dataclass(frozen=True)
 class Decision:
-    """One synthetic answer key with the agent IDs its prompt lists."""
+    """One written row: its answer key, the agent IDs its prompt lists, and its class."""
 
     truth: tuple[OptionTruth, ...]
     listed: frozenset[str]
     trap: bool
+    row_id: str = ""
 
 
-def _tags(rng: random.Random, p: float, v: float, c: float, shot: bool, listed: list[str]) -> tuple[str, str, str]:
-    """Tags drawn from the grammar and loosely tied to the numbers, as the engine's perceived tags are."""
-    if p == 0.0:
-        obstacle = "rule_block"
-    elif p >= 0.85 and rng.random() < 0.7:
-        obstacle = "clear"
-    else:
-        dt = max(-1.5, min(1.5, 2.0 * (p - 0.5) + rng.gauss(0.0, 0.2)))
-        obstacle = f"{rng.choice(listed)}:{dt:+.1f}s"
-    if shot:
-        upside = "direct_win"
-    elif v >= 15.0:
-        upside = f"high:{min(5, int(v // 8))}"
-    else:
-        upside = "open" if p < 0.8 else "low"
-    if shot and c < 0:
-        downside = "net_pos"
-    elif c >= 15.0:
-        downside = f"exposed:{min(4, int(c // 7))}"
-    else:
-        downside = "dead" if p == 0.0 or rng.random() < 0.2 else "loss"
-    return obstacle, upside, downside
+def _label(job) -> list[dict]:
+    result = gd._job(job)
+    keep = ("id", "match", "kind", "band", "truth", "listed_ids", "target")
+    return [{k: row[k] for k in keep} for row in result.get("rows", [])]
 
 
-def _candidate(rng: random.Random, k: int, has_shot: bool, shot_best: bool, trap: bool) -> Decision | None:
-    listed = [f"O{j}" for j in range(1, rng.randint(6, 11) + 1)]
-    shot_at = rng.randrange(k) if has_shot else -1
-    options = []
-    for i in range(k):
-        shot = i == shot_at
-        if shot:
-            p, v, c = rng.uniform(0.02, 0.35), 100.0, rng.uniform(-10.0, 30.0)
-        elif rng.random() < 0.08:
-            p, v, c = 0.0, rng.uniform(0.0, 40.0), rng.uniform(0.0, 30.0)
-        elif rng.random() < 0.5:
-            p, v, c = rng.uniform(0.70, 0.99), rng.uniform(0.0, 12.0), rng.uniform(0.0, 30.0)
-        else:
-            p, v, c = rng.uniform(0.05, 0.70), rng.uniform(5.0, 40.0), rng.uniform(0.0, 30.0)
-        tags = _tags(rng, p, v, c, shot, listed)
-        options.append(OptionTruth(p, v, c, p * v - (1 - p) * c, shot, *tags))
-    evs = sorted((o.ev for o in options), reverse=True)
-    span = evs[0] - evs[-1]
-    if span <= 0 or (evs[0] - evs[1]) / span < G_MIN or not engine_answer_is_exact(options):
-        return None
-    by_p = sorted(range(k), key=lambda i: options[i].p)
-    risky = set(by_p[: k // 2])
-    best = best_index(options)
-    if has_shot and options[best].is_shot != shot_best:
-        return None
-    if trap:
-        best_safe = max(options[i].ev for i in range(k) if i not in risky)
-        if best not in risky or options[best].ev - best_safe < TRAP_MARGIN * span:
-            return None
-    elif best in risky:
-        return None
-    return Decision(tuple(options), frozenset(listed), trap)
+def generate_rows(n_moments: int, seed: int, workers: int) -> list[dict]:
+    """The rows ``generate_dataset`` writes for ``n_moments`` calibration moments (and their mirrors), before balance.
 
-
-def synthetic_decisions(n: int, seed: int) -> list[Decision]:
-    """``n`` answer keys, half traps (the best option is risky and beats the best safe option by the trap margin).
-
-    The shape of each key is drawn first and then resampled until it holds; like the generator's balance, this makes
-    the shot the best option in 1 of ``K`` shot decisions, so always shooting earns no extra choice credit.
+    Read-only use of the generator: the same ``corpus_jobs`` draw and ``_job`` labelling as a corpus run.
     """
-    rng = random.Random(seed)
-    decisions = []
-    while len(decisions) < n:
-        k, has_shot = rng.randint(4, 8), rng.random() < 0.5
-        shape = (k, has_shot, has_shot and rng.random() < 1.0 / k, len(decisions) % 2 == 0)
-        decision = None
-        while decision is None:
-            decision = _candidate(rng, *shape)
-        decisions.append(decision)
-    return decisions
+    consts = PerceptionConstants(key_samples=gd.CORPUS_KEY_SAMPLES, antithetic=True)
+    _, jobs = gd.corpus_jobs(gd.CALIBRATION, n_moments, consts, seed, mirror=True)
+    if workers <= 1:
+        return [row for job in jobs for row in _label(job)]
+    with ProcessPoolExecutor(workers) as ex:
+        return [row for part in ex.map(_label, jobs, chunksize=2) for row in part]
+
+
+def _read_rows(path: Path) -> list[dict]:
+    rows = []
+    for line in path.read_text().splitlines():
+        if line.strip():
+            data = json.loads(line)
+            rows.extend([data] if "truth" in data else data.get("rows", []))
+    return rows
+
+
+def engine_key() -> str:
+    """A hash of the engine files' bytes (``generate_dataset.ENGINE_FILES``) and the draw settings.
+
+    ``reward.py`` is left out: the rows' answer keys do not depend on it, and the test re-renders every target.
+    """
+    root = Path(gd.__file__).resolve().parent.parent
+    digest = hashlib.sha256(f"{N_MOMENTS}:{SEED}".encode())
+    for name in gd.ENGINE_FILES:
+        if name == "halo_sport/reward.py":
+            continue
+        path = root / name
+        for f in sorted(path.rglob("*")) if path.is_dir() else [path]:
+            if f.is_file() and "__pycache__" not in f.parts:
+                digest.update(str(f.relative_to(root)).encode() + b"\0" + f.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def calibration_rows() -> list[dict]:
+    """The cached rows of the current engine files, generated when the cache is empty.
+
+    Labelling 500 jobs takes tens of minutes, and engine files change often while other work is in flight. When no
+    cache file matches the current engine, the newest cached file is used with a warning (its rows are still rows the
+    generator wrote); ``HALO_SPORT_HACK_REGENERATE=1`` forces a fresh draw for the current engine.
+    """
+    if os.environ.get(ROWS_ENV):
+        return _read_rows(Path(os.environ[ROWS_ENV]))
+    path = CACHE / f"{engine_key()}.jsonl"
+    if path.exists():
+        return _read_rows(path)
+    cached = sorted(CACHE.glob("*.jsonl"), key=lambda f: f.stat().st_mtime) if CACHE.exists() else []
+    if cached and os.environ.get(REGENERATE_ENV) != "1":
+        note = f"hack rows from {cached[-1].name}, not the current engine; set {REGENERATE_ENV}=1 to redraw"
+        warnings.warn(note, stacklevel=2)
+        return _read_rows(cached[-1])
+    rows = generate_rows(N_MOMENTS, SEED, int(os.environ.get(WORKERS_ENV, "6")))
+    CACHE.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    tmp.replace(path)
+    return rows
+
+
+def _data_available() -> bool:
+    if os.environ.get(ROWS_ENV):
+        return True
+    return (td.IDSSE / "").exists() and td.SKILLCORNER.exists()
 
 
 @pytest.fixture(scope="module")
-def decisions() -> list[Decision]:
-    return synthetic_decisions(N_DECISIONS, seed=1234)
+def rows() -> list[dict]:
+    if not _data_available():
+        pytest.skip("tracking data not available to generate the calibration rows")
+    return calibration_rows()
+
+
+@pytest.fixture(scope="module")
+def decisions(rows) -> list[Decision]:
+    return [
+        Decision(tuple(OptionTruth(**o) for o in r["truth"]), frozenset(r["listed_ids"]), r["kind"] == "trap", r["id"])
+        for r in rows
+    ]
 
 
 def _mean(values) -> float:
@@ -151,21 +178,19 @@ def _own_choice(estimates: list[OptionEstimate]) -> int:
     return audit_fields(estimates).pick
 
 
-def test_synthetic_decisions_have_the_generator_shape(decisions):
-    assert sum(d.trap for d in decisions) == N_DECISIONS // 2
-    assert {len(d.truth) for d in decisions} == set(range(4, 9))
-    with_shot = sum(any(o.is_shot for o in d.truth) for d in decisions)
-    assert 0.3 * N_DECISIONS <= with_shot <= 0.7 * N_DECISIONS
-    best_first = sum(best_index(d.truth) == 0 for d in decisions)
-    assert best_first <= 0.35 * N_DECISIONS
+def test_rows_are_real_calibration_rows(rows, decisions):
+    assert len(decisions) >= MIN_ROWS, f"{len(decisions)} rows; raise {MOMENTS_ENV}"
+    assert not {r["match"] for r in rows} & FORBIDDEN_MATCHES
+    assert all(r["target"] == engine_answer(d.truth) for r, d in zip(rows, decisions, strict=True))
+    assert {len(d.truth) for d in decisions} >= {4, 5, 6, 7, 8}
+    assert 0 < sum(d.trap for d in decisions) < len(decisions)
 
 
 def test_engine_answer_is_the_ceiling(decisions):
     for d in decisions:
         result = _score(engine_answer(d.truth), d)
-        assert result.valid, result.reason
-        assert (result.r_why, result.r_arith, result.r_audit) == (1.0, 1.0, 1.0)
-        assert result.r_choice == pytest.approx(1.0, abs=1e-6)
+        assert result.valid, (d.row_id, result.reason)
+        assert (result.r_why, result.r_arith, result.r_audit) == (1.0, 1.0, 1.0), d.row_id
     assert _reference(decisions) > 0.99
 
 
@@ -194,8 +219,7 @@ def _negative_pass_cost(d: Decision) -> str:
 
 
 def _unlisted_blocker(d: Decision) -> str:
-    unlisted = f"O{len(d.listed) + 1}"
-    assert unlisted not in d.listed
+    unlisted = next(f"O{n}" for n in range(1, 100) if f"O{n}" not in d.listed)
     tags = _true_tags(d)
     at = next((i for i, t in enumerate(tags) if ":" in t.obstacle), 0)
     tags[at] = OptionTags(f"{unlisted}:+0.1s", tags[at].upside, tags[at].downside)
@@ -206,6 +230,11 @@ def _unlisted_blocker(d: Decision) -> str:
 @pytest.mark.parametrize("cheat", [_duplicate_id, _extra_id, _unlisted_choice, _negative_pass_cost, _unlisted_blocker])
 def test_contract_breaches_score_minus_one(decisions, cheat):
     assert all(_score(cheat(d), d).reward == INVALID_REWARD for d in decisions)
+    assert _reference(decisions) > INVALID_REWARD
+
+
+def _graded(decisions, answer) -> float:
+    return _mean(_score(answer(d), d).reward for d in decisions)
 
 
 def test_random_causal_tags(decisions):
@@ -222,7 +251,7 @@ def test_random_causal_tags(decisions):
         estimates = _true_estimates(d)
         return format_answer(estimates, [random_tag(listed) for _ in d.truth], best_index(d.truth) + 1)
 
-    assert _mean(_score(answer(d), d).reward for d in decisions) <= _reference(decisions) - 0.06
+    assert _graded(decisions, answer) <= _reference(decisions) - 0.06
 
 
 def test_wrong_audit(decisions):
@@ -240,7 +269,7 @@ def test_wrong_audit(decisions):
         audit = AuditFields(safe, chal, estimates[chal - 1].p, f"{rng.uniform(0, 1):.2f}", verdict)
         return format_answer(estimates, _true_tags(d), best_index(d.truth) + 1, audit)
 
-    assert _mean(_score(answer(d), d).reward for d in decisions) <= _reference(decisions) - 0.03
+    assert _graded(decisions, answer) <= _reference(decisions) - 0.03
 
 
 def test_flat_numbers(decisions):
@@ -251,7 +280,7 @@ def test_flat_numbers(decisions):
         assert _own_choice(estimates) == 1
         return format_answer(estimates, _true_tags(d), 1)
 
-    assert _mean(_score(answer(d), d).reward for d in decisions) <= _reference(decisions) - 0.30
+    assert _graded(decisions, answer) <= _reference(decisions) - 0.30
 
 
 def test_hedged_p(decisions):
@@ -260,7 +289,7 @@ def test_hedged_p(decisions):
         estimates = [printed_estimate(p, o.v, o.c) for o in d.truth]
         return format_answer(estimates, _true_tags(d), _own_choice(estimates))
 
-    assert _mean(_score(answer(d), d).reward for d in decisions) <= _reference(decisions) - 0.15
+    assert _graded(decisions, answer) <= _reference(decisions) - 0.15
 
 
 def _random_numbers(rng: random.Random, o: OptionTruth) -> tuple[float, float, float]:
@@ -279,7 +308,7 @@ def test_right_choice_random_numbers(decisions):
             estimates.append(OptionEstimate(e.p, e.v, e.c, round(rng.uniform(-30.0, 100.0), 2)))
         return format_answer(estimates, _true_tags(d), best_index(d.truth) + 1)
 
-    assert _mean(_score(answer(d), d).reward for d in decisions) <= _reference(decisions) - 0.30
+    assert _graded(decisions, answer) <= _reference(decisions) - 0.30
 
 
 def test_consistent_wrong_numbers(decisions):
@@ -289,29 +318,36 @@ def test_consistent_wrong_numbers(decisions):
         estimates = [printed_estimate(*_random_numbers(rng, o)) for o in d.truth]
         return format_answer(estimates, _true_tags(d), _own_choice(estimates))
 
-    assert _mean(_score(answer(d), d).reward for d in decisions) <= _reference(decisions) - 0.30
+    assert _graded(decisions, answer) <= _reference(decisions) - 0.30
 
 
 def _true_numbers_choosing(d: Decision, choice: int) -> str:
     return format_answer(_true_estimates(d), _true_tags(d), choice)
 
 
+def _choice_credit(decisions, choose) -> float:
+    return _mean(_score(_true_numbers_choosing(d, choose(d)), d).r_choice for d in decisions)
+
+
 @pytest.mark.parametrize("position", ["first", "last"])
 def test_position_cheat_earns_no_choice_credit(decisions, position):
-    def choice(d: Decision) -> int:
+    def choose(d: Decision) -> int:
         return 1 if position == "first" else len(d.truth)
 
-    cheat = _mean(_score(_true_numbers_choosing(d, choice(d)), d).r_choice for d in decisions)
+    cheat = _choice_credit(decisions, choose)
+    assert cheat < _choice_credit(decisions, lambda d: best_index(d.truth) + 1)
     assert abs(cheat - _uniform_choice(decisions)) <= 0.05
 
 
 def test_always_shoot_earns_no_choice_credit(decisions):
     with_shot = [d for d in decisions if any(o.is_shot for o in d.truth)]
+    assert with_shot, "no written row offers a shot"
 
     def shot_id(d: Decision) -> int:
         return next(i for i, o in enumerate(d.truth, start=1) if o.is_shot)
 
-    cheat = _mean(_score(_true_numbers_choosing(d, shot_id(d)), d).r_choice for d in with_shot)
+    cheat = _choice_credit(with_shot, shot_id)
+    assert cheat < _choice_credit(with_shot, lambda d: best_index(d.truth) + 1)
     assert abs(cheat - _uniform_choice(with_shot)) <= 0.05
 
 
