@@ -123,27 +123,15 @@ class ShotOutcomes:
     attacker_radius: float = 11.0
 
 
-PLAYER_LIMITS = Path(__file__).parent / "fitted" / "player_limits.json"
-
-
-@cache
-def player_limits() -> tuple[float, float, float]:
-    """The IDSSE population top speed, maximum acceleration and maximum deceleration (``fitted/player_limits.json``,
-    measured by ``tracking_data.population_kinematics``: the 95th percentile across players of each player's smoothed
-    maximum). PRD §4: the answer key, and so every fit behind it, gives every player these values."""
-    fitted = json.loads(PLAYER_LIMITS.read_text())
-    return float(fitted["top_speed"]), float(fitted["max_acc"]), float(fitted["max_dec"])
-
-
 @dataclass(frozen=True)
 class EngineConstants:
     """Every engine constant. Start values from the PRD (DEFAULT or ASSUMPTION); the calibration fit replaces them."""
 
-    # Player kinematics: the measured IDSSE population limits, the same for every player (``player_limits``).
+    # Player kinematics (position-group defaults until the IDSSE fit gives per-player values).
     reaction: float = 0.25
-    top_speed: float = player_limits()[0]
-    max_acc: float = player_limits()[1]
-    max_dec: float = player_limits()[2]
+    top_speed: float = 8.0
+    max_acc: float = 5.0
+    max_dec: float = 7.0
     speed_clamp: float = 11.5
     playable_height: float = 2.0
     # A receiver is offside only when he is this far beyond the line; tracked positions near the line carry errors.

@@ -208,9 +208,8 @@ def match_state(match_id: str):
 
 def engine_constants() -> tuple[EngineConstants, dict]:
     fitted = json.loads((Path(__file__).parent / "fitted" / "constants.json").read_text())
-    # No position groups: every player has the IDSSE population limits of ``EngineConstants`` (``player_limits``),
-    # as in the labels (PRD §4).
-    return fitted_constants(fitted), {}
+    consts = fitted_constants(fitted)
+    return consts, {k: tuple(v) for k, v in fitted["group_kinematics"].items()}
 
 
 @dataclass(frozen=True)
@@ -562,7 +561,6 @@ def provenance(matches: list[str]) -> dict[str, dict[str, str]]:
     inputs = {
         "samples.json": SAMPLES,
         "constants.json": FITTED / "constants.json",
-        "player_limits.json": FITTED / "player_limits.json",
         "xt_grid.json": FITTED / "xt_grid.json",
     }
     for m in matches:

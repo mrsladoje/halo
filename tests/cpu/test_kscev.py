@@ -81,14 +81,6 @@ def _scene(attackers, defenders, *, passer=0, att_vel=None, def_vel=None, att_gk
     )
 
 
-def _limits(scene: Scene, top_speed=8.0, max_acc=5.0, max_dec=7.0) -> Scene:
-    """``scene`` with every player at the given limits: the geometry of a few mechanism tests was laid out for these
-    (the former start values), not for the measured population limits."""
-    for team in (scene.attackers, scene.defenders):
-        team.top_speed[:], team.max_acc[:], team.max_dec[:] = top_speed, max_acc, max_dec
-    return scene
-
-
 def _open_play(attackers, defenders) -> Scene:
     """Standing players; the defence also has ``DEEP_LINE``."""
     dfn = [*defenders, *DEEP_LINE]
@@ -304,8 +296,7 @@ def test_ground_pass_loses_speed_faster_at_first():
 
 def test_lofted_ball_into_space_can_be_received_after_its_second_bounce(engine):
     passer, runner = (30.0, 20.0), (40.0, 20.0)
-    scene = _limits(_open_play([passer, runner], [(10.0, 60.0)]))
-    label = engine.label_option(scene, Option("lofted:long", (62.0, 20.0)))
+    label = engine.label_option(_open_play([passer, runner], [(10.0, 60.0)]), Option("lofted:long", (62.0, 20.0)))
     assert label.p > 0
     # The launch is solved between two node speeds; the ball has landed twice on both of them.
     nodes = node_table("lofted:long", label.launch[1], engine.consts)
@@ -660,7 +651,7 @@ def test_a_longer_chip_is_kicked_harder_not_stretched():
 def test_an_offside_receiver_gets_no_completion_from_any_execution_node(engine):
     # A driven ball to a receiver 0.9 m offside; an onside teammate 3.7 m short of him took some execution nodes.
     passer, offside, onside = (52.0, 20.8), (70.4, 40.5), (66.8, 41.4)
-    scene = _limits(_scene([passer, offside, onside], [(69.5, 14.6), (69.5, 62.9), (104.0, GOAL_Y)], def_gk=2))
+    scene = _scene([passer, offside, onside], [(69.5, 14.6), (69.5, 62.9), (104.0, GOAL_Y)], def_gk=2)
     label = engine.label_option(scene, Option("driven", offside))
     assert label.offside and label.receiver == 1
     assert label.p == 0.0 and label.v == 0.0
@@ -668,7 +659,7 @@ def test_an_offside_receiver_gets_no_completion_from_any_execution_node(engine):
 
 def test_the_launch_is_the_fastest_to_the_aim_among_those_near_the_best_p(engine):
     # The highest P (0.774) reaches the aim at 1.40 s; a launch with P 0.768 reaches it at 1.20 s.
-    scene = _limits(_open_play([(30.26, 52.11), (52.4, 50.72)], [(40.14, 50.5), (42.58, 44.65)]))
+    scene = _open_play([(30.26, 52.11), (52.4, 50.72)], [(40.14, 50.5), (42.58, 44.65)])
     origin, aim = scene.ball.astype(float), np.array([52.4, 50.72])
     dist = float(np.hypot(*(aim - origin)))
     consts = engine.consts
