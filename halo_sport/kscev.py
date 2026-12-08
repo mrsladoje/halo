@@ -190,8 +190,10 @@ class EngineConstants:
     # Beta calibration of a pass P (Kull et al. 2017): sigmoid(c + a ln p - b ln(1 - p)), fitted on the calibration
     # passes. (1, 1, 0) is the identity.
     pass_p_map: tuple[float, float, float] = (1.0, 1.0, 0.0)
-    # The same map for a shot P, fitted on the calibration shots.
+    # The same map for a shot P, fitted on the calibration shots, with a distance term: the logit of the mapped P
+    # moves by ``shot_p_distance`` per metre from the ball to the goal centre (0 is no distance term).
     shot_p_map: tuple[float, float, float] = (1.0, 1.0, 0.0)
+    shot_p_distance: float = 0.0
     recover_window: float = 3.0
     shot_outcomes: ShotOutcomes = field(default_factory=ShotOutcomes)
 
@@ -2075,12 +2077,14 @@ def evaluate_passes(
     return PassOutcome(p, receiver, samples[arrival], weights, offside, samples, intercept, reach_p, ctrl, unclaimed)
 
 
-def calibrated_p(p: float, mapping: tuple[float, float, float]) -> float:
-    """The beta calibration map; 0 and 1 stay 0 and 1, and the identity map changes nothing."""
+def calibrated_p(p: float, mapping: tuple[float, float, float], distance_term: float = 0.0) -> float:
+    """The beta calibration map, ``sigmoid(c + a ln p - b ln(1 - p) + distance_term)``; 0 and 1 stay 0 and 1, and the
+    identity map with no distance term changes nothing. ``distance_term`` is the shot map's ``shot_p_distance`` times
+    the shot distance (0 for a pass)."""
     a, b, c = mapping
-    if (a, b, c) == (1.0, 1.0, 0.0) or p <= 0.0 or p >= 1.0:
+    if ((a, b, c) == (1.0, 1.0, 0.0) and distance_term == 0.0) or p <= 0.0 or p >= 1.0:
         return p
-    z = c + a * math.log(p) - b * math.log1p(-p)
+    z = c + a * math.log(p) - b * math.log1p(-p) + distance_term
     return 0.5 + 0.5 * math.tanh(0.5 * z)
 
 
@@ -3129,9 +3133,10 @@ class Engine:
             modes["off_target"] += float(kept_w @ out.off_target)
             modes["blocked"] = float(kept_w @ out.blocked)
             modes["saved"] = float(kept_w @ out.saved)
-        # The calibration map moves P; the failure modes keep their shares of what is left.
+        # The calibration map moves P (with its distance term); the failure modes keep their shares of what is left.
         raw = p
-        p = calibrated_p(raw, consts.shot_p_map)
+        distance = math.hypot(PITCH_X - float(origin[0]), GOAL_Y - float(origin[1]))
+        p = calibrated_p(raw, consts.shot_p_map, consts.shot_p_distance * distance)
         if raw < 1.0:
             modes = {k: v * (1.0 - p) / (1.0 - raw) for k, v in modes.items()}
         shot = ShotContext(
