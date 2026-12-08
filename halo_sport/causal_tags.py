@@ -2,10 +2,11 @@
 scene: the numbers the prompt prints (shown positions, speeds and aims at their printed precision; a player stands
 still when speeds are hidden). No tag reads a sampled hidden state or the answer key.
 
-The tags name the engine's own drivers: ``obstacle`` the tightest opponent on the ball's path (for a shot the 3-D path
-the engine scores, at its own aim and height), the time margin behind ``P``; ``upside`` the goal-side defenders the
-pass bypasses and pitch control at the arrival (the terms of ``V``); ``downside`` the players out of position where
-the ball is most likely lost (the term of ``C``), a restart, or a shot whose displayed-scene ``C`` is below 0."""
+The tags name the engine's own drivers: ``obstacle`` the tightest opponent on the ball's path, the time margin behind
+``P`` (for a shot the engine's own shot contest on the 3-D path it scores: an outfield player's block lunge, the
+goalkeeper's save where the ball crosses his plane); ``upside`` the goal-side defenders the pass bypasses and pitch
+control at the arrival (the terms of ``V``); ``downside`` the players out of position where the ball is most likely
+lost (the term of ``C``), a restart, or a shot whose displayed-scene ``C`` is below 0."""
 
 from __future__ import annotations
 
@@ -27,7 +28,9 @@ from halo_sport.kscev import (
     candidate_launches,
     defender_can_play,
     evaluate_passes,
+    evaluate_shots,
     goal_side_targets,
+    keeper_need_time,
     launch_table,
     pick_launch,
     pitch_control_disc,
@@ -165,9 +168,9 @@ def pass_tags(scene: Scene, option: Option, names: list[str], consts: EngineCons
 
 
 def shot_path(scene: Scene, option: Option, engine) -> np.ndarray | None:
-    """The nominal path ``(n, 3)`` of the shot the engine scores for ``option`` on ``scene``, up to the goal line: the
-    aim ``(y, z)`` and launch ``(speed, angle)`` of ``Engine._shot_spread``, re-placed by ``Engine._shot_paths``.
-    ``None`` when no launch reaches an aim."""
+    """The full nominal path ``(S, 3)`` of the shot the engine scores for ``option`` on ``scene``: the aim ``(y, z)``
+    and launch ``(speed, angle)`` of ``Engine._shot_spread``, re-placed by ``Engine._shot_paths``. ``None`` when no
+    launch reaches an aim."""
     ball = BALL_TYPES[option.ball_type]
     spread = engine._shot_spread(scene, option, ball)
     if spread is None:
@@ -177,21 +180,47 @@ def shot_path(scene: Scene, option: Option, engine) -> np.ndarray | None:
     match = [k for k, r in enumerate(rows) if tuple(map(float, grid[int(r)])) == spread.launch]
     if len(match) != 1:
         raise ValueError(f"{len(match)} launches of {option} match the engine's chosen launch {spread.launch}")
-    path = paths[match[0]]
+    return paths[match[0]]
+
+
+def shot_margins(scene: Scene, path: np.ndarray, consts: EngineConstants) -> np.ndarray:
+    """Per defender, ``t_agent - t_ball`` of the engine's shot contest on ``path`` (``kscev.evaluate_shots``), on the
+    perceived scene. An outfield player blocks with a lunge (``block_reaction`` plus the distance beyond
+    ``block_reach`` at ``block_lunge_speed``) at a sample after the kick and before the goal line where the ball is
+    at most ``playable_height`` high; his margin is the smallest over those samples. The goalkeeper saves where the
+    ball crosses the plane through him parallel to the goal line (``keeper_need_time`` of the lateral distance there,
+    against the crossing time). ``inf`` for a defender who cannot contest the shot: no playable sample, or a keeper
+    the ball never passes (behind the shooter, beyond the goal line) or passes above ``keeper_reach_height``."""
+    dfn = scene.defenders
+    margins = np.full(len(dfn), math.inf)
+    if len(dfn) == 0:
+        return margins
     past = np.flatnonzero(path[:, 0] >= PITCH_X)
-    return path[: past[0]] if len(past) else path
+    ks = np.arange(1, int(past[0]) if len(past) else len(path))
+    ks = ks[path[ks, 2] <= consts.playable_height]
+    if len(ks):
+        d = np.linalg.norm(dfn.pos[:, None, :] - path[None, ks, :2], axis=2)
+        t_need = consts.block_reaction + np.maximum(0.0, d - consts.block_reach) / consts.block_lunge_speed
+        margins = np.where(dfn.is_gk, math.inf, (t_need - SAMPLE_TIMES[ks][None]).min(axis=1))
+    if dfn.is_gk.any():
+        g = int(np.argmax(dfn.is_gk))
+        out = evaluate_shots(scene, path[None], consts)
+        if out.save_k[0] >= 0 and out.save_at[0, 2] <= consts.keeper_reach_height:
+            lateral = np.hypot(*(out.save_at[0, :2] - dfn.pos[g]))
+            margins[g] = float(keeper_need_time(lateral, consts)) - float(out.save_t[0])
+    return margins
 
 
 def shot_tags(scene: Scene, option: Option, label, names: list[str], engine) -> OptionTags:
-    """Tags of a shot on the perceived ``scene``: the tightest contester on the 3-D path the engine scores (its own
-    aim and height, ``shot_path``); ``net_pos`` when that scene's ``C`` is below 0; ``dead`` when at least half the
-    failure is a miss off target (a goal kick or a corner). ``label`` is the engine label of ``option`` on ``scene``,
-    so no tag reads a sampled hidden state or the answer key."""
+    """Tags of a shot on the perceived ``scene``: the tightest contester of the engine's shot contest
+    (``shot_margins``) on the 3-D path it scores (its own aim and height, ``shot_path``); ``net_pos`` when that
+    scene's ``C`` is below 0; ``dead`` when at least half the failure is a miss off target (a goal kick or a corner).
+    ``label`` is the engine label of ``option`` on ``scene``, so no tag reads a sampled hidden state or the answer
+    key."""
     path = shot_path(scene, option, engine)
     if path is None:
         return OptionTags("clear", "direct_win", "loss")
-    t = SAMPLE_TIMES[: len(path)]
-    obstacle, blocker, margin = _obstacle(_margins(scene, path[:, :2], path[:, 2], t, engine.consts), names)
+    obstacle, blocker, margin = _obstacle(shot_margins(scene, path, engine.consts), names)
     modes = label.fail_modes or {}
     fail = sum(modes.values())
     if label.c < 0:
@@ -239,10 +268,15 @@ def option_tags(
     shown_view = displayed_perception(perception)
     scene = perceived_scene(shown_view, offside)
     names = defender_ids(shown_view, {n: shown_view.players[perception.players.index(p)] for n, p in ids.items()})
-    shown_options = [displayed_option(o) for o in options]
-    labels = engine.label(scene, shown_options)
+    return scene_tags(scene, names, [displayed_option(o) for o in options], engine)
+
+
+def scene_tags(scene: Scene, names: list[str], options: list[Option], engine) -> list[OptionTags]:
+    """The tags of every option on a displayed ``scene`` (``option_tags``); ``names`` is the prompt ID of each
+    defender row."""
+    labels = engine.label(scene, options)
     out = []
-    for option, label in zip(shown_options, labels, strict=True):
+    for option, label in zip(options, labels, strict=True):
         if BALL_TYPES[option.ball_type].is_shot:
             out.append(shot_tags(scene, option, label, names, engine))
         else:

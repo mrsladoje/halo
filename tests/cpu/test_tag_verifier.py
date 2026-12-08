@@ -12,7 +12,7 @@ import pytest
 
 from halo_sport import generate_dataset as gd
 from halo_sport import kscev
-from halo_sport.causal_tags import _margins, _obstacle, perceived_scene
+from halo_sport.causal_tags import _obstacle, perceived_scene
 from halo_sport.decision import (
     ATTACKERS,
     DEFENDERS,
@@ -26,6 +26,7 @@ from halo_sport.decision import (
 from halo_sport.gate1a_movement import label_engine
 from halo_sport.reward import engine_answer
 from halo_sport.tag_verifier import expected_tags, expected_targets, parse_prompt, verify_written
+from tests.cpu.test_causal_tags import shot_contest_margins
 from tests.cpu.test_decision import _frame
 
 MOMENT = gd.Moment("synthetic", 42, 0, 1)
@@ -151,10 +152,7 @@ def test_the_verifier_names_the_contester_on_the_shot_path_the_engine_scores():
             if engine._shot_spread(scene, option, kscev.BALL_TYPES["shot:placed"]) is None:
                 continue
         path = seen["c"][seen["best"]]
-        past = np.flatnonzero(path[:, 0] >= kscev.PITCH_X)
-        path = path[: past[0]] if len(past) else path
-        margins = _margins(scene, path[:, :2], path[:, 2], kscev.SAMPLE_TIMES[: len(path)], engine.consts)
-        want = _obstacle(margins, ["O1", "O2", "O3"])[0]
+        want = _obstacle(shot_contest_margins(scene, path, engine.consts), ["O1", "O2", "O3"])[0]
         assert expected_tags(parse_prompt(text), engine)[0][0] == want
         checked += 1
     assert checked >= 20
@@ -190,3 +188,17 @@ def test_the_target_words_follow_the_printed_runs():
                 PromptOption(words[2], (51.5, 0.5), "ground")]  # fmt: skip
         got = expected_targets(parse_prompt(render_layout(perception, opts, ids)))
         assert {k for k, e in enumerate(got, start=1) if e} == bad, (words, got)
+
+
+def test_a_written_shot_naming_the_wrong_contester_disagrees():
+    # Codex round 3: J03WQQ:153784 slot 2 said O9:+0.3s and passed; the engine's block lunge gives O11 +0.3 s.
+    assert "option 2: obstacle expected O11:+0.3s written O9:+0.3s" in _written("J03WQQ:153784:m:3000144")
+
+
+def test_a_keeper_behind_the_shooter_is_not_named():
+    you = SeenPlayer(ATTACKERS, 0, False, 96.0, 34.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    mate = SeenPlayer(ATTACKERS, 1, False, 91.0, 35.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    keeper = SeenPlayer(DEFENDERS, 0, True, 95.9, 34.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    perception = Perception(you, (mate, keeper), 0.0, False)
+    text = render_layout(perception, [PromptOption("goal", None, "shot:placed")], {"T1": mate, "O1": keeper})
+    assert expected_tags(parse_prompt(text), label_engine())[0][0] == "clear"

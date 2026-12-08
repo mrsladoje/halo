@@ -1,15 +1,25 @@
 """Seeded sweeps of the causal tags (PRD §6.3): blocker moves, the offside rule, mirror symmetry and the perception
 boundary, on random synthetic scenes."""
 
+import json
 import math
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from halo_sport import kscev
-from halo_sport.causal_tags import CLEAR_MARGIN, _margins, _obstacle, option_tags, pass_tags, perceived_scene
+from halo_sport.causal_tags import (
+    CLEAR_MARGIN,
+    _obstacle,
+    option_tags,
+    pass_tags,
+    perceived_scene,
+    scene_tags,
+    shot_tags,
+)
 from halo_sport.decision import (
     ATTACKERS,
     DEFENDERS,
@@ -24,7 +34,9 @@ from halo_sport.decision import (
     perceive,
     render_layout,
 )
+from halo_sport.gate1a_movement import label_engine
 from halo_sport.kscev import Engine, Option, Scene, Team
+from halo_sport.tag_verifier import parse_prompt, shown_scene
 
 ENGINE = Engine()
 
@@ -220,10 +232,10 @@ def _shot_perception(rng: np.random.Generator) -> tuple[Perception, dict]:
     return perception, {"T1": mate, **{f"O{k + 1}": q for k, q in enumerate(dfn)}}
 
 
-def _scored_shot_obstacle(scene: Scene, option: Option) -> str | None:
-    """The tightest contester on the 3-D path ``Engine._shot_spread`` scores, read from its own candidate paths."""
+def _scored_shot_path(scene: Scene, option: Option, engine: Engine = ENGINE) -> np.ndarray | None:
+    """The full nominal 3-D path ``Engine._shot_spread`` scores, read from its own candidate paths."""
     seen_paths = {}
-    real_paths, real_pick = ENGINE._shot_paths, kscev._mirror_fair_pick
+    real_paths, real_pick = engine._shot_paths, kscev._mirror_fair_pick
 
     def paths(ball, origin, aims):
         seen_paths["c"] = real_paths(ball, origin, aims)[2]
@@ -233,32 +245,141 @@ def _scored_shot_obstacle(scene: Scene, option: Option) -> str | None:
         seen_paths["best"] = real_pick(*a)
         return seen_paths["best"]
 
-    with patch.object(ENGINE, "_shot_paths", paths), patch.object(kscev, "_mirror_fair_pick", pick):
-        if ENGINE._shot_spread(scene, option, kscev.BALL_TYPES[option.ball_type]) is None:
+    with patch.object(engine, "_shot_paths", paths), patch.object(kscev, "_mirror_fair_pick", pick):
+        if engine._shot_spread(scene, option, kscev.BALL_TYPES[option.ball_type]) is None:
             return None
-    path = seen_paths["c"][seen_paths["best"]]
+    return seen_paths["c"][seen_paths["best"]]
+
+
+def shot_contest_margins(scene: Scene, path: np.ndarray, consts) -> np.ndarray:
+    """Reference ``t_agent - t_ball`` of every defender on the shot ``path`` under the engine's own shot contest
+    (``kscev.evaluate_shots``): an outfield player blocks with a lunge at a sample before the goal line at a playable
+    height; the goalkeeper saves where the ball crosses his plane, read from the engine's own crossing. ``inf`` for a
+    defender who cannot contest the shot at all (a keeper the ball never passes, or a ball above his reach)."""
+    out = kscev.evaluate_shots(scene, path[None], consts)
     past = np.flatnonzero(path[:, 0] >= kscev.PITCH_X)
-    path = path[: past[0]] if len(past) else path
-    t = kscev.SAMPLE_TIMES[: len(path)]
-    margins = _margins(scene, path[:, :2], path[:, 2], t, ENGINE.consts)
-    return _obstacle(margins, ["O1", "O2", "O3"])[0]
+    cross = int(past[0]) if len(past) else len(path)
+    dfn = scene.defenders
+    margins = np.full(len(dfn), math.inf)
+    for j in range(len(dfn)):
+        if dfn.is_gk[j]:
+            if out.save_k[0] >= 0 and out.save_at[0, 2] <= consts.keeper_reach_height:
+                lateral = math.hypot(*(out.save_at[0, :2] - dfn.pos[j]))
+                margins[j] = float(kscev.keeper_need_time(np.array(lateral), consts)) - float(out.save_t[0])
+            continue
+        for k in range(1, cross):
+            if path[k, 2] > consts.playable_height:
+                continue
+            d = math.hypot(*(path[k, :2] - dfn.pos[j]))
+            t_need = consts.block_reaction + max(0.0, d - consts.block_reach) / consts.block_lunge_speed
+            margins[j] = min(margins[j], t_need - float(kscev.SAMPLE_TIMES[k]))
+    return margins
+
+
+def _scored_shot_obstacle(scene: Scene, option: Option, names, engine: Engine = ENGINE) -> str | None:
+    path = _scored_shot_path(scene, option, engine)
+    if path is None:
+        return None
+    return _obstacle(shot_contest_margins(scene, path, engine.consts), names)[0]
 
 
 def test_shot_obstacle_is_the_contester_on_the_path_the_engine_scores():
     # Codex round 2: a shot aimed at y = 37.06 m, z = 0.4 m was blocked by O3 at +0.2 s; the tag named O1 at -0.1 s
-    # from a ground path to the goal centre.
+    # from a ground path to the goal centre. Codex round 3: the contest is the engine's block lunge, not a run.
     rng = np.random.default_rng(24351)
     checked = 0
     for _ in range(40):
         perception, ids = _shot_perception(rng)
         option = Option("shot:placed")
-        want = _scored_shot_obstacle(perceived_scene(perception), option)
+        want = _scored_shot_obstacle(perceived_scene(perception), option, ["O1", "O2", "O3"])
         if want is None:
             continue
         keys = [KeyLabel(0.3, 100.0, 1.0, 29.3, True)]
         assert option_tags(perception, ids, [option], keys, ENGINE)[0].obstacle == want
         checked += 1
     assert checked >= 30
+
+
+def _keeper_scene(rng: np.random.Generator) -> Scene:
+    """A shooter 12 to 30 m out, a keeper near his line and two outfield players between, all standing still."""
+    me = (rng.uniform(75, 93), rng.uniform(22, 46))
+    att = _team([me, (me[0] - 4, me[1] + 5)], np.zeros((2, 2)))
+    outfield = [(rng.uniform(me[0] + 1, 103), rng.uniform(26, 42)) for _ in range(2)]
+    keeper = (rng.uniform(100.5, 104.5), 34.0 + rng.uniform(-3, 3))
+    return Scene(att, _team([*outfield, keeper], np.zeros((3, 2)), gk=2), 0)
+
+
+def test_shot_obstacle_follows_the_engine_block_lunge_and_save_plane():
+    # Codex round 3: both calculations used running reach for a shot; 33 of 87 written keeper margins had the wrong
+    # sign or named a keeper who could not save.
+    rng = np.random.default_rng(31)
+    option, names = Option("shot:placed"), ["O1", "O2", "O3"]
+    checked = keeper_named = 0
+    for _ in range(40):
+        scene = _keeper_scene(rng)
+        want = _scored_shot_obstacle(scene, option, names)
+        if want is None:
+            continue
+        label = ENGINE.label(scene, [option])[0]
+        got = shot_tags(scene, option, label, names, ENGINE).obstacle
+        assert got == want
+        keeper_named += got.startswith("O3:")
+        checked += 1
+    assert checked >= 30 and keeper_named >= 5
+
+
+def test_the_named_contester_wins_his_engine_contest_exactly_when_his_margin_is_negative():
+    # Alone with the shooter, the named player's engine chance (block or save) is above one half when he arrives
+    # first (t_agent - t_ball < 0) and below it when the ball beats him.
+    rng = np.random.default_rng(32)
+    option, names = Option("shot:placed"), ["O1", "O2", "O3"]
+    checked = 0
+    for _ in range(40):
+        scene = _keeper_scene(rng)
+        path = _scored_shot_path(scene, option)
+        if path is None:
+            continue
+        tags = shot_tags(scene, option, ENGINE.label(scene, [option])[0], names, ENGINE)
+        if tags.blocker is None or abs(tags.margin) < 0.03:
+            continue
+        j = tags.blocker
+        dfn = scene.defenders
+        if not dfn.is_gk[j] and np.hypot(*(path[:, :2] - dfn.pos[j]).T).min() <= ENGINE.consts.block_body:
+            continue  # standing in the way blocks at a fixed chance, whatever the timing
+        alone = Scene(scene.attackers, _team(dfn.pos[j : j + 1], np.zeros((1, 2)), gk=0 if dfn.is_gk[j] else None), 0)
+        out = kscev.evaluate_shots(alone, path[None], ENGINE.consts)
+        chance = float(out.saved[0] / max(1 - out.blocked[0], 1e-12) if dfn.is_gk[j] else out.blocked[0])
+        assert (chance > 0.5) == (tags.margin < 0), (tags, chance)
+        checked += 1
+    assert checked >= 20
+
+
+def test_a_keeper_who_cannot_save_is_not_named():
+    # Codex round 3: a keeper 0.1 m behind the shooter has zero save probability, yet got O1:+0.2s.
+    scene = Scene(
+        _team([(96.0, 34.0), (91.0, 35.0)], np.zeros((2, 2))), _team([(95.9, 34.0)], np.zeros((1, 2)), gk=0), 0
+    )
+    option = Option("shot:placed")
+    label = ENGINE.label(scene, [option])[0]
+    assert label.fail_modes["saved"] == 0.0
+    assert shot_tags(scene, option, label, ["O1"], ENGINE).obstacle == "clear"
+
+
+ROUND3 = {r["id"]: r for r in json.loads((Path(__file__).parent / "codex_round3_rows.json").read_text())}
+
+
+def _written_scene_tags(row_id: str):
+    """The tags of a written calibration row (Codex round 3 witnesses), from the scene its prompt prints."""
+    shown = parse_prompt(ROUND3[row_id]["prompt"])
+    scene, names = shown_scene(shown)
+    return scene, names, shown.options, scene_tags(scene, names, shown.options, label_engine())
+
+
+def test_written_shot_names_the_engine_contester():
+    # Codex round 3: J03WQQ:153784 slot 2 said O9:+0.3s; the engine's block lunge gives O11 the smaller margin.
+    scene, names, options, tags = _written_scene_tags("J03WQQ:153784:m:3000144")
+    assert tags[1].obstacle == _scored_shot_obstacle(scene, options[1], names, label_engine())
+    assert tags[1].obstacle.startswith("O11:")
 
 
 def test_no_tag_reads_the_sampled_cost():

@@ -7,8 +7,8 @@ numbers. It never sees the decision object, so a prompt that does not show the f
 
 It shares no code with ``causal_tags`` or ``reward`` beyond the engine primitives that define the physics: the
 engine's own label (``Engine.label``) and shot choice (``Engine._shot_spread``) say which action is scored; this module
-re-places that launch itself (``place_paths``), cuts it at the goal line, recomputes reach margins one defender and
-one point at a time, and parses the target with its own grammar.
+re-places that launch itself (``place_paths``), recomputes reach margins (a pass) or block and save margins (a shot)
+one defender and one point at a time, and parses the target with its own grammar.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from halo_sport.kscev import (
     candidate_launches,
     evaluate_passes,
     goal_side_targets,
+    keeper_need_time,
     launch_table,
     pitch_control_disc,
     place_paths,
@@ -221,8 +222,59 @@ def _obstacle(j: int, margin: float, names: list[str]) -> str:
     return f"{names[j]}:{_dt(margin)}s"
 
 
+def _keeper_crossing(keeper: np.ndarray, path: np.ndarray) -> tuple[np.ndarray, float] | None:
+    """Where and when ``path`` first crosses the line through ``keeper`` parallel to the goal line, interpolated
+    between the samples around it; ``None`` when the kick starts on or past that line or never reaches it."""
+    if path[0, 0] >= keeper[0]:
+        return None
+    for s in range(1, len(path)):
+        if path[s, 0] >= keeper[0]:
+            u = min(max((keeper[0] - path[s - 1, 0]) / max(path[s, 0] - path[s - 1, 0], 1e-9), 0.0), 1.0)
+            at = path[s - 1] + u * (path[s] - path[s - 1])
+            t = float(SAMPLE_TIMES[s - 1]) + u * float(SAMPLE_TIMES[s] - SAMPLE_TIMES[s - 1])
+            return at, t
+    return None
+
+
+def _shot_contester(scene: Scene, path: np.ndarray, consts) -> tuple[int, float]:
+    """Defender row and ``t_agent - t_ball`` of the tightest contester of the shot ``path``, one defender and one
+    sample at a time. An outfield player lunges to block at a sample after the kick and before the goal line with the
+    ball at a playable height: ``block_reaction`` plus the distance beyond ``block_reach`` at ``block_lunge_speed``,
+    against the sample time. The goalkeeper saves where the ball crosses his plane (the line through him parallel to
+    the goal line) inside the goal line and within his reach height: his dive time over the lateral distance there
+    (``keeper_need_time``) against the crossing time. A keeper who cannot save is no contester."""
+    best_j, best = -1, math.inf
+    dfn = scene.defenders
+    for j in range(len(dfn)):
+        q = dfn.pos[j]
+        if dfn.is_gk[j]:
+            crossing = _keeper_crossing(q, path)
+            if crossing is None:
+                continue
+            at, t = crossing
+            if at[0] > PITCH_X + 1e-6 or at[2] > consts.keeper_reach_height:
+                continue
+            lateral = math.hypot(at[0] - q[0], at[1] - q[1])
+            margin = float(keeper_need_time(np.array([lateral]), consts)[0]) - t
+            if margin < best:
+                best_j, best = j, margin
+            continue
+        for s in range(1, len(path)):
+            if path[s, 0] >= PITCH_X:
+                break
+            if path[s, 2] > consts.playable_height:
+                continue
+            gap = math.hypot(path[s, 0] - q[0], path[s, 1] - q[1])
+            margin = consts.block_reaction + max(0.0, gap - consts.block_reach) / consts.block_lunge_speed
+            margin -= float(SAMPLE_TIMES[s])
+            if margin < best:
+                best_j, best = j, margin
+    return best_j, best
+
+
 def _shot_tags(scene: Scene, option: Option, label, names: list[str], engine) -> tuple[str, str, str]:
-    """A shot: the launch the engine scores, re-placed through its aim, read sample by sample up to the goal line."""
+    """A shot: the launch the engine scores, re-placed through its aim; its contester by the engine's shot contest
+    (``_shot_contester``)."""
     consts = engine.consts
     ball = BALL_TYPES[option.ball_type]
     spread = engine._shot_spread(scene, option, ball)
@@ -237,11 +289,7 @@ def _shot_tags(scene: Scene, option: Option, label, names: list[str], engine) ->
     origin = scene.ball.astype(float)
     goal_point = np.array([[PITCH_X, spread.shot.aim[0]]])
     path = place_paths(ball.name, np.array(row), origin, goal_point, consts).pos[0]
-    n = 0
-    while n < len(path) and path[n, 0] < PITCH_X:
-        n += 1
-    times = np.array([float(SAMPLE_TIMES[s]) for s in range(n)])
-    j, margin = _tightest(scene, path[:n, :2], path[:n, 2], times, consts)
+    j, margin = _shot_contester(scene, path, consts)
     modes = label.fail_modes or {}
     fail = sum(modes.values())
     if label.c < 0:
