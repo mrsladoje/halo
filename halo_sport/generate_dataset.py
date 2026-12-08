@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from halo_sport import ball_events as be
+from halo_sport import tag_verifier
 from halo_sport import tracking_data as td
 from halo_sport.causal_tags import OptionTags, option_tags, perceived_scene
 from halo_sport.decision import (
@@ -414,7 +415,8 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
 
 
 FILTERS = ("fewer_than_2_options", "infeasible_option", "g_below_g_min", "class_neither", "engine_answer_not_exact")
-MOMENT_FILTERS = FILTERS
+VERIFIER = "verifier_disagreement"  # the written row fails tag_verifier.verify_written (``_job``)
+MOMENT_FILTERS = (*FILTERS, VERIFIER)
 BALANCE_CAP = "balance_cap"
 
 
@@ -444,7 +446,7 @@ def drop_counts(reasons: list[str | None], balance_dropped: int = 0, rows: int |
                 row_drops: dict[str, int] | None = None) -> dict[str, dict]:  # fmt: skip
     """The drops of each filter, each labelled with its unit and its share of the total of that unit.
 
-    The generator filters (``FILTERS``) drop moments: one entry of ``reasons`` per labelled moment (``None`` = passed
+    The generator filters (``FILTERS``, then ``VERIFIER``) drop moments: one entry of ``reasons`` per labelled moment (``None`` = passed
     every filter), each moment counted at its first failing filter, the share over ``len(reasons)``. The balance cap
     and the ``row_drops`` filters drop rows (a counterfactual pair is two rows of one moment): their share is over the
     ``rows`` written before those filters (``None`` when ``rows`` is not given)."""
@@ -798,6 +800,9 @@ def render_row(d: Decision, layout: str, seed: int) -> dict:
 
 
 def _job(args) -> dict:
+    """Label one moment and render its rows. Every written row passes ``tag_verifier.verify_written`` (an independent
+    second calculation from the printed prompt and target): a base row that disagrees drops the moment
+    (``verifier_disagreement``), a twin row that disagrees is no twin."""
     m, seed, consts = args
     start = time.perf_counter()
     d = label(m, seed, consts)
@@ -808,13 +813,23 @@ def _job(args) -> dict:
                 "offside": d.offside, "options": len(d.options)}  # fmt: skip
     if out["kept"]:
         layout = LAYOUTS[seed % len(LAYOUTS)]
-        out["rows"] = [render_row(d, layout, seed)]
+        row = render_row(d, layout, seed)
+        disagree = tag_verifier.verify_written(row["prompt"], row["target"])
+        if disagree:
+            out |= {"kept": False, "dropped": VERIFIER, "verifier": disagree[:5]}
+            out["seconds"] = time.perf_counter() - start
+            return out
+        out["rows"] = [row]
         pair_rng = np.random.default_rng([seed, 7])
         if pair_rng.random() < PAIR_ATTEMPT_SHARE:
             twin = counterfactual(d, seed, consts, pair_rng)
+            twin_row = None if twin is None else render_row(twin.decision, layout, seed)
+            if twin_row is not None and tag_verifier.verify_written(twin_row["prompt"], twin_row["target"]):
+                out["twin_verifier_disagreement"] = True
+                twin = twin_row = None
             out["pair"] = None if twin is None else {"intervention": twin.intervention, "flips": twin.flips}
             if twin is not None:
-                out["rows"].append(render_row(twin.decision, layout, seed))
+                out["rows"].append(twin_row)
                 pair_rows(out["rows"], twin)
         out["seconds"] = time.perf_counter() - start
     return out
@@ -868,6 +883,7 @@ def pair_report(results: list[dict], rows: list[dict]) -> dict:
     return {
         "attempted": len(tried),
         "built": len(built),
+        "twin_verifier_disagreement": sum(bool(r.get("twin_verifier_disagreement")) for r in results),
         "built_by_intervention": {k: sum(t["intervention"] == k for t in built) for k in INTERVENTIONS},
         "written": len(twins),
         "paired_row_share": 2 * len(twins) / max(1, len(rows)),

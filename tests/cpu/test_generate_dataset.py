@@ -14,6 +14,7 @@ import pytest
 
 from halo_sport import generate_dataset as gd
 from halo_sport import hidden_fact_sweep as hfs
+from halo_sport import tag_verifier
 from halo_sport import tracking_data as td
 from halo_sport.decision import PerceptionConstants
 
@@ -478,3 +479,23 @@ def test_a_position_shift_must_not_change_the_other_shown_fields(offside_decisio
         players[i] = replace(p, **change)
         twin = replace(d, perception=replace(d.perception, players=tuple(players)))
         assert gd.only_shown_change(d, twin, (p.team, p.index)) is ok
+
+
+@needs_data
+def test_every_written_row_passes_the_verifier_and_a_disagreement_drops_the_moment(monkeypatch):
+    """No caller ran tag_verifier on written rows (Codex round 2)."""
+    found = gd.moments(td.IDSSE_MATCHES[:1], carries=False)
+    consts = PerceptionConstants(key_samples=4, antithetic=True)
+    jobs = [(found[int(k)], int(k), consts) for k in np.random.default_rng(1).choice(len(found), 40, replace=False)]
+    kept = None
+    for job in jobs:
+        out = gd._job(job)
+        if out["kept"]:
+            kept = job
+            assert all(tag_verifier.verify_written(r["prompt"], r["target"]) == [] for r in out["rows"])
+            break
+    assert kept is not None
+    monkeypatch.setattr(tag_verifier, "verify_written", lambda prompt, target: ["option 1: obstacle"])
+    out = gd._job(kept)
+    assert not out["kept"] and out["dropped"] == gd.VERIFIER and "rows" not in out
+    assert gd.drop_counts([out["dropped"]])[gd.VERIFIER] == {"unit": "moment", "count": 1, "share": 1.0}
