@@ -56,6 +56,7 @@ from halo_sport.kscev import (
     reach_time,
     reach_time_lower_bound,
     reach_time_pairs,
+    shot_cost,
     shot_node_paths,
     simulate_reach_time,
     simulate_steps,
@@ -475,16 +476,37 @@ def test_shot_probability_bounds(engine):
     assert close.p > 0.30
 
 
+def _closed_form_branch_cost(engine, scene) -> float:
+    """The unfloored closed-form branch cost of a placed shot (``shot_cost`` on the label's failure modes)."""
+    spread = engine._shot_spread(scene, Option("shot:placed"), BALL_TYPES["shot:placed"])
+    return shot_cost(scene, spread.modes, engine.consts, engine.model)
+
+
 def test_attackers_near_goal_lower_the_shot_cost(engine):
     shooter = (PITCH_X - 8.0, GOAL_Y)
     blockers = [(PITCH_X - 6.0, GOAL_Y + 0.5)]
-    alone = engine.label_option(_keeper_scene(shooter, defenders=blockers), Option("shot:placed"))
-    helped = engine.label_option(
-        _keeper_scene(shooter, defenders=blockers, attackers=[(PITCH_X - 5.0, 30.0), (PITCH_X - 5.0, 38.0)]),
-        Option("shot:placed"),
-    )
-    assert helped.c < alone.c
-    assert helped.c < 0
+    alone_scene = _keeper_scene(shooter, defenders=blockers)
+    helped_scene = _keeper_scene(shooter, defenders=blockers, attackers=[(PITCH_X - 5.0, 30.0), (PITCH_X - 5.0, 38.0)])
+    alone = _closed_form_branch_cost(engine, alone_scene)
+    helped = _closed_form_branch_cost(engine, helped_scene)
+    assert helped < alone
+    assert helped < 0
+
+
+def test_the_shot_label_floors_its_branch_cost_at_zero(engine):
+    """The shot ``C`` is ``max(0, branch cost)``: two attackers at the posts make the branch cost a gain, and the
+    label's ``C`` is 0 there, with ``EV = P 100 - (1 - P) C``; a lone shot keeps its positive branch cost."""
+    shooter = (PITCH_X - 8.0, GOAL_Y)
+    blockers = [(PITCH_X - 6.0, GOAL_Y + 0.5)]
+    helped_scene = _keeper_scene(shooter, defenders=blockers, attackers=[(PITCH_X - 5.0, 30.0), (PITCH_X - 5.0, 38.0)])
+    assert _closed_form_branch_cost(engine, helped_scene) < 0
+    helped = engine.label_option(helped_scene, Option("shot:placed"))
+    assert helped.c == 0.0
+    assert helped.ev == pytest.approx(helped.p * 100.0)
+    far_scene = _keeper_scene((PITCH_X - 28.0, GOAL_Y))
+    branch = _closed_form_branch_cost(engine, far_scene)
+    far = engine.label_option(far_scene, Option("shot:placed"))
+    assert far.c == pytest.approx(max(0.0, branch))
 
 
 def test_pass_cost_is_never_negative_and_values_stay_capped(engine):

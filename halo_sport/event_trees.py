@@ -1224,8 +1224,8 @@ class EventTrees:
     # ---------------------------------------------------------------- shots
 
     def shot_cost(self, engine: Engine, scene: Scene, future: SceneFuture | None, shot: ShotContext) -> float:
-        """``C`` of a shot: the mass-weighted mean over wide, woodwork, blocked, saved and held, saved and parried.
-        It can be negative."""
+        """The branch cost of a shot: the mass-weighted mean over wide, woodwork, blocked, saved and held, saved and
+        parried. It can be negative; the shot label's ``C`` floors it at 0 (``Engine._label_shot``)."""
         tree = self.shot_tree(engine, scene, future, shot)
         cost = sum(m * c for _, m, c in tree.settled)
         total = sum(m for _, m, _ in tree.settled)

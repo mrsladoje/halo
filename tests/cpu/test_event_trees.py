@@ -131,16 +131,40 @@ def test_pass_cost_is_never_negative(engine):
             assert math.isfinite(label.c)
 
 
+def _tree_branch_cost(engine, scene, option=None) -> float:
+    """The unfloored tree branch cost of a shot (``EventTrees.shot_cost``) on the label's own spread."""
+    option = option or Option("shot:placed")
+    spread = engine._shot_spread(scene, option, BALL_TYPES[option.ball_type])
+    return engine.trees.shot_cost(engine, scene, None, spread.shot)
+
+
 def test_shot_cost_from_8_m_with_two_attackers_near_goal_is_negative(engine):
     shooter = (PITCH_X - 8.0, GOAL_Y)
     blockers = [(PITCH_X - 6.0, GOAL_Y + 0.5)]
-    alone = engine.label_option(_keeper_scene(shooter, defenders=blockers), Option("shot:placed"))
-    helped = engine.label_option(
-        _keeper_scene(shooter, defenders=blockers, attackers=[(PITCH_X - 5.0, 30.0), (PITCH_X - 5.0, 38.0)]),
-        Option("shot:placed"),
-    )
-    assert helped.c < alone.c
-    assert helped.c < 0
+    alone = _tree_branch_cost(engine, _keeper_scene(shooter, defenders=blockers))
+    helped_scene = _keeper_scene(shooter, defenders=blockers, attackers=[(PITCH_X - 5.0, 30.0), (PITCH_X - 5.0, 38.0)])
+    helped = _tree_branch_cost(engine, helped_scene)
+    assert helped < alone
+    assert helped < 0
+    # The label floors the branch cost at 0: a failed shot is never a gain.
+    label = engine.label_option(helped_scene, Option("shot:placed"))
+    assert label.c == 0.0
+    assert label.ev == pytest.approx(label.p * 100.0)
+
+
+def test_every_shot_label_cost_is_its_branch_cost_floored_at_zero(engine):
+    rng = np.random.default_rng(11)
+    seen_negative = False
+    for _ in range(6):
+        shooter = (PITCH_X - rng.uniform(6.0, 30.0), GOAL_Y + rng.uniform(-10.0, 10.0))
+        attackers = [tuple(p) for p in rng.uniform((PITCH_X - 12.0, 26.0), (PITCH_X - 2.0, 42.0), (2, 2))]
+        scene = _keeper_scene(shooter, attackers=attackers)
+        branch = _tree_branch_cost(engine, scene)
+        seen_negative |= branch < 0
+        label = engine.label_option(scene, Option("shot:placed"))
+        assert label.c >= 0.0
+        assert label.c == pytest.approx(max(0.0, branch), abs=1e-9)
+    assert seen_negative
 
 
 def test_an_attacker_on_the_parry_line_lowers_shot_cost_more_than_one_at_the_box_edge():
@@ -155,9 +179,10 @@ def test_an_attacker_on_the_parry_line_lowers_shot_cost_more_than_one_at_the_box
     # The parried ball runs wide along +y from about (103.5, 35.6). Both attackers stand 7 m from that point.
     parry_line = _keeper_scene(shooter, attackers=[(102.5, 42.5)], keeper=keeper)
     box_edge = _keeper_scene(shooter, attackers=[(96.5, 35.6)], keeper=keeper)
-    on_line = engine.label_option(parry_line, option).c
-    at_edge = engine.label_option(box_edge, option).c
-    assert on_line < at_edge < label.c + 1e-9
+    # The branch costs, before the label's floor at 0 (both attackers can make a parried shot a net gain).
+    on_line = _tree_branch_cost(engine, parry_line, option)
+    at_edge = _tree_branch_cost(engine, box_edge, option)
+    assert on_line < at_edge < _tree_branch_cost(engine, base, option) + 1e-9
 
 
 def _shot_with_futures(monkeypatch, distance):

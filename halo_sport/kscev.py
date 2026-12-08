@@ -2660,7 +2660,8 @@ def loss_query_times(times: np.ndarray, weights: np.ndarray) -> np.ndarray:
 
 
 def shot_cost(scene: Scene, modes: dict[str, float], consts: EngineConstants, model: ValueModel) -> float:
-    """``C_shot``: the expected result over goal kicks, corners, and rebounds to either side; it can be negative."""
+    """The closed-form branch cost of a shot: the expected result over goal kicks, corners, and rebounds to either
+    side; it can be negative (the label floors it at 0, ``Engine._label_shot``)."""
     q = consts.shot_outcomes
     att = scene.attackers
     near = np.hypot(att.pos[:, 0] - PITCH_X, att.pos[:, 1] - GOAL_Y) <= q.attacker_radius
@@ -3040,16 +3041,18 @@ class Engine:
         return 0.0 if spread is None else spread.p
 
     def _label_shot(self, scene: Scene, option: Option, ball: BallType, future: SceneFuture | None) -> OptionLabel:
-        """Shot label: ``P`` and the failure modes of ``_shot_spread``, and ``C`` from the event trees or the
-        closed-form outcome shares."""
+        """Shot label: ``P`` and the failure modes of ``_shot_spread``, and ``C = max(0, branch cost)``: the
+        mass-weighted branch cost from the event trees or the closed-form outcome shares, floored at 0 like a pass
+        ``C``. A failed shot is never worth more than not shooting, so a rebound chance cannot make a miss a gain."""
         spread = self._shot_spread(scene, option, ball)
         if spread is None:
             return OptionLabel(0.0, 0.0, 0.0, 0.0, True, feasible=False)
         p, modes = spread.p, spread.modes
         if self.trees is None:
-            c = shot_cost(scene, modes, self.consts, self.model)
+            branch = shot_cost(scene, modes, self.consts, self.model)
         else:
-            c = self.trees.shot_cost(self, scene, future, spread.shot)
+            branch = self.trees.shot_cost(self, scene, future, spread.shot)
+        c = max(0.0, branch)
         return OptionLabel(
             p,
             GOAL_VALUE,
