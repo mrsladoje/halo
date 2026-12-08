@@ -201,12 +201,17 @@ def scene_chirality(scene: Scene) -> float:
 def side_sign(v_in: np.ndarray, ball: np.ndarray, body: np.ndarray, on_line=1.0) -> np.ndarray:
     """``+1`` when the body is to the right of the ball's heading (seen from above), ``-1`` when to the left: the
     sign a contact angle node takes, so a reflected contact turns the other way. A body on the line takes
-    ``on_line`` (per contact or one value): pass ``scene_chirality`` of the scene at the contact, which flips under
-    the reflection, so an on-line contact also turns the other way in the reflected scene."""
+    ``on_line`` (per contact or one value, or a callable giving them, called only when a body is on the line): pass
+    ``scene_chirality`` of the scene at the contact, which flips under the reflection, so an on-line contact also
+    turns the other way in the reflected scene."""
     v, b, c = np.asarray(v_in, float), np.asarray(ball, float), np.asarray(body, float)
     cross = v[..., 0] * (b[..., 1] - c[..., 1]) - v[..., 1] * (b[..., 0] - c[..., 0])
-    tie = np.broadcast_to(np.asarray(on_line, float), cross.shape)
-    return np.where(cross > _ON_LINE, 1.0, np.where(cross < -_ON_LINE, -1.0, tie))
+    sign = np.where(cross > _ON_LINE, 1.0, -1.0)
+    tied = np.abs(cross) <= _ON_LINE
+    if tied.any():
+        tie = np.broadcast_to(np.asarray(on_line() if callable(on_line) else on_line, float), cross.shape)
+        sign = np.where(tied, tie, sign)
+    return sign
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1142,7 +1147,9 @@ class EventTrees:
                 v_in = _velocity(path, ks)
                 # The angle node turns relative to the side the leg is on, so a reflected touch turns the other way;
                 # a leg on the ball's line turns by the scene's chirality, which the reflection also flips.
-                sides = side_sign(v_in, path[ks], legs, [scene_chirality(sc) for sc in at_touch])
+                sides = side_sign(
+                    v_in, path[ks], legs, lambda at_touch=at_touch: [scene_chirality(sc) for sc in at_touch]
+                )
                 v_out = leg_deflection(v_in, path[ks], legs, cc, nodes * sides)
                 def_contacts.append(path[ks])
                 def_v_out.append(v_out)
@@ -1385,7 +1392,9 @@ class EventTrees:
             at_block = [f.at(float(t)) for f, t in zip(fut, t_k, strict=True)]
             bodies = np.stack([sc.defenders.pos[b] for sc, b in zip(at_block, out.blocker[pick], strict=True)])
             v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
-            angles = half_nodes[blk_half] * side_sign(v_in, ball, bodies, [scene_chirality(sc) for sc in at_block])
+            angles = half_nodes[blk_half] * side_sign(
+                v_in, ball, bodies, lambda at_block=at_block: [scene_chirality(sc) for sc in at_block]
+            )
             v_out = block_deflection(v_in, ball, bodies, tc.contacts, angles)
             mass = float(blocked.sum())
             add(
