@@ -5,8 +5,9 @@
 #   CORPUS=<dir or rows.jsonl, local or hf://buckets/...> ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh split
 #   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh sft   [gemma4 qwen36]  # 1 epoch LoRA SFT + merge (1x H200 each)
 #   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh probe [gemma4 qwen36]  # after sft ends: vLLM probe (1x H200 each)
+#   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh run   [gemma4 qwen36]  # ONE job per model: sft, merge, probe
 #   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh choose                 # CPU: fetch both summaries, apply the rule
-#   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh watch sft|probe [cands] [--once] [--no-retry]  # hf_watch.py
+#   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh watch sft|probe|run [cands] [--once] [--no-retry]  # hf_watch.py
 #   ENGINE_COMMIT=<sha> halo_sport/jobs/launch_gate1d.sh retry g1d-sft-gemma4-r1  # that one job again, same spec
 #
 # SUBMIT=1 sft/probe snapshot halo_sport/ and jinja-templates/ into $DATA/_launch/<stage>/code, mount the snapshot,
@@ -14,6 +15,12 @@
 # watcher resubmits a job killed by infrastructure through `retry`, at most twice, never one that failed in code.
 # retry reuses the snapshot, image, volumes, env and timeout; for sft it sets FORCE=1, so the retry replaces the
 # failed attempt's own outputs under $BUCKET/gate1d/<engine 8>/<cand>/ and nothing else.
+#
+# `run` (use this one): the bucket mount drops large and late writes when the container exits (Dec 8: the adapter and
+# the merged weights of the sft stage never arrived), so `run` keeps every weight on the container disk (/tmp/run):
+# SFT, merge, then the probe on a stock vLLM 0.32.0 installed into its own venv (uv) while SFT trains, because the
+# training image has no vLLM. Only small files reach /outputs: run.json, split_manifest.json, trainer_state.json, the
+# probe's summary.json and completions.jsonl, and run_end last. No weights are kept.
 #
 # `split` runs on this machine (CPU): halo_sport/jobs/gate1d_split.py refuses any non-calibration match and any corpus
 # whose manifest names another engine commit, and writes sft.jsonl, probe.jsonl, split_manifest.json (row hashes)
@@ -30,7 +37,7 @@ for a in "$@"; do
   if [[ "$a" == --* ]]; then WATCH_ARGS+=("$a"); else CANDS+=("$a"); fi
 done
 if [ "$STAGE" = watch ]; then
-  WSTAGE=${CANDS[0]:?watch sft|probe [candidates]}
+  WSTAGE=${CANDS[0]:?watch sft|probe|run [candidates]}
   CANDS=("${CANDS[@]:1}")
 fi
 [ "$STAGE" != retry ] && [ ${#CANDS[@]} -eq 0 ] && CANDS=(gemma4 qwen36)
@@ -97,6 +104,42 @@ submit_one() {
         ADAPTER=\$(ls -d $OUT/sft/checkpoint-* | sort -V | tail -1)
         python scripts/after_training/merge_peft_adapters.py --adapter_dir \"\$ADAPTER\" --output_dir $OUT/sft-merged --device_map auto
         date +%s > $OUT/sft_end"
+  elif [ "$st" = run ]; then
+    PREP=true
+    [ "$CAND" = qwen36 ] && PREP="pip list --format=freeze | grep -E '^(torch|triton|nvidia-)' > /tmp/pin.txt && pip install -q tilelang && pip install -q --no-deps -r /tmp/pin.txt && python -c 'import torch; print(\"NCCL\", torch.cuda.nccl.version())'"
+    local R=/tmp/run
+    "$HF" jobs run "$MODE" --name "$name" --flavor h200 --timeout 90m --secrets HF_TOKEN \
+      --label "gate1d=${ENGINE_COMMIT:0:8}-run" \
+      -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/probe-templates/jinja-templates:ro" \
+      -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
+      "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
+        test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
+        test -f /data/split_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
+        if [ -e $OUT/run_start ] && [ '$force' != 1 ]; then echo '$OUT already holds a run (FORCE=1 replaces it)' >&2; exit 1; fi
+        rm -rf $OUT/probe $OUT/run_end $OUT/sft_end
+        mkdir -p $OUT/probe $R && cp /data/split_manifest.json /data/run.json $OUT/
+        date +%s > $OUT/run_start; df -h /tmp
+        ( uv venv -q -p 3.12 /tmp/vllm && uv pip install -q --python /tmp/vllm/bin/python vllm==0.32.0 ) > /tmp/vllm_install.log 2>&1 &
+        VLLM_PID=\$!
+        $PREP
+        halo launch sft halo_sport/jobs/sft_gate1d_$CAND.yaml --output_dir=$R/sft
+        ADAPTER=\$(ls -d $R/sft/checkpoint-* | sort -V | tail -1)
+        cp \"\$ADAPTER/trainer_state.json\" $OUT/trainer_state.json || true
+        python scripts/after_training/merge_peft_adapters.py --adapter_dir \"\$ADAPTER\" --output_dir $R/merged --device_map auto
+        date +%s > $OUT/merge_end; du -sh $R/merged; df -h /tmp
+        wait \$VLLM_PID || { tail -30 /tmp/vllm_install.log; exit 1; }
+        mkdir -p /tmp/probe_src && cp -r /workspace/halo_sport /tmp/probe_src/  # outside /workspace: no halo package
+        cd /tmp/probe_src && PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/probe_src /tmp/vllm/bin/python -m halo_sport.probe_models run \
+          --model $R/merged --tokenizer $MODEL --candidate $CAND --questions /data/probe.jsonl \
+          --template-root /workspace/probe-templates --serve-args '--moe-backend triton --max-model-len 4096' --out $R/probe
+        # Late writes to the mount can be lost at exit: the results also go to the job log (the summary as JSON, the
+        # completions as gzip+base64 between markers), then an explicit bucket copy, then a wait for the mount to flush.
+        echo G1D_SUMMARY_BEGIN; cat $R/probe/summary.json; echo G1D_SUMMARY_END
+        echo G1D_COMPLETIONS_B64_BEGIN; gzip -c $R/probe/completions.jsonl | base64 -w 0; echo; echo G1D_COMPLETIONS_B64_END
+        cp $R/probe/summary.json $R/probe/completions.jsonl $OUT/probe/
+        for f in summary.json completions.jsonl; do hf buckets cp $R/probe/\$f $BUCKET/gate1d/${ENGINE_COMMIT:0:8}/$CAND/probe/\$f || true; done
+        date +%s > $OUT/run_end; sync; sleep 120"
   else
     "$HF" jobs run "$MODE" --name "$name" --flavor h200 --timeout 45m --secrets HF_TOKEN \
       --label "gate1d=${ENGINE_COMMIT:0:8}-probe" \
@@ -156,11 +199,12 @@ EOF
     ;;
   sft) submit_stage sft ;;
   probe) submit_stage probe ;;
+  run) submit_stage run ;;
   retry)
     NAME=${CANDS[0]:?retry <job name>, e.g. g1d-sft-gemma4-r1}
     BASE=$NAME
     while [[ "$BASE" =~ ^(.+)-(r[0-9]+|retry(-?[0-9]+)?)$ ]]; do BASE=${BASH_REMATCH[1]}; done
-    [[ "$BASE" =~ ^g1d-(sft|probe)-([a-z0-9]+)$ ]] || { echo "$NAME is not a Gate 1d sft or probe job" >&2; exit 2; }
+    [[ "$BASE" =~ ^g1d-(sft|probe|run)-([a-z0-9]+)$ ]] || { echo "$NAME is not a Gate 1d sft, probe or run job" >&2; exit 2; }
     ST=${BASH_REMATCH[1]}
     CAND=${BASH_REMATCH[2]}
     [ -f "$DATA/_launch/$ST/run.env" ] || { echo "no $DATA/_launch/$ST/run.env: $ST was not submitted with SUBMIT=1" >&2; exit 1; }
@@ -170,7 +214,7 @@ EOF
     submit_one "$ST" "$CAND" "$NAME" 1  # FORCE=1: replace the failed attempt's own outputs
     ;;
   watch)
-    [[ "$WSTAGE" =~ ^(sft|probe)$ ]] || { echo "watch sft|probe [candidates]" >&2; exit 2; }
+    [[ "$WSTAGE" =~ ^(sft|probe|run)$ ]] || { echo "watch sft|probe|run [candidates]" >&2; exit 2; }
     ENV=$DATA/_launch/$WSTAGE/run.env
     SINCE=()
     if [ -f "$ENV" ]; then
