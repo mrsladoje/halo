@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import subprocess
 import sys
 import time
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
+from halo_sport import ball_events as be
 from halo_sport import tracking_data as td
 from halo_sport.causal_tags import OptionTags, option_tags, perceived_scene
 from halo_sport.decision import (
@@ -41,7 +43,7 @@ from halo_sport.decision import (
     perceive,
     render_layout,
 )
-from halo_sport.gate1a_movement import decision_frame, label_engine, load_events, metres_per_unit, query_at, track
+from halo_sport.gate1a_movement import decision_frame, label_engine, metres_per_unit, query_at, track
 from halo_sport.kscev import Option, offside_mask
 from halo_sport.options import SHOT, SPACE, decision_options
 from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
@@ -59,7 +61,7 @@ BANDS = (("easy", 0.40), ("medium", 0.20), ("hard", 0.0))
 CALIBRATION = td.IDSSE_MATCHES + td.SC_CALIBRATION
 # Every module on the label path: the moments, the perception, the options, the label engine and its factory, the
 # tags and their verifier, the reward's engine answer, and the fitted constants (``engine_commit`` marks a dirty one).
-ENGINE_FILES = ("halo_sport/generate_dataset.py", "halo_sport/tracking_data.py", "halo_sport/oracle.py",
+ENGINE_FILES = ("halo_sport/generate_dataset.py", "halo_sport/tracking_data.py", "halo_sport/ball_events.py",
                 "halo_sport/gate1a_movement.py", "halo_sport/decision.py", "halo_sport/options.py",
                 "halo_sport/kscev.py", "halo_sport/movement.py", "halo_sport/event_trees.py", "halo_sport/causal_tags.py",
                 "halo_sport/tag_verifier.py", "halo_sport/reward.py", "halo_sport/fitted")  # fmt: skip
@@ -152,22 +154,116 @@ def eligible(tr: td.Tracking, frame: int, kicker: int) -> bool:
     return bool(tr.present(frame)[kicker]) and detected_scene(tr, frame, kicker)
 
 
-def moments(matches, carries: bool = True) -> list[Moment]:
-    """Every kick of the oracle events (completed passes and clean interceptions) whose frame ``LEAD_S`` earlier is
-    in the same period and ``eligible`` (the kicker present, the detection rule met), and (``carries``) the
-    ball-carry frames before each such kick that are ``eligible`` too."""
+@dataclass(frozen=True)
+class Release:
+    """A real pass or shot at its ball-track kick frame: the kicker's column and the side his team attacks."""
+
+    match: str
+    frame: int
+    kicker: int
+    sign: int
+    event: str  # pass | shot
+
+
+RELEASES = td.CACHE / "generate_dataset" / "releases_v1"
+
+
+KICK_RISE = 2.0  # m/s: the ball speed rise over 3 frames that marks a kick (DEFAULT)
+KICK_SEARCH_S = 2.0  # s: event time stamps can be off by this much (be.LABEL_WINDOW)
+
+
+def ball_rise(tr: td.Tracking) -> np.ndarray:
+    """Per frame ``f``, the ball speed (m/s) over the 3 frames after ``f`` minus that over the 3 frames before it;
+    NaN where the ball is not tracked."""
+    step = np.diff(tr.ball[:, :2].astype(float), axis=0) * metres_per_unit(tr)
+    speed = np.concatenate([[np.nan], np.hypot(step[:, 0], step[:, 1]) * tr.fps])  # into frame f
+    rise = np.full(len(speed), np.nan)
+    rise[3:-3] = speed[6:] - speed[3:-3]
+    return rise
+
+
+def _kick_near(tr: td.Tracking, rise: np.ndarray, row: int, kicker: int) -> int | None:
+    """The kick of the event at ``row`` (PRD §6.2: a ball speed jump with the kicker within ``CARRY_RADIUS`` m): of
+    the frames within ``KICK_SEARCH_S`` whose ball speed rises by ``KICK_RISE`` or more with the kicker that close
+    to the ball, the run nearest to ``row``, at its largest rise; ``None`` when there is none."""
+    k = int(round(KICK_SEARCH_S * tr.fps))
+    frames = np.arange(max(0, row - k), min(len(rise), row + k + 1))
+    gap = (tr.ball[frames, :2] - tr.pos[frames, kicker]) * metres_per_unit(tr)
+    close = np.nan_to_num(np.hypot(gap[:, 0], gap[:, 1]), nan=np.inf) <= CARRY_RADIUS
+    ok = frames[close & (np.nan_to_num(rise[frames], nan=-np.inf) >= KICK_RISE)]
+    if len(ok) == 0:
+        return None
+    runs = np.split(ok, np.flatnonzero(np.diff(ok) > 1) + 1)
+    run = min(runs, key=lambda r: (min(abs(int(r[0]) - row), abs(int(r[-1]) - row)), int(r[0])))
+    return int(run[np.argmax(rise[run])])
+
+
+def _event_releases(match: str) -> list[tuple[int, int, int, str]]:
+    """``(event row, kicker column, attack sign, pass | shot)`` of every pass and shot in the match's event data,
+    whatever follows it. Throw-ins are not kicks; an IDSSE sign comes from the kick-off sides."""
+    tr = track(match)
     out = []
-    for e in load_events(matches):
-        tr = track(e.rp.match_id)
-        f = e.rp.frame - int(round(LEAD_S * tr.fps))
-        if f < 0 or tr.period[f] != tr.period[e.rp.frame] or not eligible(tr, f, e.rp.passer):
+    if match in td.IDSSE_MATCHES:
+        clock = be.idsse_clock(match, tr)
+        col, signs = be.column_of(tr), td.idsse_signs(tr)
+        for e in be.idsse_events(match, tr, clock):
+            kind = "shot" if "ShotAtGoal" in e.tags else "pass" if "Play" in e.tags else None
+            if kind is None or "ThrowIn" in e.tags or e.attrs.get("Player") not in col:
+                continue
+            kicker = col[e.attrs["Player"]]
+            sign = signs.get((int(tr.period[e.row]), int(tr.team[kicker])))
+            if sign is not None:
+                out.append((e.row, kicker, sign, kind))
+        return out
+    col = {pid: i for i, pid in enumerate(tr.player_ids)}
+    for r in td.skillcorner_possessions(match):
+        if r["end_type"] not in ("pass", "shot") or r["game_interruption_before"].startswith("throw_in"):
             continue
-        out.append(Moment(e.rp.match_id, int(f), int(e.rp.passer), int(e.rp.attack_sign)))
-        if carries:
-            control = ball_control(tr, e.rp.passer)
-            out += [Moment(e.rp.match_id, int(c), int(e.rp.passer), int(e.rp.attack_sign), kind="carry")
-                    for c in carry_frames(control, tr.period, e.rp.frame, tr.fps)
-                    if eligible(tr, int(c), e.rp.passer)]  # fmt: skip
+        if r["player_id"] in col and int(r["frame_end"]) < len(tr.pos):
+            sign = 1 if r["attacking_side"] == "left_to_right" else -1
+            out.append((int(r["frame_end"]), col[r["player_id"]], sign, r["end_type"]))
+    return out
+
+
+def real_releases(match: str) -> list[Release]:
+    """Every real pass and shot of ``match`` (PRD §6.2 Decision moments) at the frame where the ball speed jumps
+    with the kicker within ``CARRY_RADIUS`` (``_kick_near``), not at the event time stamp; one per kick frame. Selection reads no outcome: incomplete passes and shots count. Cached under ``RELEASES``."""
+    cached = RELEASES / f"{match}.json"
+    if cached.exists():
+        return [Release(match, *r) for r in json.loads(cached.read_text())]
+    tr = track(match)
+    rise = ball_rise(tr)
+    out, seen = [], set()
+    for row, kicker, sign, kind in _event_releases(match):
+        kick = _kick_near(tr, rise, row, kicker)
+        if kick is not None and kick not in seen:
+            seen.add(kick)
+            out.append(Release(match, kick, kicker, int(sign), kind))
+    out.sort(key=lambda r: r.frame)
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cached.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps([[r.frame, r.kicker, r.sign, r.event] for r in out]) + "\n")
+    os.replace(tmp, cached)
+    return out
+
+
+def moments(matches, carries: bool = True) -> list[Moment]:
+    """Every real release (``real_releases``: passes and shots, whatever follows them) whose frame ``LEAD_S``
+    earlier is in the same period and ``eligible`` (the kicker present, the detection rule met), and (``carries``)
+    the ball-carry frames before each such kick that are ``eligible`` too."""
+    out = []
+    for match in matches:
+        tr = track(match)
+        for r in real_releases(match):
+            f = r.frame - int(round(LEAD_S * tr.fps))
+            if f < 0 or tr.period[f] != tr.period[r.frame] or not eligible(tr, f, r.kicker):
+                continue
+            out.append(Moment(match, int(f), r.kicker, r.sign))
+            if carries:
+                control = ball_control(tr, r.kicker)
+                out += [Moment(match, int(c), r.kicker, r.sign, kind="carry")
+                        for c in carry_frames(control, tr.period, r.frame, tr.fps)
+                        if eligible(tr, int(c), r.kicker)]  # fmt: skip
     return unique_moments(out)
 
 

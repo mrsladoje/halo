@@ -1,8 +1,8 @@
 """Stage the data the corpus generator reads for the 18 calibration matches (PRD §6.2), and nothing else.
 
 The generator opens, per calibration match: the parsed tracking cache (``cache/idsse_<m>.npz`` or
-``cache/skillcorner_<m>_105x68.npz``), the oracle events (``cache/gate1a_movement/events/<m>.json``) and the match
-metadata (IDSSE ``DFL_02_01_matchinformation_*<m>.xml``, SkillCorner ``matches/<m>/<m>_match.json``). Development and
+``cache/skillcorner_<m>_105x68.npz``), the real pass and shot releases (``generate_dataset.RELEASES/<m>.json``, built
+here from the raw event files when missing) and the match metadata (IDSSE ``DFL_02_01_matchinformation_*<m>.xml``, SkillCorner ``matches/<m>/<m>_match.json``). Development and
 held-out matches are never staged.
 
     python -m halo_sport.jobs.corpus_data --out DIR            # hard-link (or copy) the files into DIR, same layout
@@ -19,6 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from halo_sport import generate_dataset as gd
 from halo_sport import tracking_data as td
 
 CALIBRATION = td.IDSSE_MATCHES + td.SC_CALIBRATION
@@ -31,7 +32,10 @@ def needed_files(data: Path = td.DATA) -> list[Path]:
         raise RuntimeError("a development or held-out match is in the calibration list")
     out = []
     for m in CALIBRATION:
-        out.append(data / "cache/gate1a_movement/events" / f"{m}.json")
+        released = gd.RELEASES / f"{m}.json"
+        if data == td.DATA and not released.exists():
+            gd.real_releases(m)  # reads the raw event files once
+        out.append(data / released.relative_to(td.DATA))
         if m in td.IDSSE_MATCHES:
             out.append(data / "cache" / f"idsse_{m}.npz")
             out += sorted((data / "idsse").glob(f"DFL_02_01_matchinformation_*{m}.xml"))

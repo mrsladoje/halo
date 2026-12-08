@@ -274,7 +274,6 @@ def test_every_group_falls_in_one_shard_even_with_repeated_scenes(monkeypatch):
     """At seed 3 two J03WPY scenes (41756, 41786) were found twice and fell in two shards (Codex round 2)."""
     found = [gd.Moment("J03WPY", 41756, 3, 1), gd.Moment("J03WPY", 41756, 3, 1, kind="carry")] * 3
     found += [gd.Moment("J03WPY", 1000 + k, 3, 1) for k in range(40)]
-    monkeypatch.setattr(gd, "load_events", lambda matches: [])
     monkeypatch.setattr(gd, "moments", lambda matches, carries=True: gd.unique_moments(found))
     _, jobs = gd.corpus_jobs(["J03WPY"], len(found), PerceptionConstants(), 3, True)
     groups = [(m.match, m.frame) for m, _, _ in jobs]
@@ -394,3 +393,29 @@ def test_skillcorner_moments_meet_the_detection_rule_and_rows_log_the_extrapolat
         if d is not None:
             shares.append(gd.render_row(d, "compact", 3)["extrapolated_share"])
     assert shares and all(0 <= s < 1 for s in shares)
+
+
+def test_kick_is_the_ball_speed_jump_with_the_kicker_close():
+    n = 60
+    ball = np.zeros((n, 3))
+    ball[:, 0] = 50.0
+    ball[30:, 0] = 50.0 + 2.0 * np.arange(n - 30)  # the ball leaves at 20 m/s at frame 30
+    pos = np.full((n, 2, 2), 80.0)
+    pos[:, 0] = ball[:, :2]
+    pos[30:, 0] = ball[30, :2]  # player 0 kicks and stays
+    tr = _track_with(np.ones((n, 2), bool), pos, ball)
+    rise = gd.ball_rise(tr)
+    assert abs(gd._kick_near(tr, rise, 40, 0) - 30) <= 2  # the event time stamp is 1 s late
+    assert gd._kick_near(tr, rise, 40, 1) is None  # player 1 is 30 m from the ball
+
+
+@needs_data
+def test_moments_come_from_every_real_pass_and_shot():
+    """None of 455 real shot releases entered the moment list, which held only completed passes and clean
+    interceptions (Codex round 2; PRD §6.2: the frame 0.2 s before a real pass or shot)."""
+    releases = [r for m in gd.CALIBRATION for r in gd.real_releases(m)]
+    shots = [r for r in releases if r.event == "shot"]
+    assert len(shots) >= 200
+    found = {(m.match, m.frame) for m in gd.moments(gd.CALIBRATION, carries=False)}
+    lead = {m: int(round(gd.LEAD_S * gd.track(m).fps)) for m in gd.CALIBRATION}
+    assert sum((r.match, r.frame - lead[r.match]) in found for r in shots) >= 100

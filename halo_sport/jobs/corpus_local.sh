@@ -12,7 +12,7 @@ COMMIT=$(git rev-parse HEAD)
 RUN=${RUN:-corpus-${COMMIT:0:8}}
 SHARDS=${SHARDS:-8}
 WORKERS=${WORKERS:-14}
-MOMENTS=${MOMENTS:-22958}  # every calibration moment (kicks and carries); each is labelled with its mirror
+MOMENTS=${MOMENTS:-19434}  # every calibration moment (kicks and carries of every real pass and shot); each is labelled with its mirror
 SEED=${SEED:-1}
 OUT=${OUT:-$HOME/Projects/white/data/corpus/$RUN}
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
