@@ -3,17 +3,23 @@ boundary, on random synthetic scenes."""
 
 import math
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
-from halo_sport.causal_tags import CLEAR_MARGIN, option_tags, pass_tags, perceived_scene
+from halo_sport import kscev
+from halo_sport.causal_tags import CLEAR_MARGIN, _margins, _obstacle, option_tags, pass_tags, perceived_scene
 from halo_sport.decision import (
+    ATTACKERS,
+    DEFENDERS,
     LAYOUTS,
     Frame,
     KeyLabel,
+    Perception,
     PerceptionConstants,
     PromptOption,
+    SeenPlayer,
     assign_ids,
     perceive,
     render_layout,
@@ -199,3 +205,101 @@ def test_a_pass_through_a_line_counts_the_goal_side_defenders_it_takes_out():
     tags = pass_tags(Scene(att, dfn, 0), Option("ground", (75.0, 34.0)), NAMES, ENGINE.consts)
     assert tags.beaten == 2
     assert tags.upside == "high:2"
+
+
+def _shot_perception(rng: np.random.Generator) -> tuple[Perception, dict]:
+    """The Codex round 2 shot probe: the shooter at (80, 34), a teammate at (76, 40), three opponents and no
+    goalkeeper between x = 85 and 104, all standing still, at the precision the prompt prints."""
+
+    def seen(team, i, x, y):
+        return SeenPlayer(team, i, False, round(x, 1), round(y, 1), 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    dfn = [seen(DEFENDERS, i, rng.uniform(85, 104), rng.uniform(29, 39)) for i in range(3)]
+    mate = seen(ATTACKERS, 1, 76.0, 40.0)
+    perception = Perception(seen(ATTACKERS, 0, 80.0, 34.0), (mate, *dfn), 0.0, False)
+    return perception, {"T1": mate, **{f"O{k + 1}": q for k, q in enumerate(dfn)}}
+
+
+def _scored_shot_obstacle(scene: Scene, option: Option) -> str | None:
+    """The tightest contester on the 3-D path ``Engine._shot_spread`` scores, read from its own candidate paths."""
+    seen_paths = {}
+    real_paths, real_pick = ENGINE._shot_paths, kscev._mirror_fair_pick
+
+    def paths(ball, origin, aims):
+        seen_paths["c"] = real_paths(ball, origin, aims)[2]
+        return real_paths(ball, origin, aims)
+
+    def pick(*a):
+        seen_paths["best"] = real_pick(*a)
+        return seen_paths["best"]
+
+    with patch.object(ENGINE, "_shot_paths", paths), patch.object(kscev, "_mirror_fair_pick", pick):
+        if ENGINE._shot_spread(scene, option, kscev.BALL_TYPES[option.ball_type]) is None:
+            return None
+    path = seen_paths["c"][seen_paths["best"]]
+    past = np.flatnonzero(path[:, 0] >= kscev.PITCH_X)
+    path = path[: past[0]] if len(past) else path
+    t = kscev.SAMPLE_TIMES[: len(path)]
+    margins = _margins(scene, path[:, :2], path[:, 2], t, ENGINE.consts)
+    return _obstacle(margins, ["O1", "O2", "O3"])[0]
+
+
+def test_shot_obstacle_is_the_contester_on_the_path_the_engine_scores():
+    # Codex round 2: a shot aimed at y = 37.06 m, z = 0.4 m was blocked by O3 at +0.2 s; the tag named O1 at -0.1 s
+    # from a ground path to the goal centre.
+    rng = np.random.default_rng(24351)
+    checked = 0
+    for _ in range(40):
+        perception, ids = _shot_perception(rng)
+        option = Option("shot:placed")
+        want = _scored_shot_obstacle(perceived_scene(perception), option)
+        if want is None:
+            continue
+        keys = [KeyLabel(0.3, 100.0, 1.0, 29.3, True)]
+        assert option_tags(perception, ids, [option], keys, ENGINE)[0].obstacle == want
+        checked += 1
+    assert checked >= 30
+
+
+def test_no_tag_reads_the_sampled_cost():
+    # Codex round 2: under identical perception, key C = -2 gave ``net_pos`` and C = 2 gave ``loss``.
+    rng = np.random.default_rng(7)
+    for seed in range(6):
+        frame = _random_frame(rng)
+        perception = perceive(frame, np.random.default_rng(seed))
+        ids = assign_ids(perception, np.random.default_rng(seed))
+        options = [Option("shot:placed"), *_options(frame)]
+        tags = []
+        for c in (-2.0, 2.0, 50.0):
+            keys = [KeyLabel(0.5, 1.0, c, 0.0, o.ball_type.startswith("shot")) for o in options]
+            tags.append(
+                [(t.obstacle, t.upside, t.downside) for t in option_tags(perception, ids, options, keys, ENGINE)]
+            )
+        assert tags[0] == tags[1] == tags[2]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_tags_read_only_the_printed_precision(seed):
+    # Two perceptions that print the same prompt get the same tags (the passer stays: the option distances read him).
+    rng = np.random.default_rng(300 + seed)
+    frame = _random_frame(rng)
+    perception = perceive(frame, np.random.default_rng(seed))
+    ids = assign_ids(perception, np.random.default_rng(seed))
+
+    def nudge(q):
+        def move(v):
+            shown = float(f"{v:.1f}")
+            return shown if shown == 0 else shown + rng.uniform(-0.04, 0.04)
+
+        return replace(q, x=move(q.x), y=move(q.y), vx=move(q.vx), vy=move(q.vy))
+
+    other = replace(perception, players=tuple(nudge(q) for q in perception.players))
+    ids_o = {n: other.players[perception.players.index(q)] for n, q in ids.items()}
+    options = _options(frame)
+    prompt_opts = [PromptOption("goal" if o.aim is None else "T1", o.aim, o.ball_type) for o in options]
+    text = render_layout(perception, prompt_opts, ids, "compact")
+    assert text == render_layout(other, prompt_opts, ids_o, "compact")
+    keys = [KeyLabel(0.5, 1.0, 1.0, 0.0, o.ball_type.startswith("shot")) for o in options]
+    tags = option_tags(perception, ids, options, keys, ENGINE)
+    tags_o = option_tags(other, ids_o, options, keys, ENGINE)
+    assert [(t.obstacle, t.upside, t.downside) for t in tags] == [(t.obstacle, t.upside, t.downside) for t in tags_o]

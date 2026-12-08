@@ -1,10 +1,11 @@
-"""The causal tags of each option (PRD §6.3): ``obstacle``, ``upside`` and ``downside``, read only from the perceived
-scene, the scene the prompt shows (shown positions and speeds; a player stands still when speeds are hidden).
+"""The causal tags of each option (PRD §6.3): ``obstacle``, ``upside`` and ``downside``, read only from the displayed
+scene: the numbers the prompt prints (shown positions, speeds and aims at their printed precision; a player stands
+still when speeds are hidden). No tag reads a sampled hidden state or the answer key.
 
-The tags name the engine's own drivers: ``obstacle`` the tightest opponent on the ball's path (the time margin behind
-``P``), ``upside`` the goal-side defenders the pass bypasses and pitch control at the arrival (the terms of ``V``), ``downside`` the players
-out of position where the ball is most likely lost (the term of ``C``), or a restart.
-"""
+The tags name the engine's own drivers: ``obstacle`` the tightest opponent on the ball's path (for a shot the 3-D path
+the engine scores, at its own aim and height), the time margin behind ``P``; ``upside`` the goal-side defenders the
+pass bypasses and pitch control at the arrival (the terms of ``V``); ``downside`` the players out of position where
+the ball is most likely lost (the term of ``C``), a restart, or a shot whose displayed-scene ``C`` is below 0."""
 
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ import numpy as np
 from halo_sport.decision import DEFENDERS, KeyLabel, Perception, SeenPlayer, scene_from_noise
 from halo_sport.kscev import (
     BALL_TYPES,
-    GOAL_Y,
     PASS_SAMPLES,
     PITCH_X,
     SAMPLE_TIMES,
@@ -28,6 +28,7 @@ from halo_sport.kscev import (
     defender_can_play,
     evaluate_passes,
     goal_side_targets,
+    launch_table,
     pick_launch,
     pitch_control_disc,
     reach_time,
@@ -38,8 +39,6 @@ from halo_sport.kscev import (
 CLEAR_MARGIN = 1.0  # s: no listed opponent reaches the path within this margin (DEFAULT)
 OPEN_CONTROL = 0.70  # pitch control at the arrival for ``open`` (DEFAULT)
 THREAT_X = 70.0  # m: a loss short of the final third exposes the players out of position (DEFAULT)
-SHOT_AIM = np.array([PITCH_X, GOAL_Y])
-SHOT_SPEED = 25.0  # m/s: lane speed of a shot the engine finds no launch for (DEFAULT)
 
 
 @dataclass(frozen=True)
@@ -165,51 +164,87 @@ def pass_tags(scene: Scene, option: Option, names: list[str], consts: EngineCons
                       (float(loss[0]), float(loss[1])))  # fmt: skip
 
 
-def shot_lane(scene: Scene, speed: float) -> tuple[np.ndarray, np.ndarray]:
-    """The shot lane: the straight line from the ball to the goal centre, sampled every ``DT_SAMPLE``, and the time
-    the ball reaches each point at ``speed``."""
-    origin = scene.ball.astype(float)
-    dist = float(np.hypot(*(SHOT_AIM - origin)))
-    t = SAMPLE_TIMES[dist / speed >= SAMPLE_TIMES]
-    t = np.append(t, dist / speed) if t[-1] < dist / speed else t
-    xy = origin + (SHOT_AIM - origin) * (t * speed / max(dist, 1e-9))[:, None]
-    return xy, t
+def shot_path(scene: Scene, option: Option, engine) -> np.ndarray | None:
+    """The nominal path ``(n, 3)`` of the shot the engine scores for ``option`` on ``scene``, up to the goal line: the
+    aim ``(y, z)`` and launch ``(speed, angle)`` of ``Engine._shot_spread``, re-placed by ``Engine._shot_paths``.
+    ``None`` when no launch reaches an aim."""
+    ball = BALL_TYPES[option.ball_type]
+    spread = engine._shot_spread(scene, option, ball)
+    if spread is None:
+        return None
+    _, rows, paths = engine._shot_paths(ball, scene.ball.astype(float), [spread.shot.aim])
+    grid, _ = launch_table(ball.name, engine.consts)
+    match = [k for k, r in enumerate(rows) if tuple(map(float, grid[int(r)])) == spread.launch]
+    if len(match) != 1:
+        raise ValueError(f"{len(match)} launches of {option} match the engine's chosen launch {spread.launch}")
+    path = paths[match[0]]
+    past = np.flatnonzero(path[:, 0] >= PITCH_X)
+    return path[: past[0]] if len(past) else path
 
 
-def shot_tags(scene: Scene, key: KeyLabel, speed: float | None, fail_modes: dict | None, names: list[str],
-              consts: EngineConstants) -> OptionTags:  # fmt: skip
-    """Tags of a shot: the tightest blocker or the goalkeeper on the lane; ``net_pos`` when the printed ``C`` is
-    below 0; ``dead`` when at least half the failure is a miss off target (a goal kick or a corner)."""
-    xy, t = shot_lane(scene, speed or SHOT_SPEED)
-    obstacle, blocker, margin = _obstacle(_margins(scene, xy, np.zeros(len(xy)), t, consts), names)
-    fail = sum(fail_modes.values()) if fail_modes else 0.0
-    if round(key.c, 1) < 0:
+def shot_tags(scene: Scene, option: Option, label, names: list[str], engine) -> OptionTags:
+    """Tags of a shot on the perceived ``scene``: the tightest contester on the 3-D path the engine scores (its own
+    aim and height, ``shot_path``); ``net_pos`` when that scene's ``C`` is below 0; ``dead`` when at least half the
+    failure is a miss off target (a goal kick or a corner). ``label`` is the engine label of ``option`` on ``scene``,
+    so no tag reads a sampled hidden state or the answer key."""
+    path = shot_path(scene, option, engine)
+    if path is None:
+        return OptionTags("clear", "direct_win", "loss")
+    t = SAMPLE_TIMES[: len(path)]
+    obstacle, blocker, margin = _obstacle(_margins(scene, path[:, :2], path[:, 2], t, engine.consts), names)
+    modes = label.fail_modes or {}
+    fail = sum(modes.values())
+    if label.c < 0:
         downside = "net_pos"
-    elif fail_modes and fail > 0 and fail_modes["off_target"] >= 0.5 * fail:
+    elif fail > 0 and modes["off_target"] >= 0.5 * fail:
         downside = "dead"
     else:
         downside = "loss"
     return OptionTags(obstacle, "direct_win", downside, blocker, margin)
 
 
+def shown(x: float) -> float:
+    """``x`` as the prompt prints it (``decision._num``: one decimal)."""
+    return float(f"{x:.1f}")
+
+
+def displayed_perception(perception: Perception) -> Perception:
+    """``perception`` with every position and velocity at the precision the prompt prints, so the tags are a function
+    of the prompt text alone."""
+
+    def cut(q: SeenPlayer) -> SeenPlayer:
+        return replace(q, x=shown(q.x), y=shown(q.y), vx=shown(q.vx), vy=shown(q.vy))
+
+    return replace(perception, you=cut(perception.you), players=tuple(cut(q) for q in perception.players))
+
+
+def displayed_option(option: Option) -> Option:
+    """``option`` with the aim the prompt prints (a shot shows none: the engine picks its aim in the goal mouth)."""
+    if option.aim is None or BALL_TYPES[option.ball_type].is_shot:
+        return option
+    return replace(option, aim=(shown(option.aim[0]), shown(option.aim[1])))
+
+
 def option_tags(
     perception: Perception,
     ids: dict[str, SeenPlayer],
     options: list[Option],
-    keys: list[KeyLabel],
+    keys: list[KeyLabel] | None,
     engine,
     offside: bool = True,
 ) -> list[OptionTags]:
-    """The tags of every option, from the perceived scene only; ``keys`` (the answer key) give the printed ``C``."""
-    scene = perceived_scene(perception, offside)
-    names = defender_ids(perception, ids)
-    consts = engine.consts
-    labels = engine.label(scene, options)
+    """The tags of every option, from the displayed scene only (``displayed_perception`` and ``displayed_option``:
+    the numbers the prompt prints). ``keys`` is not read: no tag depends on the sampled hidden states."""
+    del keys
+    shown_view = displayed_perception(perception)
+    scene = perceived_scene(shown_view, offside)
+    names = defender_ids(shown_view, {n: shown_view.players[perception.players.index(p)] for n, p in ids.items()})
+    shown_options = [displayed_option(o) for o in options]
+    labels = engine.label(scene, shown_options)
     out = []
-    for option, key, label in zip(options, keys, labels, strict=True):
+    for option, label in zip(shown_options, labels, strict=True):
         if BALL_TYPES[option.ball_type].is_shot:
-            speed = None if label.launch is None else label.launch[0]
-            out.append(shot_tags(scene, key, speed, label.fail_modes, names, consts))
+            out.append(shot_tags(scene, option, label, names, engine))
         else:
-            out.append(pass_tags(scene, option, names, consts))
+            out.append(pass_tags(scene, option, names, engine.consts))
     return out
