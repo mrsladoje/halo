@@ -228,6 +228,7 @@ def _job(args) -> dict:
         "dropped": reason,
         "dist": _distance(d.perception.you.x, d.perception.you.y),
         "shot_best": bool(d.keys[best].is_shot),
+        "best": best,
     }
 
 

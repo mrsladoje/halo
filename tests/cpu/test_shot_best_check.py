@@ -174,5 +174,6 @@ def test_a_job_out_of_range_is_not_labelled_and_a_kept_one_reads_the_generator(m
     monkeypatch.setattr(sb.tag_verifier, "verify_written", lambda p, t: [])
     got = sb._job((m, 7))
     assert got["offered"] and got["dropped"] is None and got["shot_best"] and math.isclose(got["dist"], 21.0)
+    assert got["best"] == 1
     monkeypatch.setattr(sb.tag_verifier, "verify_written", lambda p, t: ["mismatch"])
     assert sb._job((m, 7))["dropped"] == sb.gd.VERIFIER
