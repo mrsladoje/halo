@@ -95,7 +95,10 @@ class AuditFields:
 
 @dataclass(frozen=True)
 class ParsedAnswer:
-    """A valid answer in option order (ID 1 first): estimates, tags, the audit line, and the chosen ID."""
+    """A valid answer in option order (ID 1 first): estimates, tags, the audit line, and the chosen ID.
+
+    ``estimates`` hold the exact written decimals as Fractions; ``score`` reads floats for the smooth parts.
+    """
 
     estimates: tuple[OptionEstimate, ...]
     tags: tuple[OptionTags, ...]
@@ -158,9 +161,10 @@ def signed_log(x: float) -> float:
     return math.copysign(math.log1p(abs(x)), x)
 
 
-def _exact(x: float) -> Fraction:
-    # The shortest repr of a parsed or rounded float is the decimal that was written, so the audit is exact on it.
-    return Fraction(repr(float(x)))
+def _exact(x: float | Fraction) -> Fraction:
+    # A Fraction is already exact (a parsed answer keeps its written decimals). The shortest repr of a rounded float
+    # is the decimal that was printed, so the audit is exact on it.
+    return x if isinstance(x, Fraction) else Fraction(repr(float(x)))
 
 
 def _two_decimals(x: Fraction) -> str:
@@ -169,7 +173,11 @@ def _two_decimals(x: Fraction) -> str:
 
 
 def audit_fields(estimates: Sequence[OptionEstimate]) -> AuditFields:
-    """The pot-odds audit line of PRD §6.3 for ``estimates`` in option order, computed exactly on their decimals."""
+    """The pot-odds audit line of PRD §6.3 for ``estimates`` in option order, computed exactly on their decimals.
+
+    The fields may be floats (printed values) or Fractions (the written decimals of a parsed answer, so two written
+    numbers that differ only past float precision still order as written).
+    """
     k = len(estimates)
     if k < 2:
         raise ValueError(f"an audit needs at least 2 options, got {k}")
@@ -187,7 +195,7 @@ def audit_fields(estimates: Sequence[OptionEstimate]) -> AuditFields:
     else:
         p_star = (ev_s + c_r) / (v_r + c_r)
         p_break, chal = _two_decimals(p_star), ev_r > ev_s
-    return AuditFields(s + 1, r + 1, estimates[r].p, p_break, "chal" if chal else "safe", p_star)
+    return AuditFields(s + 1, r + 1, float(estimates[r].p), p_break, "chal" if chal else "safe", p_star)
 
 
 def _obstacle(tag: str, listed_ids: frozenset[str] | None) -> tuple[str, str, float] | None:
@@ -237,6 +245,19 @@ def _finite(text: str) -> float:
     return x
 
 
+def _decimal(text: str) -> Fraction:
+    """The exact value of a written finite number. Past 400 mantissa characters or a 5-digit exponent, the float's
+    own decimal stands in: those digits are beyond any float, and an exact 10 ** exponent would not finish."""
+    x = _finite(text)
+    mantissa, _, exponent = text.lower().partition("e")
+    if len(mantissa) > 400 or len(exponent) > 5:
+        return _exact(x)
+    try:
+        return Fraction(text)
+    except ValueError:
+        return _exact(x)
+
+
 def _parse_audit(line: str, k: int) -> AuditFields:
     match = _AUDIT_LINE.match(line)
     if match is None:
@@ -246,7 +267,7 @@ def _parse_audit(line: str, k: int) -> AuditFields:
         raise InvalidAnswer(f"audit names safe={safe} chal={chal}, not two different listed IDs")
     p = _finite(match.group(3))
     p_break = match.group(4)
-    p_star = None if p_break == ABOVE_ONE else _exact(_finite(p_break))
+    p_star = None if p_break == ABOVE_ONE else _decimal(p_break)
     if not 0.0 <= p <= 1.0 or (p_star is not None and not 0 <= p_star <= 1):
         raise InvalidAnswer("audit probability outside [0, 1]")
     return AuditFields(safe, chal, p, p_break, match.group(5), p_star)
@@ -294,13 +315,13 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
             raise InvalidAnswer(f"invalid upside tag {tags.upside!r}")
         if _downside(tags.downside) is None:
             raise InvalidAnswer(f"invalid downside tag {tags.downside!r}")
-        p, v, c, ev = (_finite(match.group(i)) for i in range(5, 9))
-        if not 0.0 <= p <= 1.0:
-            raise InvalidAnswer(f"probability {p} outside [0, 1]")
-        if v < 0.0:
-            raise InvalidAnswer(f"negative value {v}")
-        if c < 0.0 and not truth[option_id - 1].is_shot:
-            raise InvalidAnswer(f"negative cost {c} on a pass")
+        p, v, c, ev = (_decimal(match.group(i)) for i in range(5, 9))
+        if not 0 <= p <= 1:
+            raise InvalidAnswer(f"probability {match.group(5)} outside [0, 1]")
+        if v < 0:
+            raise InvalidAnswer(f"negative value {match.group(6)}")
+        if c < 0 and not truth[option_id - 1].is_shot:
+            raise InvalidAnswer(f"negative cost {match.group(7)} on a pass")
         by_id[option_id] = (OptionEstimate(p, v, c, ev), tags)
     choice = _id(choice_match.group(1))
     if choice not in by_id:
@@ -388,7 +409,8 @@ def score(
 
 def _graded(answer: ParsedAnswer, truth: Sequence[OptionTruth], config: RewardConfig) -> RewardBreakdown:
     k = len(truth)
-    est = answer.estimates
+    exact = answer.estimates
+    est = [OptionEstimate(float(e.p), float(e.v), float(e.c), float(e.ev)) for e in exact]
     choice_index = answer.choice - 1
     evs = [o.ev for o in truth]
     spread = max(evs) - min(evs) + 1e-6
@@ -403,8 +425,8 @@ def _graded(answer: ParsedAnswer, truth: Sequence[OptionTruth], config: RewardCo
     r_why = sum(why_score(t, o, config.dt_scale) for t, o in zip(answer.tags, truth, strict=True)) / k
     tol = max(config.arith_floor, config.arith_rel * spread)
     arith = sum(min(1.0, max(0.0, 1.0 - (abs(e.ev - (e.p * e.v - (1 - e.p) * e.c)) - tol) / (2 * tol))) for e in est)
-    r_arith = float(est[choice_index].ev == max(e.ev for e in est)) * arith / k
-    r_audit = audit_score(answer.audit, est, answer.choice)
+    r_arith = float(exact[choice_index].ev == max(e.ev for e in exact)) * arith / k
+    r_audit = audit_score(answer.audit, exact, answer.choice)
 
     w = config.weights
     reward = w.choice * r_choice + w.p * r_p + w.vc * r_vc + w.why * r_why + w.arith * r_arith + w.audit * r_audit

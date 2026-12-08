@@ -305,6 +305,23 @@ def test_p_break_edge_words_and_zero_tolerance(case, p_break, right):
     assert audit_score(written, estimates, own.pick) == (1.0 if right else 0.75)
 
 
+def test_long_decimals_keep_their_written_order():
+    # both p are accepted decimals; the second is larger at the 17th place, so it is S, as an exact verifier says
+    truth = [OptionTruth(0.8, 10.0, 2.0, 7.6), OptionTruth(0.6, 7.0, 2.0, 3.4)]
+    lines = ["1 clear low loss 0.80000000000000001 10.0 2.0 7.60", "2 clear low loss 0.80000000000000002 7.0 2.0 5.20"]
+    text = _block(*lines, "audit safe=2 chal=1 p=0.80 p_break=0.60 verdict=chal", "choice 1")
+    result = score(text, truth)
+    assert result.valid, result.reason
+    assert result.r_audit == 1.0
+    tie = _block(lines[0], lines[1].replace("0.80000000000000002", "0.80000000000000001"),
+                 "audit safe=1 chal=2 p=0.80 p_break=>1.00 verdict=safe", "choice 1")  # fmt: skip
+    assert audit_fields(
+        [OptionEstimate(Fraction("0.80000000000000001"), 10, 2, Fraction("7.6")),
+         OptionEstimate(Fraction("0.80000000000000002"), 7, 2, Fraction("5.2"))]
+    ).safe == 2  # fmt: skip
+    assert score(tie, truth).r_audit == 1.0
+
+
 def test_audit_quarters():
     estimates = AUDIT_CASES["normal chal"][0]
     own = audit_fields(estimates)
