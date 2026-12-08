@@ -19,7 +19,7 @@ from halo_sport.jobs.replay_syntax import leaks, scaled
 
 REPLAY = Path(os.environ.get("REPLAY_DIR", "/Users/admin/Projects/white/data/replay"))
 CORPUS = Path(
-    os.environ.get("REPLAY_CORPUS", "/Users/admin/Projects/white/data/corpus/corpus-bb2bd150/optionB/rows.jsonl")
+    os.environ.get("REPLAY_CORPUS", "/Users/admin/Projects/white/data/corpus/corpus-bb2bd150/optionB-v4/rows.jsonl")
 )
 PROBE = Path(os.environ.get("REPLAY_PROBE", "/Users/admin/Projects/white/data/gate1d/bb2bd150/probe.jsonl"))
 OPTION_LINE = re.compile(r"^\s*\d+\s+(clear|rule_block|[OT]\d+:[+-]?[\d.]+s)\s", re.M)

@@ -17,8 +17,10 @@ LEAK_PATTERNS = [
     r"\b(high|exposed):\d",
     r"\b[OT]\d+:[+-]?\d",
     r"\b(direct_win|net_pos|rule_block)\b",
-    r"\bid obstacle upside downside\b",
+    r"\bid (target )?obstacle upside downside\b",
     r"^\s*\d+\s+(clear|rule_block|[OT]\d+:[+-]?[\d.]+s)\s+\S+\s+\S+\s+[\d.-]+",
+    r"^\s*\d+\s+\S+\s+(clear|rule_block|[OT]\d+:[+-]?[\d.]+s)\s+\S+\s+\S+\s+[\d.-]+",
+    r"\bratio=[+-]?\d+\.\d\d/[+-]?\d+\.\d\d\b",
 ]
 LEAK_RE = re.compile("|".join(f"(?:{p})" for p in LEAK_PATTERNS), re.IGNORECASE | re.MULTILINE)
 

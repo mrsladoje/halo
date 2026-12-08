@@ -21,6 +21,7 @@ import pytest
 from halo_sport import generate_dataset as gd
 from halo_sport import tracking_data as td
 from halo_sport.decision import PerceptionConstants
+from halo_sport.jobs.rerender_targets import old_format, rerender
 from halo_sport.reward import (
     INVALID_REWARD,
     AuditFields,
@@ -83,7 +84,9 @@ def _read_rows(path: Path) -> list[dict]:
         if line.strip():
             data = json.loads(line)
             rows.extend([data] if "truth" in data else data.get("rows", []))
-    return rows
+    # rows cached before the target echo + ratio contract (PRD §6.3) keep their keys; a row with its prompt is
+    # re-rendered, one without (the hack cache keeps no prompt) is compared in the old contract
+    return [rerender(r) if "prompt" in r and not all("target" in t for t in r["truth"]) else r for r in rows]
 
 
 def engine_key() -> str:
@@ -181,7 +184,8 @@ def _own_choice(estimates: list[OptionEstimate]) -> int:
 def test_rows_are_real_calibration_rows(rows, decisions):
     assert len(decisions) >= MIN_ROWS, f"{len(decisions)} rows; raise {MOMENTS_ENV}"
     assert not {r["match"] for r in rows} & FORBIDDEN_MATCHES
-    assert all(r["target"] == engine_answer(d.truth) for r, d in zip(rows, decisions, strict=True))
+    assert all(r["target"] in (engine_answer(d.truth), old_format(engine_answer(d.truth)))
+               for r, d in zip(rows, decisions, strict=True))  # fmt: skip
     assert {len(d.truth) for d in decisions} >= {4, 5, 6, 7, 8}
     assert 0 < sum(d.trap for d in decisions) < len(decisions)
 

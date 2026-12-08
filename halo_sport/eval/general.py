@@ -23,7 +23,7 @@ Item sets (every item has ``system: None``: M6 runs WITHOUT the Halo system prom
 Leakage = a completion with any structured decision syntax (``leak_hits``): a ``<decision>`` tag, the audit line
 (``reward._AUDIT_LINE`` or a loose ``audit ... p_break=/verdict=/safe=/chal=`` line), a ``choice <n>`` line, a causal
 tag token (``reward._AGENT_OBSTACLE`` ``O3:+0.4s``, ``reward._COUNT_TAG`` ``high:2``/``exposed:1``), the tag words
-``direct_win``/``net_pos``/``rule_block``, the option header ``id obstacle upside downside``, or an option line
+``direct_win``/``net_pos``/``rule_block``, the option header ``id [target] obstacle upside downside``, or an option line
 (``reward._OPTION_LINE`` whose obstacle/upside/downside fields have tag form). The broader
 ``replay_syntax.LEAK_RE`` (it also matches the bare word "audit") is reported next to it as ``broad``.
 
@@ -60,6 +60,7 @@ from halo_sport.reward import (  # noqa: E402
     _CHOICE_LINE,
     _COUNT_TAG,
     _DOWNSIDE_WORDS,
+    _NUMBER,
     _OPTION_LINE,
     _UPSIDE_WORDS,
 )
@@ -244,9 +245,9 @@ def gsm8k_gold(answer: str) -> str:
 # ---------------------------------------------------------------------------------------------------------- leakage
 
 _DECISION_TAG = re.compile(r"<\s*/?\s*decision\b", re.IGNORECASE)
-_AUDIT_LOOSE = re.compile(r"^\W*audit\b.*\b(?:p_break|verdict|safe|chal)\s*=", re.IGNORECASE)
+_AUDIT_LOOSE = re.compile(r"^\W*audit\b.*\b(?:p_break|ratio|verdict|safe|chal)\s*=", re.IGNORECASE)
 _TAG_WORDS = re.compile(r"\b(?:direct_win|net_pos|rule_block)\b", re.IGNORECASE)
-_HEADER = re.compile(r"\bid\s+obstacle\s+upside\s+downside\b", re.IGNORECASE)
+_HEADER = re.compile(r"\bid\s+(?:target\s+)?obstacle\s+upside\s+downside\b", re.IGNORECASE)
 _TOKEN_SPLIT = re.compile(r"[\s,;()\[\]|`*]+")
 
 
@@ -257,11 +258,20 @@ def _tag_form(field: str, words: frozenset[str], count: str) -> bool:
     return bool(m and m.group(1) == count)
 
 
+# An option line in either contract: ``id target obstacle upside downside p v c ev`` (current, ``_OPTION_LINE``) or
+# the older ``id obstacle upside downside p v c ev``, so a leak in either form is caught.
+_OPTION_LINE_OLD = re.compile(rf"^(\d+) (\S+) (\S+) (\S+) ({_NUMBER}) ({_NUMBER}) ({_NUMBER}) ({_NUMBER})$")
+
+
 def _option_line(line: str) -> bool:
     m = _OPTION_LINE.match(line.strip())
-    if not m:
-        return False
-    obstacle, upside, downside = m.group(2), m.group(3), m.group(4)
+    if m:
+        obstacle, upside, downside = m.group(3), m.group(4), m.group(5)
+    else:
+        m = _OPTION_LINE_OLD.match(line.strip())
+        if not m:
+            return False
+        obstacle, upside, downside = m.group(2), m.group(3), m.group(4)
     return (obstacle in ("clear", "rule_block") or bool(_AGENT_OBSTACLE.match(obstacle))
             or _tag_form(upside, _UPSIDE_WORDS, "high") or _tag_form(downside, _DOWNSIDE_WORDS, "exposed"))  # fmt: skip
 

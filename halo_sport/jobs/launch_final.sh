@@ -72,7 +72,7 @@ SFT_REPO=$NS/halo-final-$CAND-sft${SFT_TAG:+-$SFT_TAG}-$ENG8
 EPOCHS=${EPOCHS:-1}
 # SFT_CFG: the SFT config (default the final one; SFT v3: halo_sport/jobs/sft_v3_gemma4.yaml with SFT_TAG=v3 EPOCHS=2).
 SFT_CFG=${SFT_CFG:-halo_sport/jobs/sft_final_$CAND.yaml}
-[ -f "$SFT_CFG" ] || { echo "no SFT config $SFT_CFG" >&2; exit 2; }
+case "$STAGE" in sft|all) [ -f "$SFT_CFG" ] || { echo "no SFT config $SFT_CFG" >&2; exit 2; } ;; esac
 # ARM=choice: the choice-only reward arm (PRD §6.4 reward comparison, analysis_plan P1): same sealed SFT model, pool,
 # seed and STEPS as the full arm; only environment_kwargs.choice_only differs; its own adapter repo.
 ARM=${ARM:-full}

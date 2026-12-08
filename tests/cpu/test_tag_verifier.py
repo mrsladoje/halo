@@ -69,7 +69,7 @@ def test_a_replaced_prompt_disagrees(rows):
 def test_moving_the_blocker_in_the_prompt_disagrees(rows):
     # The verifier reads the printed positions: the named blocker moved 30 m away in the prompt text no longer fits.
     for _, row in rows:
-        m = re.search(r"^\d+ (O\d+):", row["target"], re.M)
+        m = re.search(r"^\d+ \S+ (O\d+):", row["target"], re.M)
         if m is None or row["layout"] != "compact":
             continue
         who = m.group(1)
@@ -89,11 +89,26 @@ def test_a_wrong_tag_and_a_wrong_blocker_disagree(rows):
     bad = row["target"].replace(d.tags[0].upside, "bad", 1)
     assert any("upside" in e for e in verify_written(row["prompt"], bad))
     lines = row["target"].splitlines()
-    k = next(i for i, line in enumerate(lines) if re.match(r"^\d+ O\d+:", line))
-    who = lines[k].split(" ")[1].split(":")[0]
+    k = next(i for i, line in enumerate(lines) if re.match(r"^\d+ \S+ O\d+:", line))
+    who = lines[k].split(" ")[2].split(":")[0]
     other = next(n for n in sorted(d.ids) if n.startswith("O") and n != who)
     lines[k] = lines[k].replace(who + ":", other + ":", 1)
     assert any("obstacle" in e for e in verify_written(row["prompt"], "\n".join(lines)))
+
+
+def test_a_wrong_target_or_ratio_disagrees(rows):
+    # PRD §6.3: each option line echoes its option's target word; the audit writes the exact pot-odds ratio
+    _, row = rows[0]
+    lines = row["target"].splitlines()
+    first, second = lines[1].split(" "), lines[2].split(" ")
+    swapped = [lines[0], " ".join([first[0], second[1], *first[2:]]), *lines[2:]]
+    if first[1] != second[1]:
+        assert any(e.startswith("option 1: target expected") for e in verify_written(row["prompt"], "\n".join(swapped)))
+    num, den = re.search(r"ratio=(\S+)/(\S+) ", row["target"]).groups()
+    for bad in (f"ratio={num}/{den}0 ", f"ratio=-{num}/{den} ", f"ratio={den}/{num} "):
+        out = verify_written(row["prompt"], row["target"].replace(f"ratio={num}/{den} ", bad))
+        assert out, bad
+    assert verify_written(row["prompt"], row["target"].replace(f" ratio={num}/{den}", ""))  # no ratio: unparseable
 
 
 def test_a_wrong_audit_or_choice_disagrees(rows):

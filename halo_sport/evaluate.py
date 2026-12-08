@@ -36,13 +36,14 @@ import sys
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from halo_sport.env import answer_key
 from halo_sport.jobs.replay_syntax import leaks  # noqa: F401 (re-exported)
-from halo_sport.reward import best_index, parse_answer, score
+from halo_sport.reward import best_index, option_targets, parse_answer, score
 
 # Standard library + numpy only, so the vLLM image imports this module (tracking_data and shortcut_rules pull the
 # engine). tests/test_evaluate.py checks these against tracking_data.SC_DEVELOPMENT / SC_HELD_OUT and
@@ -92,15 +93,23 @@ def load_decisions(path: Path | str, allow: Sequence[str] = DEVELOPMENT_MATCHES)
 
 
 def truth_of(row: Mapping):
+    """The answer key of one row. A key stored without option targets (rows written before the target echo, PRD §6.3)
+    takes them from the row's own prompt, so every football row checks the echoed ``target`` on each option line."""
     if "truth" not in row:  # a probe or GRPO row: the answer key is one JSON cell
-        return answer_key(row["answer"])
-    truth = row["truth"]
-    listed = row["listed_ids"]
-    if isinstance(truth, str):
-        truth = json.loads(truth)
-    if isinstance(listed, str):
-        listed = json.loads(listed)
-    return answer_key({"truth": truth, "listed_ids": listed})
+        truth, listed = answer_key(row["answer"])
+    else:
+        key, listed = row["truth"], row["listed_ids"]
+        if isinstance(key, str):
+            key = json.loads(key)
+        if isinstance(listed, str):
+            listed = json.loads(listed)
+        truth, listed = answer_key({"truth": key, "listed_ids": listed})
+    if row.get("prompt") and "\nOPTIONS\n" in row["prompt"] and not all(o.target for o in truth):
+        targets = option_targets(row["prompt"])  # a prompt without the option table (Task 1C factored) keeps none
+        if len(targets) != len(truth):
+            raise ValueError(f"row {row.get('id')}: {len(targets)} prompt options for {len(truth)} key options")
+        truth = [o if o.target else replace(o, target=t) for o, t in zip(truth, targets, strict=True)]
+    return truth, listed
 
 
 def slices_of(row: Mapping) -> list[str]:

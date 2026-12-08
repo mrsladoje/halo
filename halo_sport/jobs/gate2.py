@@ -66,6 +66,8 @@ STRICT_LEAK = re.compile(
             r"\b(high|exposed):\d+\b",
             r"\b(direct_win|net_pos|rule_block)\b",
             r"^\s*\d+\s+(clear|rule_block|[OT]\d+:[+-]?[\d.]+s)\s+\S+\s+\S+\s+[\d.-]+",
+            r"^\s*\d+\s+\S+\s+(clear|rule_block|[OT]\d+:[+-]?[\d.]+s)\s+\S+\s+\S+\s+[\d.-]+",
+            r"\bratio\s*=\s*[+-]?\d+(?:\.\d+)?\s*/\s*[+-]?\d+(?:\.\d+)?\s+p_break\b",
             r"^\s*choice\s+\d+\s*$",
         )
     ),

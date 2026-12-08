@@ -49,10 +49,10 @@ def _perturbed(rng: random.Random) -> str:
     out = []
     for line in lines:
         parts = line.split(" ")
-        if len(parts) == 8 and parts[0].isdigit():
-            p = min(1.0, max(0.0, float(parts[4]) + rng.uniform(-0.2, 0.2)))
-            v, c = float(parts[5]) * rng.uniform(0.7, 1.3), float(parts[6]) * rng.uniform(0.7, 1.3)
-            parts[4:8] = [f"{p:.2f}", f"{v:.1f}", f"{c:.1f}", f"{p * v - (1 - p) * c:.2f}"]
+        if len(parts) == 9 and parts[0].isdigit():
+            p = min(1.0, max(0.0, float(parts[5]) + rng.uniform(-0.2, 0.2)))
+            v, c = float(parts[6]) * rng.uniform(0.7, 1.3), float(parts[7]) * rng.uniform(0.7, 1.3)
+            parts[5:9] = [f"{p:.2f}", f"{v:.1f}", f"{c:.1f}", f"{p * v - (1 - p) * c:.2f}"]
             line = " ".join(parts)
         elif line.startswith("choice") and rng.random() < 0.4:
             line = f"choice {rng.randint(1, len(TRUTH))}"

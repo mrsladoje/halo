@@ -12,6 +12,7 @@ from halo_sport import evaluate as ev
 from halo_sport import generate_dataset as gd
 from halo_sport import tracking_data as td
 from halo_sport.jobs import gate2
+from halo_sport.jobs.rerender_targets import rerender
 from halo_sport.reward import engine_answer
 from halo_sport.shortcut_rules import option_skill
 
@@ -48,6 +49,8 @@ def test_probe_targets_all_grade_valid():
         truth, _ = ev.truth_of(r)
         src = targets.get(r["id"])
         assert src is None or src["prompt"] == r["prompt"]
+        if src is not None and not all("target" in t for t in src["truth"]):
+            src = rerender(src)  # a corpus written before the target echo + ratio contract (PRD §6.3)
         for text in filter(None, (src and src["target"], engine_answer(truth))):
             g = ev.grade(r, text, "stop")
             assert g["valid"], (r["id"], g["reason"])

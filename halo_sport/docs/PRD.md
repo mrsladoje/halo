@@ -580,26 +580,28 @@ Choose the best option.
 
 **Output**
 
-- A fixed one-line system prompt turns the format on: `Answer in decision format: one line per option (id obstacle upside downside p v c ev), then the audit line, then the choice.` It states the format only: no persona and no definitions. Without it, the model answers normally. The skill itself lives in the weights; the system prompt only selects the output format that the reward can parse.
+- A fixed one-line system prompt turns the format on: `Answer in decision format: one line per option (id target obstacle upside downside p v c ev), then the audit line, then the choice.` It states the format only: no persona and no definitions. Without it, the model answers normally. The skill itself lives in the weights; the system prompt only selects the output format that the reward can parse.
 - Under that prompt the model writes one block, in plain lines:
 
 ```
 <decision>
-1 clear low loss 0.89 4.2 1.1 3.62
-2 O3:+0.2s high:3 exposed:2 0.48 19.5 3.4 7.59
-3 rule_block open loss 0.00 12.0 2.0 -2.00
-4 O7:-0.1s direct_win net_pos 0.06 100.0 -1.0 6.94
-audit safe=1 chal=2 p=0.48 p_break=0.31 verdict=chal
+1 T2 clear low loss 0.89 4.2 1.1 3.62
+2 ahead:T5 O3:+0.2s high:3 exposed:2 0.48 19.5 3.4 7.59
+3 space:box rule_block open loss 0.00 12.0 2.0 -2.00
+4 goal O7:-0.1s direct_win net_pos 0.06 100.0 -1.0 6.94
+audit safe=1 chal=2 p=0.48 ratio=7.02/22.90 p_break=0.31 verdict=chal
 choice 2
 </decision>
 ```
 
-- Each line holds 3 compact, engine-verifiable structured causal tags ("the why") immediately before the model's own numeric estimates `p` (chance it works), `v` (value if it works), `c` (cost if it fails), and `ev`. The tag words are domain-neutral, so the same format applies to every sport and to non-sport decisions (§6.5, M10); only the agent IDs and the rule named by `rule_block` come from the domain. Then comes one audit line, and the choice comes last.
+- Each line starts with the option ID and then echoes that option's `target` word, exactly as the prompt's `OPTIONS` table writes it (`T4`, `ahead:T4`, `goal`, `space:box` in football; `D1` in a drone task, `fold` or `call:A` in poker). The echo anchors each line to its own option before any tag or number is written, so the line cannot silently copy another option's line. The word is domain-neutral: it is whatever the domain's option table names.
+- After the target, each line holds 3 compact, engine-verifiable structured causal tags ("the why") immediately before the model's own numeric estimates `p` (chance it works), `v` (value if it works), `c` (cost if it fails), and `ev`. The tag words are domain-neutral, so the same format applies to every sport and to non-sport decisions (§6.5, M10); only the agent IDs and the rule named by `rule_block` come from the domain. Then comes one audit line, and the choice comes last.
   - **`obstacle`** (`P` bottleneck): `rule_block` (the stated rules forbid the action; in football, the receiver is offside while offside applies), `clear` (when no listed opponent reaches the ball or shot path within a 1.0 s margin, DEFAULT), or `<agent_id>:<dt>s` (e.g., `O4:+0.2s`, `O11:-0.1s`), naming the tightest perceived lane/block/save contester among agents listed in the prompt and the signed perceived arrival-time margin `t_agent − t_ball` rounded to 0.1 s (positive = ball/receiver beats the contester; negative = the contester arrives first).
   - **`upside`** (`V` driver): `direct_win` (the action itself can score or end the task, e.g. a shot on goal), `high:<n>` (pass bypassing `n ≥ 1` perceived outfield defenders: between the ball and the arrival along the pitch at the kick, and unable to get goal-side of the arrival by the arrival time; a back or square pass bypasses nobody), `open` (pass into open arrival space with perceived `PC_att ≥ 0.70`, DEFAULT, and `DB = 0`), or `low` (retention/recycle pass).
   - **`downside`** (`C` driver): `net_pos` (a failure that still has net positive value, `C < 0`, e.g. corner or rebound upside after a shot), `exposed:<n>` (failure exposing `n ≥ 1` perceived teammates out of position, `OOP` rounded to integer, in a threatening zone), `loss` (ordinary failure with `C ≥ 0`), or `dead` (failure ending primarily in a restart, e.g. a free kick, goal kick, or out-of-play restart, with `C ≥ 0`).
   - **Strict perception boundary:** every causal tag is derived strictly from the perceived state shown in the prompt (listed players and shown kinematics only; stationary kinematics when speeds are `?`). Unlisted behind-the-player defenders never appear in target tags; `test_no_hidden_fact_leakage` (§6.2) enforces this on every generated row.
-- **Audit line (pot-odds break-even check).** One line after the `K` option lines (`K ≥ 2` always, §6.2): `audit safe=<S> chal=<R> p=<p_R> p_break=<p*> verdict=<chal|safe>`. In words: "the safe option is S; the best risky option is R; R works with chance p; it needs at least p_break to be worth more than S; so take R (or S)". The ratio has no unit, so the same check works in every domain.
+- **Audit line (pot-odds break-even check).** One line after the `K` option lines (`K ≥ 2` always, §6.2): `audit safe=<S> chal=<R> p=<p_R> ratio=<num>/<den> p_break=<p*> verdict=<chal|safe>`. In words: "the safe option is S; the best risky option is R; R works with chance p; it needs at least num/den = p_break to be worth more than S; so take R (or S)". The ratio has no unit, so the same check works in every domain.
+  - `ratio=<num>/<den>` writes the two sides of the break-even division before its result: `num = EV_S + C_R` and `den = V_R + C_R`, computed exactly on the option lines' printed numbers and written with 2 decimals and a sign when negative (never `-0.00`). The ratio is written on every audit line, edge cases included: `num > den` cues `p_break=>1.00`, and `num ≤ 0` cues `p_break=0.00`.
   - `S` = `argmax_a p_a` (ties: highest `ev`, then lowest ID). `R` = `argmax_{a ≠ S} ev_a` (ties: highest `v`, then lowest ID). The best option is always `S` or `R`.
   - `p_break` is the chance at which `R` ties `S`: from `p V_R − (1 − p) C_R = EV_S`, `p* = (EV_S + C_R) / (V_R + C_R)`, written with 2 decimals. Edge cases: if `V_R + C_R ≤ 1e−6`, write `>1.00` when `EV_S + C_R > 0`, else `0.00`; if `V_R ≤ EV_S` (R loses even when it always works), write `>1.00` and `verdict=safe`; if `EV_S + C_R ≤ 0` (R wins even when it always fails), write `0.00` and `verdict=chal`.
   - Otherwise `EV_R > EV_S` exactly when `p_R > p*`. `verdict=chal` when `ev_R > ev_S`, else `safe`. The `choice` line names `R` on `chal` and `S` on `safe`.
@@ -626,8 +628,8 @@ For `K` options with true `(P_a, V_a, C_a, EV_a)`, perceived-state causal tags `
   - `s_upside(a)`: `1` on exact match (`direct_win`, `open`, `low`, or `high:<n>`), `max(0, 1 − |n̂ − n| / 2)` when both are `high:<n>`, else `0`.
   - `s_downside(a)`: `1` on exact match (`net_pos`, `loss`, `dead`, or `exposed:<n>`), `max(0, 1 − |n̂ − n| / 2)` when both are `exposed:<n>`, else `0`.
 - `R_arith = [choice = argmax êv] · mean_a clip(1 − (e_a − t) / (2t), 0, 1)`, with `e_a = |êv_a − (p̂_a v̂_a − (1 − p̂_a) ĉ_a)|` and tolerance `t = max(0.15, 0.05 Δ)`: full credit within `t`, falling to 0 at `3t`. It checks the model's arithmetic on its own numbers, not on the true values.
-- `R_audit = 0.25 [S and R right] + 0.25 [p = p̂_R] + 0.25 [p_break right] + 0.25 [verdict and choice right]`, all computed from the model's own option lines, not the true values. `S` and `R` follow the definitions above on `p̂` and `êv`. `p_break` is right within ±0.05 (DEFAULT) of `p*` from the model's own `êv_S`, `v̂_R`, `ĉ_R`, and exactly right on `>1.00` and `0.00`. The verdict is right when it matches `êv_R > êv_S`, and the choice names the option the verdict picks.
-- A valid block has exactly `K` option lines, each ID from `1` to `K` exactly once, valid causal tags (`obstacle`, `upside`, `downside`) using only listed agent IDs and finite margins, one parseable `audit` line whose `safe` and `chal` name listed IDs, and one `choice` line that names one of those IDs. `R = −1` for: a block that does not parse, a missing, duplicate, or extra ID, an invalid causal tag or an `<agent_id>` not listed in the prompt, a missing or unparseable audit line, a non-finite `<dt>`, a choice that is not a listed ID, a probability outside [0, 1], a negative `v`, a negative `c` on a pass, or a non-finite number. `c` can be negative only on a shot.
+- `R_audit = 0.20 [S and R right] + 0.20 [p = p̂_R] + 0.20 [ratio right] + 0.20 [p_break right] + 0.20 [verdict and choice right]`, all computed from the model's own option lines, not the true values. `S` and `R` follow the definitions above on `p̂` and `êv`. The ratio is right when the written `num` and `den` are each within ±0.05 (DEFAULT) of `êv_S + ĉ_R` and `v̂_R + ĉ_R`. `p_break` is right within ±0.05 (DEFAULT) of `p*` from the model's own `êv_S`, `v̂_R`, `ĉ_R`, and exactly right on `>1.00` and `0.00`. The verdict is right when it matches `êv_R > êv_S`, and the choice names the option the verdict picks.
+- A valid block has exactly `K` option lines, each ID from `1` to `K` exactly once, each line echoing its own option's `target` word (checked whenever the answer key carries the option table's targets), valid causal tags (`obstacle`, `upside`, `downside`) using only listed agent IDs and finite margins, one parseable `audit` line (with its `ratio=<num>/<den>`) whose `safe` and `chal` name listed IDs, and one `choice` line that names one of those IDs. `R = −1` for: a block that does not parse, a missing, duplicate, or extra ID, a target word that is not the option's own, an invalid causal tag or an `<agent_id>` not listed in the prompt, a missing or unparseable audit line, a non-finite `<dt>`, a choice that is not a listed ID, a probability outside [0, 1], a negative `v`, a negative `c` on a pass, or a non-finite number. `c` can be negative only on a shot.
 - Every reward is checked with `math.isfinite`.
 
 **Why these parts**
@@ -690,7 +692,7 @@ The format must appear only under the system prompt. Four measures work together
 - General replay: 12% of SFT rows are general instruction rows without the system prompt (§6.4), so "no system prompt" means "answer normally".
 - Plain football rows: 1,200 SFT rows ask about a decision in plain words without the system prompt (§6.4). Their targets are prose.
 - KL penalty in GRPO (`beta: 0.02` on the environmental path, `kl_beta: 0.02` on the offline path): it keeps the trained model close to the base model.
-- Test: M6 looks for `<decision>` and structured causal-tag syntax (`high:<n>`, `exposed:<n>`, `O<j>:<dt>s`, `audit ... p_break=` lines, or `id obstacle upside downside p v c ev` lines) on 200 general prompts and 50 plain football questions. The target is 0%.
+- Test: M6 looks for `<decision>` and structured causal-tag syntax (`high:<n>`, `exposed:<n>`, `O<j>:<dt>s`, `audit ... p_break=` lines, or `id target obstacle upside downside p v c ev` lines and their older form without `target`) on 200 general prompts and 50 plain football questions. The target is 0%.
 
 **White Circle policy check (optional)**
 

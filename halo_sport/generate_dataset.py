@@ -120,8 +120,8 @@ class Decision:
     band: str
 
     def truth(self) -> list[OptionTruth]:
-        return [OptionTruth(k.p, k.v, k.c, k.ev, k.is_shot, t.obstacle, t.upside, t.downside)
-                for k, t in zip(self.keys, self.tags, strict=True)]  # fmt: skip
+        return [OptionTruth(k.p, k.v, k.c, k.ev, k.is_shot, t.obstacle, t.upside, t.downside, o.target)
+                for k, t, o in zip(self.keys, self.tags, self.prompt_options, strict=True)]  # fmt: skip
 
     @property
     def listed_ids(self) -> frozenset[str]:

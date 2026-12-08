@@ -49,8 +49,11 @@ from halo_sport.kscev import (
 )
 from halo_sport.options import AHEAD_MIN_SPEED
 
-_LINE = re.compile(r"^(\d+) (\S+) (\S+) (\S+) (-?\d+\.\d\d) (-?\d+\.\d) (-?\d+\.\d) (-?\d+\.\d\d)$")
-_AUDIT = re.compile(r"^audit safe=(\d+) chal=(\d+) p=(\d\.\d\d) p_break=(>1\.00|\d+\.\d\d) verdict=(chal|safe)$")
+_LINE = re.compile(r"^(\d+) (\S+) (\S+) (\S+) (\S+) (-?\d+\.\d\d) (-?\d+\.\d) (-?\d+\.\d) (-?\d+\.\d\d)$")
+_AUDIT = re.compile(
+    r"^audit safe=(\d+) chal=(\d+) p=(\d\.\d\d) ratio=(-?\d+\.\d\d)/(-?\d+\.\d\d) "
+    r"p_break=(>1\.00|\d+\.\d\d) verdict=(chal|safe)$"
+)
 _NUM = r"-?\d+\.\d"
 _SPEED = r"(?:[+-]\d+\.\d|\?)"
 _YOU = re.compile(rf"^YOU ({_NUM}) ({_NUM}) ({_SPEED}) ({_SPEED})( GK)?$")
@@ -484,8 +487,9 @@ def _shot_restart(tree) -> tuple[float, float]:
     return ended, failed
 
 
-def expected_audit(p, v, c, ev) -> tuple[str, str, str, str, str]:
-    """``safe chal p p_break verdict`` from the printed numbers, in exact rational arithmetic."""
+def expected_audit(p, v, c, ev) -> tuple[str, str, str, str, str, str, str]:
+    """``safe chal p num den p_break verdict`` from the printed numbers, in exact rational arithmetic; ``num/den`` is
+    the pot-odds ratio ``(ev_S + c_R) / (v_R + c_R)``, written on every row (edge cases too)."""
     p, v, c, ev = ([Fraction(x) for x in col] for col in (p, v, c, ev))
     ids = range(len(p))
     s = min(ids, key=lambda a: (-p[a], -ev[a], a))
@@ -499,7 +503,7 @@ def expected_audit(p, v, c, ev) -> tuple[str, str, str, str, str]:
         brk, verdict = "0.00", "chal"
     else:
         brk, verdict = _fmt2((ev_s + c_r) / (v_r + c_r)), ("chal" if ev_r > ev_s else "safe")
-    return str(s + 1), str(r + 1), _fmt2(p[r]), brk, verdict
+    return str(s + 1), str(r + 1), _fmt2(p[r]), _fmt2s(ev_s + c_r), _fmt2s(v_r + c_r), brk, verdict
 
 
 def _fmt2(x: Fraction) -> str:
@@ -517,16 +521,16 @@ def _fmt2s(x: Fraction) -> str:
 def _number_checks(k: int, line: tuple, is_shot: bool) -> list[str]:
     """The printed numbers of one option line: ``ev`` from ``p v c`` exactly, ``p`` in [0, 1], ``v`` and a pass's
     ``c`` not negative, and a shot's ``v`` the goal value."""
-    p, v, c, ev = (Fraction(x) for x in line[4:8])
+    p, v, c, ev = (Fraction(x) for x in line[5:9])
     out = []
-    if _fmt2s(p * v - (1 - p) * c) != line[7]:
-        out.append(f"option {k}: ev expected {_fmt2s(p * v - (1 - p) * c)} written {line[7]}")
+    if _fmt2s(p * v - (1 - p) * c) != line[8]:
+        out.append(f"option {k}: ev expected {_fmt2s(p * v - (1 - p) * c)} written {line[8]}")
     if not 0 <= p <= 1:
-        out.append(f"option {k}: p {line[4]} outside [0, 1]")
+        out.append(f"option {k}: p {line[5]} outside [0, 1]")
     if v < 0 or (c < 0 and not is_shot):
-        out.append(f"option {k}: negative v or pass c ({line[5]}, {line[6]})")
+        out.append(f"option {k}: negative v or pass c ({line[6]}, {line[7]})")
     if is_shot and v != Fraction(f"{GOAL_VALUE:.1f}"):
-        out.append(f"option {k}: shot v expected {GOAL_VALUE:.1f} written {line[5]}")
+        out.append(f"option {k}: shot v expected {GOAL_VALUE:.1f} written {line[6]}")
     return out
 
 
@@ -549,17 +553,20 @@ def verify_written(prompt_text: str, target_text: str, engine=None) -> list[str]
     except ValueError as exc:  # the second calculation cannot place the scored action: a disagreement, not a crash
         return [*out, f"unverifiable: {exc}"]
     for k, (line, option, tags) in enumerate(zip(lines, shown.options, want, strict=True), start=1):
-        for field, w, got in zip(("obstacle", "upside", "downside"), tags, line[1:4], strict=True):
+        if line[1] != shown.targets[k - 1]:
+            out.append(f"option {k}: target expected {shown.targets[k - 1]} written {line[1]}")
+        for field, w, got in zip(("obstacle", "upside", "downside"), tags, line[2:5], strict=True):
             if w != got:
                 out.append(f"option {k}: {field} expected {w} written {got}")
         out += _number_checks(k, line, BALL_TYPES[option.ball_type].is_shot)
-    cols = list(zip(*[(x[4], x[5], x[6], x[7]) for x in lines], strict=True))
+    cols = list(zip(*[(x[5], x[6], x[7], x[8]) for x in lines], strict=True))
     want_audit = expected_audit(*cols)
-    for field, w, got in zip(("safe", "chal", "p", "p_break", "verdict"), want_audit, audit, strict=True):
+    fields = ("safe", "chal", "p", "ratio_num", "ratio_den", "p_break", "verdict")
+    for field, w, got in zip(fields, want_audit, audit, strict=True):
         if w != got:
             out.append(f"audit {field} expected {w} written {got}")
-    picked = int(want_audit[1] if want_audit[4] == "chal" else want_audit[0])
-    evs = [Fraction(x[7]) for x in lines]
+    picked = int(want_audit[1] if want_audit[6] == "chal" else want_audit[0])
+    evs = [Fraction(x[8]) for x in lines]
     best = [k for k, e in enumerate(evs, start=1) if e == max(evs)]
     if choice != picked or best != [choice]:
         out.append(f"choice expected verdict {picked} and the one best ev {best} written {choice}")

@@ -1,7 +1,7 @@
 """The output contract and the reward for one decision (PRD §6.3).
 
-The model answers in one ``<decision>`` block: per option ``id obstacle upside downside p v c ev``, then the audit
-line, then ``choice id``. ``score`` parses the block strictly and returns ``R`` in [-1, 1] with its parts; an invalid
+The model answers in one ``<decision>`` block: per option ``id target obstacle upside downside p v c ev``, then the
+audit line (with the pot-odds ``ratio=<num>/<den>`` written before ``p_break``), then ``choice id``. ``score`` parses the block strictly and returns ``R`` in [-1, 1] with its parts; an invalid
 answer scores ``R = -1``. ``audit_fields`` is the one pot-odds audit rule for both the reward and the SFT targets.
 """
 
@@ -15,7 +15,7 @@ from decimal import Decimal, DecimalException
 from fractions import Fraction
 
 SYSTEM_PROMPT = (
-    "Answer in decision format: one line per option (id obstacle upside downside p v c ev), "
+    "Answer in decision format: one line per option (id target obstacle upside downside p v c ev), "
     "then the audit line, then the choice."
 )
 
@@ -26,9 +26,10 @@ ABOVE_ONE = ">1.00"
 EDGE_ZERO = "0.00"
 
 _NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
-_OPTION_LINE = re.compile(rf"^(\d+) (\S+) (\S+) (\S+) ({_NUMBER}) ({_NUMBER}) ({_NUMBER}) ({_NUMBER})$")
+_OPTION_LINE = re.compile(rf"^(\d+) (\S+) (\S+) (\S+) (\S+) ({_NUMBER}) ({_NUMBER}) ({_NUMBER}) ({_NUMBER})$")
 _AUDIT_LINE = re.compile(
-    rf"^audit safe=(\d+) chal=(\d+) p=({_NUMBER}) p_break=({re.escape(ABOVE_ONE)}|{_NUMBER}) verdict=(chal|safe)$"
+    rf"^audit safe=(\d+) chal=(\d+) p=({_NUMBER}) ratio=({_NUMBER})/({_NUMBER}) "
+    rf"p_break=({re.escape(ABOVE_ONE)}|{_NUMBER}) verdict=(chal|safe)$"
 )
 _CHOICE_LINE = re.compile(r"^choice (\d+)$")
 _AGENT_OBSTACLE = re.compile(r"^([A-Za-z][A-Za-z0-9_]*):([+-](?:\d+(?:\.\d*)?|\.\d+))s$")
@@ -37,12 +38,14 @@ _UPSIDE_WORDS = frozenset({"direct_win", "open", "low"})
 _DOWNSIDE_WORDS = frozenset({"net_pos", "loss", "dead"})
 _TINY_SPAN = Fraction(1, 10**6)
 _P_BREAK_TOL = Fraction(5, 100)
+_RATIO_TOL = Fraction(5, 100)
 _MAX_INT_DIGITS = 18  # an ID or a count longer than this does not parse (int() refuses over 4,300 digits)
 
 
 @dataclass(frozen=True)
 class OptionTruth:
-    """The answer key of one option: true numbers, and the perceived-state causal tags ("" when untagged)."""
+    """The answer key of one option: true numbers, the perceived-state causal tags ("" when untagged), and the
+    option's ``target`` word from the prompt's OPTIONS table ("" when unknown: the written target is then not checked)."""
 
     p: float
     v: float
@@ -52,6 +55,7 @@ class OptionTruth:
     obstacle: str = ""
     upside: str = ""
     downside: str = ""
+    target: str = ""
 
 
 @dataclass(frozen=True)
@@ -66,17 +70,19 @@ class OptionEstimate:
 
 @dataclass(frozen=True)
 class OptionTags:
-    """The three causal tags of one option line, as written."""
+    """The three causal tags of one option line, as written, and the echoed option ``target`` ("" renders as ``-``)."""
 
     obstacle: str
     upside: str
     downside: str
+    target: str = ""
 
 
 @dataclass(frozen=True)
 class AuditFields:
     """One audit line with 1-based ``safe`` and ``chal``. ``p_star`` is the exact break-even chance, or ``None``
-    when ``p_break`` is an edge-case word (``>1.00``, or ``0.00`` from an edge case)."""
+    when ``p_break`` is an edge-case word (``>1.00``, or ``0.00`` from an edge case). ``num`` and ``den`` are the
+    pot-odds ratio ``(ev_S + c_R) / (v_R + c_R)``, written on every audit line, edge cases included."""
 
     safe: int
     chal: int
@@ -84,6 +90,8 @@ class AuditFields:
     p_break: str
     verdict: str
     p_star: Fraction | None = None
+    num: Fraction = Fraction(0)
+    den: Fraction = Fraction(0)
 
     @property
     def pick(self) -> int:
@@ -91,7 +99,11 @@ class AuditFields:
         return self.chal if self.verdict == "chal" else self.safe
 
     def line(self) -> str:
-        return f"audit safe={self.safe} chal={self.chal} p={self.p:.2f} p_break={self.p_break} verdict={self.verdict}"
+        return (
+            f"audit safe={self.safe} chal={self.chal} p={self.p:.2f} "
+            f"ratio={signed_two_decimals(self.num)}/{signed_two_decimals(self.den)} "
+            f"p_break={self.p_break} verdict={self.verdict}"
+        )
 
 
 @dataclass(frozen=True)
@@ -169,8 +181,15 @@ def _exact(x: float | Fraction) -> Fraction:
 
 
 def _two_decimals(x: Fraction) -> str:
+    """A non-negative value at 2 decimals, half to even (a negative value would print wrongly: use the signed one)."""
     hundredths = round(x * 100)
     return f"{hundredths // 100}.{hundredths % 100:02d}"
+
+
+def signed_two_decimals(x: Fraction) -> str:
+    """Any value at 2 decimals, half to even; a value that rounds to zero prints ``0.00``, never ``-0.00``."""
+    body = _two_decimals(abs(Fraction(x)))
+    return ("-" if x < 0 and body != "0.00" else "") + body
 
 
 def audit_fields(estimates: Sequence[OptionEstimate]) -> AuditFields:
@@ -186,6 +205,7 @@ def audit_fields(estimates: Sequence[OptionEstimate]) -> AuditFields:
     r = max((i for i in range(k) if i != s), key=lambda i: (estimates[i].ev, estimates[i].v, -i))
     ev_s, ev_r = _exact(estimates[s].ev), _exact(estimates[r].ev)
     v_r, c_r = _exact(estimates[r].v), _exact(estimates[r].c)
+    num, den = ev_s + c_r, v_r + c_r
     p_star = None
     if v_r + c_r <= _TINY_SPAN:
         p_break, chal = (ABOVE_ONE if ev_s + c_r > 0 else EDGE_ZERO), ev_r > ev_s
@@ -196,7 +216,7 @@ def audit_fields(estimates: Sequence[OptionEstimate]) -> AuditFields:
     else:
         p_star = (ev_s + c_r) / (v_r + c_r)
         p_break, chal = _two_decimals(p_star), ev_r > ev_s
-    return AuditFields(s + 1, r + 1, float(estimates[r].p), p_break, "chal" if chal else "safe", p_star)
+    return AuditFields(s + 1, r + 1, float(estimates[r].p), p_break, "chal" if chal else "safe", p_star, num, den)
 
 
 def _obstacle(tag: str, listed_ids: frozenset[str] | None) -> tuple[str, str, float] | None:
@@ -288,18 +308,21 @@ def _parse_audit(line: str, k: int) -> AuditFields:
         raise InvalidAnswer(f"audit names safe={safe} chal={chal}, not two different listed IDs")
     _check_unit(match.group(3), "audit probability")
     p = _finite(match.group(3))
-    p_break = match.group(4)
+    num, den = _decimal(match.group(4)), _decimal(match.group(5))
+    p_break = match.group(6)
     if p_break != ABOVE_ONE:
         _check_unit(p_break, "audit p_break")
     p_star = None if p_break == ABOVE_ONE else _decimal(p_break)
-    return AuditFields(safe, chal, p, p_break, match.group(5), p_star)
+    return AuditFields(safe, chal, p, p_break, match.group(7), p_star, num, den)
 
 
 def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[str] = frozenset()) -> ParsedAnswer:
     """Parse one completion against its ``K`` options; raise ``InvalidAnswer`` on any breach of the contract.
 
     ``listed_ids`` are the agent IDs the prompt lists; an agent obstacle naming any other ID is invalid, so an empty
-    set accepts no agent ID at all (PRD §6.3: only listed agent IDs).
+    set accepts no agent ID at all (PRD §6.3: only listed agent IDs). Each option line echoes its option's ``target``
+    word; where the key knows it (``truth[i].target`` not empty), any other word is invalid, so a line copied from
+    another option is rejected.
     """
     if text.count(OPEN_TAG) != 1 or text.count(CLOSE_TAG) != 1:
         raise InvalidAnswer("not exactly one decision block")
@@ -330,7 +353,11 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
             raise InvalidAnswer(f"option ID {option_id} is not in 1..{k}")
         if option_id in by_id:
             raise InvalidAnswer(f"duplicate option ID {option_id}")
-        tags = OptionTags(match.group(2), match.group(3), match.group(4))
+        written_target = match.group(2)
+        want_target = truth[option_id - 1].target
+        if want_target and written_target != want_target:
+            raise InvalidAnswer(f"option {option_id} target {written_target[:40]!r} is not {want_target!r}")
+        tags = OptionTags(match.group(3), match.group(4), match.group(5), written_target)
         if _obstacle(tags.obstacle, listed_ids) is None:
             raise InvalidAnswer(f"invalid obstacle tag {tags.obstacle!r}")
         if _upside(tags.upside) is None:
@@ -338,18 +365,45 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
         if _downside(tags.downside) is None:
             raise InvalidAnswer(f"invalid downside tag {tags.downside!r}")
         # Range and sign checks read the written decimal (``_written``), never a rounded float or Fraction.
-        _check_unit(match.group(5), "probability")
-        if _written(match.group(6)) < 0:
-            raise InvalidAnswer(f"negative value {match.group(6)}")
-        if _written(match.group(7)) < 0 and not truth[option_id - 1].is_shot:
-            raise InvalidAnswer(f"negative cost {match.group(7)} on a pass")
-        p, v, c, ev = (_decimal(match.group(i)) for i in range(5, 9))
+        _check_unit(match.group(6), "probability")
+        if _written(match.group(7)) < 0:
+            raise InvalidAnswer(f"negative value {match.group(7)}")
+        if _written(match.group(8)) < 0 and not truth[option_id - 1].is_shot:
+            raise InvalidAnswer(f"negative cost {match.group(8)} on a pass")
+        p, v, c, ev = (_decimal(match.group(i)) for i in range(6, 10))
         by_id[option_id] = (OptionEstimate(p, v, c, ev), tags)
     choice = _id(choice_match.group(1))
     if choice not in by_id:
         raise InvalidAnswer(f"choice {choice} is not a listed ID")
     ordered = [by_id[i] for i in range(1, k + 1)]
     return ParsedAnswer(tuple(e for e, _ in ordered), tuple(t for _, t in ordered), audit, choice, before)
+
+
+def option_targets(prompt: str) -> list[str]:
+    """The ``target`` word of every option, in option order, read back from a prompt in any
+    ``decision.render_layout`` layout (the column named ``target`` in ``compact`` and ``reordered``, ``target=`` in
+    ``summary``). It completes the answer key of a stored row whose truth has no targets;
+    ``tag_verifier.parse_prompt`` reads the same table on its own."""
+    lines = prompt.splitlines()
+    at = lines.index("OPTIONS")
+    out: list[str] = []
+    rows = lines[at + 1 :]
+    if rows and rows[0].startswith("id "):
+        column = rows[0].split().index("target")
+        for k, row in enumerate(rows[1:], start=1):
+            fields = row.split()
+            if not fields or fields[0] != str(k):
+                break
+            out.append(fields[column])
+    else:
+        for k, row in enumerate(rows, start=1):
+            fields = row.split()
+            if not fields or fields[0] != str(k) or not fields[1].startswith("target="):
+                break
+            out.append(fields[1].removeprefix("target="))
+    if not out:
+        raise ValueError("the prompt lists no options")
+    return out
 
 
 def best_index(truth: Sequence[OptionTruth]) -> int:
@@ -387,10 +441,13 @@ def why_score(tags: OptionTags, truth: OptionTruth, dt_scale: float = 0.25) -> f
 
 
 def audit_score(written: AuditFields, estimates: Sequence[OptionEstimate], choice: int) -> float:
-    """``R_audit``: four quarters, each checked against ``audit_fields`` of the model's own option lines."""
+    """``R_audit``: five equal parts (0.20 each), each checked against ``audit_fields`` of the model's own option
+    lines: the roles, the ``p`` copy, the ``ratio`` (numerator and denominator each within 0.05), ``p_break``, and the
+    verdict with a matching choice."""
     own = audit_fields(estimates)
     roles = written.safe == own.safe and written.chal == own.chal
     p_right = f"{written.p:.2f}" == f"{own.p:.2f}"
+    ratio_right = abs(written.num - own.num) <= _RATIO_TOL and abs(written.den - own.den) <= _RATIO_TOL
     if own.p_star is not None:
         p_break_right = written.p_star is not None and abs(written.p_star - own.p_star) <= _P_BREAK_TOL
     elif own.p_break == EDGE_ZERO:  # PRD §6.3: exactly right on 0.00, no tolerance
@@ -398,7 +455,8 @@ def audit_score(written: AuditFields, estimates: Sequence[OptionEstimate], choic
     else:
         p_break_right = written.p_break == ABOVE_ONE
     verdict_right = written.verdict == own.verdict and choice == own.pick
-    return 0.25 * (float(roles) + float(p_right) + float(p_break_right) + float(verdict_right))
+    parts = (roles, p_right, ratio_right, p_break_right, verdict_right)
+    return 0.20 * sum(float(x) for x in parts)
 
 
 def score(
@@ -489,7 +547,7 @@ def format_answer(
     """The decision block in option order; the audit line is ``audit_fields(estimates)`` unless one is given."""
     audit = audit or audit_fields(estimates)
     lines = [
-        f"{i} {t.obstacle} {t.upside} {t.downside} {e.p:.2f} {e.v:.1f} {e.c:.1f} {e.ev:.2f}"
+        f"{i} {t.target or '-'} {t.obstacle} {t.upside} {t.downside} {e.p:.2f} {e.v:.1f} {e.c:.1f} {e.ev:.2f}"
         for i, (e, t) in enumerate(zip(estimates, tags, strict=True), start=1)
     ]
     return "\n".join([OPEN_TAG, *lines, audit.line(), f"choice {choice}", CLOSE_TAG])
@@ -497,7 +555,9 @@ def format_answer(
 
 def truth_tags(o: OptionTruth) -> OptionTags:
     """The true tags of one option. An untagged key (engine-only checks) gets neutral valid tags."""
-    return OptionTags(o.obstacle or "clear", o.upside or "low", o.downside or ("net_pos" if o.c < 0 else "loss"))
+    return OptionTags(
+        o.obstacle or "clear", o.upside or "low", o.downside or ("net_pos" if o.c < 0 else "loss"), o.target
+    )
 
 
 def engine_answer(truth: Sequence[OptionTruth]) -> str:
