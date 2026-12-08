@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import os
 import subprocess
 import sys
@@ -52,7 +51,7 @@ from halo_sport.decision import (
 )
 from halo_sport.gate1a_movement import decision_frame, label_engine, metres_per_unit, query_at, track
 from halo_sport.kscev import Option, offside_mask
-from halo_sport.options import SHOT, SPACE, decision_options
+from halo_sport.options import SHOT, SPACE, decision_options, leads, pass_option
 from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, engine_answer_is_exact
 
 CORPUS_KEY_SAMPLES = 48  # Task 1A: antithetic 48 meets the label-noise target (flip rate <= 1.7%, 95% CI)
@@ -348,8 +347,9 @@ def extrapolated_share(d: Decision) -> float:
 
 def prompt_options(perception: Perception, ids: dict[str, SeenPlayer], options: list[Option], who: list[int]
                    ) -> list[PromptOption]:  # fmt: skip
-    """Each option's target word: ``T<k>`` at a listed teammate, ``ahead:T<k>`` into his run, ``space:box`` or
-    ``goal``. Row ``r`` of the perceived scene's attackers is the passer (0) or the ``r``-th listed teammate."""
+    """Each option's target word: ``T<k>`` at a listed teammate (his position clipped into the pitch), ``ahead:T<k>``
+    into his printed run (``options.leads``), ``space:box`` or ``goal``. Row ``r`` of the perceived scene's attackers
+    is the passer (0) or the ``r``-th listed teammate."""
     mates = [p for p in perception.players if p.team == ATTACKERS]
     name_of = {id(p): n for n, p in ids.items()}
     out = []
@@ -360,9 +360,13 @@ def prompt_options(perception: Perception, ids: dict[str, SeenPlayer], options: 
             out.append(PromptOption("space:box", opt.aim, opt.ball_type))
         else:
             mate = mates[w - 1]
-            at = math.hypot(opt.aim[0] - mate.x, opt.aim[1] - mate.y) <= 0.75
             name = name_of[id(mate)]
-            out.append(PromptOption(name if at else f"ahead:{name}", opt.aim, opt.ball_type))
+            if opt.aim == pass_option(np.zeros(2), np.array([mate.x, mate.y])).aim:
+                out.append(PromptOption(name, opt.aim, opt.ball_type))  # at him, clipped into the pitch
+            elif leads(opt.aim, (mate.x, mate.y), (mate.vx, mate.vy)) and not perception.speeds_hidden:
+                out.append(PromptOption(f"ahead:{name}", opt.aim, opt.ball_type))
+            else:
+                raise ValueError(f"option {opt} is neither at {name} nor ahead of his printed run")
     return out
 
 

@@ -2,7 +2,9 @@
 prompt text alone, agrees with the generator on its rows, and catches a replaced prompt, a wrong tag and a wrong
 blocker (Codex round 2)."""
 
+import json
 import re
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -23,11 +25,13 @@ from halo_sport.decision import (
 )
 from halo_sport.gate1a_movement import label_engine
 from halo_sport.reward import engine_answer
-from halo_sport.tag_verifier import expected_tags, parse_prompt, verify_written
+from halo_sport.tag_verifier import expected_tags, expected_targets, parse_prompt, verify_written
 from tests.cpu.test_decision import _frame
 
 MOMENT = gd.Moment("synthetic", 42, 0, 1)
 KEYS = PerceptionConstants(key_samples=4)
+# Written calibration rows the Codex round 3 review found wrong (prompt and target as written).
+ROUND3 = {r["id"]: r for r in json.loads((Path(__file__).parent / "codex_round3_rows.json").read_text())}
 
 
 def _row(d: gd.Decision, layout: str, seed: int) -> dict:
@@ -154,3 +158,35 @@ def test_the_verifier_names_the_contester_on_the_shot_path_the_engine_scores():
         assert expected_tags(parse_prompt(text), engine)[0][0] == want
         checked += 1
     assert checked >= 20
+
+
+def _written(row_id: str) -> list[str]:
+    row = ROUND3[row_id]
+    return verify_written(row["prompt"], row["target"])
+
+
+def test_a_written_lead_pass_behind_a_slow_run_disagrees():
+    # Codex round 3: ``ahead:T6`` for a teammate running away from the aim at 1.49 m/s passed verification.
+    assert any(e.startswith("option 3: target ahead:T6") for e in _written("J03WR9:47690:c:m:3000040"))
+
+
+def test_the_target_words_follow_the_printed_runs():
+    # ``ahead:`` needs a printed run at 2 m/s or more with the aim ahead of it; an unlisted teammate and ``goal`` on
+    # a pass disagree too.
+    you = SeenPlayer(ATTACKERS, 0, False, 60.0, 34.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    runner = SeenPlayer(ATTACKERS, 1, False, 75.0, 40.0, 3.0, 0.5, 0.0, 0.0, 0.0)
+    slow = SeenPlayer(ATTACKERS, 2, False, 51.5, -0.5, 1.4, -0.5, 0.0, 0.0, 0.0)
+    opp = SeenPlayer(DEFENDERS, 0, False, 66.0, 32.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    perception = Perception(you, (runner, slow, opp), 0.0, False)
+    ids = {"T1": runner, "T2": slow, "O1": opp}
+    lead = (78.6, 40.6)
+    for words, bad in (
+        (["T1", "ahead:T1", "T2"], set()),
+        (["ahead:T1", "ahead:T1", "T2"], {1}),
+        (["T1", "ahead:T1", "ahead:T2"], {3}),
+        (["T3", "ahead:T1", "goal"], {1, 3}),
+    ):
+        opts = [PromptOption(words[0], (75.0, 40.0), "ground"), PromptOption(words[1], lead, "ground"),
+                PromptOption(words[2], (51.5, 0.5), "ground")]  # fmt: skip
+        got = expected_targets(parse_prompt(render_layout(perception, opts, ids)))
+        assert {k for k, e in enumerate(got, start=1) if e} == bad, (words, got)

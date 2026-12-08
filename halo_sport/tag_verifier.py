@@ -44,6 +44,7 @@ from halo_sport.kscev import (
     reach_time_pairs,
     solved_launches,
 )
+from halo_sport.options import AHEAD_MIN_SPEED
 
 _LINE = re.compile(r"^(\d+) (\S+) (\S+) (\S+) (-?\d+\.\d\d) (-?\d+\.\d) (-?\d+\.\d) (-?\d+\.\d\d)$")
 _AUDIT = re.compile(r"^audit safe=(\d+) chal=(\d+) p=(\d\.\d\d) p_break=(>1\.00|\d+\.\d\d) verdict=(chal|safe)$")
@@ -71,6 +72,7 @@ class ShownDecision:
     you: ShownPlayer
     players: dict[str, ShownPlayer]
     options: list[Option]
+    targets: list[str] = ()
 
 
 def _speed(text: str) -> float:
@@ -95,6 +97,7 @@ def parse_prompt(text: str) -> ShownDecision:
     at = body.index("OPTIONS")
     players: dict[str, ShownPlayer] = {}
     options: list[Option] = []
+    targets: list[str] = []
     if body[0] in _ZONES:
         for line in body[:at]:
             if line in _ZONES:
@@ -110,6 +113,7 @@ def parse_prompt(text: str) -> ShownDecision:
                 raise ValueError(f"option {num} out of order")
             aim = None if f["aim"] == "-" else tuple(float(v) for v in f["aim"].split(","))
             options.append(Option(f["type"], aim))
+            targets.append(f["target"])
     else:
         cols: list[str] = []
         for line in body[:at]:
@@ -130,12 +134,13 @@ def parse_prompt(text: str) -> ShownDecision:
                 raise ValueError(f"option {tokens[0]} out of order")
             aim = None if f["aim_x"] == "-" else (float(f["aim_x"]), float(f["aim_y"]))
             options.append(Option(f["type"], aim))
+            targets.append(f["target"])
     for name in players:
         if not re.fullmatch(r"[TO]\d+", name):
             raise ValueError(f"unknown player ID {name!r}")
     if not options:
         raise ValueError("the prompt lists no options")
-    return ShownDecision(rule[lines[0]], hidden, me, players, options)
+    return ShownDecision(rule[lines[0]], hidden, me, players, options, targets)
 
 
 def shown_scene(shown: ShownDecision) -> tuple[Scene, list[str]]:
@@ -284,6 +289,39 @@ def _pass_tags(scene: Scene, option: Option, label, names: list[str], consts) ->
     return _obstacle(j, margin, names), upside, down
 
 
+def expected_targets(shown: ShownDecision) -> list[str]:
+    """Per option, the disagreement of its printed target word with the printed facts (empty when it agrees).
+    ``T<k>``: a pass naming a listed teammate (a counterfactual twin keeps its base's option lines while the receiver
+    moves, PRD §6.2, so the aim is not held to his printed position). ``ahead:T<k>``: a pass into his printed run:
+    speeds shown, his printed speed at least ``AHEAD_MIN_SPEED`` and the aim ahead of his printed position along his
+    printed velocity. ``space:box``: a pass at the open box point.
+    ``goal``: a shot."""
+    out = []
+    for option, word in zip(shown.options, shown.targets, strict=True):
+        shot = BALL_TYPES[option.ball_type].is_shot
+        name = word.removeprefix("ahead:")
+        mate = shown.players.get(name) if name.startswith("T") else None
+        why = ""
+        if word == "goal" or shot:
+            why = "" if word == "goal" and shot and option.aim is None else "is not a shot at goal"
+        elif word == "space:box":
+            box = (PITCH_X - 9.0, GOAL_Y)
+            why = "" if all(abs(a - b) <= 1e-9 for a, b in zip(option.aim, box, strict=True)) else "misses the box"
+        elif mate is None:
+            why = "names no listed teammate"
+        elif word != name:
+            speed = math.hypot(mate.vx, mate.vy)
+            ahead = (option.aim[0] - mate.x) * mate.vx + (option.aim[1] - mate.y) * mate.vy
+            if shown.speeds_hidden:
+                why = "has no printed run (speeds hidden)"
+            elif speed < AHEAD_MIN_SPEED:
+                why = f"runs at {speed:.2f} m/s, below the {AHEAD_MIN_SPEED} m/s of a lead pass"
+            elif ahead <= 0:
+                why = f"aim {option.aim} is not ahead of {name}'s printed run"
+        out.append(f"target {word} {why}" if why else "")
+    return out
+
+
 def expected_tags(shown: ShownDecision, engine) -> list[tuple[str, str, str]]:
     """``(obstacle, upside, downside)`` of every option, recomputed on the scene the prompt shows."""
     scene, names = shown_scene(shown)
@@ -355,7 +393,7 @@ def verify_written(prompt_text: str, target_text: str, engine=None) -> list[str]
         return [f"unparseable: {exc}"]
     if [int(x[0]) for x in lines] != list(range(1, len(shown.options) + 1)):
         return [f"option IDs {' '.join(x[0] for x in lines)} are not 1..{len(shown.options)}"]
-    out: list[str] = []
+    out: list[str] = [f"option {k}: {e}" for k, e in enumerate(expected_targets(shown), start=1) if e]
     want = expected_tags(shown, engine)
     for k, (line, option, tags) in enumerate(zip(lines, shown.options, want, strict=True), start=1):
         for field, w, got in zip(("obstacle", "upside", "downside"), tags, line[1:4], strict=True):

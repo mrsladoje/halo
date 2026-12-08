@@ -37,9 +37,23 @@ def pass_option(origin: np.ndarray, aim: np.ndarray) -> Option:
     return Option(kind, (float(aim[0]), float(aim[1])))
 
 
+def _shown(x: float) -> float:
+    """``x`` as the prompt prints it (one decimal)."""
+    return float(f"{x:.1f}")
+
+
+def leads(aim, pos, vel) -> bool:
+    """Whether ``aim`` is a lead pass for a teammate at ``pos`` running at ``vel``, as the prompt prints them: his
+    shown speed is at least ``AHEAD_MIN_SPEED`` and the aim (after clipping) lies ahead of him along his shown run."""
+    p = np.array([_shown(float(v)) for v in pos])
+    v = np.array([_shown(float(u)) for u in vel])
+    return bool(np.hypot(*v) >= AHEAD_MIN_SPEED and float((np.asarray(aim, float) - p) @ v) > 0.0)
+
+
 def candidate_options(scene: Scene) -> tuple[list[Option], list[int]]:
     """Every candidate by the generator rules: a pass at each teammate (``T``), ahead of each running teammate along
-    his run (``ahead:T``), into the open box (``space:box``) from the attacking third, and SHOOT within 35 m of goal.
+    his run (``ahead:T``, only when ``leads`` holds for the clipped aim at the printed precision), into the open box
+    (``space:box``) from the attacking third, and SHOOT within 35 m of goal.
     Returns the options and, per option, the teammate index (``SHOT`` for the shot, ``SPACE`` for open space)."""
     att = scene.attackers
     origin = scene.ball
@@ -49,9 +63,10 @@ def candidate_options(scene: Scene) -> tuple[list[Option], list[int]]:
             continue
         options.append(pass_option(origin, att.pos[j]))
         who.append(j)
-        if float(np.hypot(*att.vel[j])) >= AHEAD_MIN_SPEED:
-            dist = float(np.hypot(*(att.pos[j] - origin)))
-            options.append(pass_option(origin, att.pos[j] + att.vel[j] * (0.1 + dist / LEAD_SPEED)))
+        dist = float(np.hypot(*(att.pos[j] - origin)))
+        lead = pass_option(origin, att.pos[j] + att.vel[j] * (0.1 + dist / LEAD_SPEED))
+        if leads(lead.aim, att.pos[j], att.vel[j]):
+            options.append(lead)
             who.append(j)
     if origin[0] >= BOX_SPACE_FROM_X and float(np.hypot(*(BOX_SPACE - origin))) >= BOX_SPACE_MIN_DIST:
         options.append(pass_option(origin, BOX_SPACE))
