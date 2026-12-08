@@ -68,6 +68,15 @@ NO_OFFSIDE_SHARE = 0.15
 TRAP_MARGIN = 0.25  # share of the EV range between the classes (DEFAULT)
 BANDS = (("easy", 0.40), ("medium", 0.20), ("hard", 0.0))
 CALIBRATION = td.IDSSE_MATCHES + td.SC_CALIBRATION
+DEVELOPMENT = td.SC_DEVELOPMENT  # the Gate 2 development set (PRD §6.5); never trained on
+SPLITS = {"calibration": CALIBRATION, "development": DEVELOPMENT}
+
+
+def split_matches(split: str) -> tuple[str, ...]:
+    """The matches of ``split``; the held-out matches are never a split here (PRD §6.5: sealed until the final run)."""
+    matches = tuple(SPLITS[split])
+    assert not set(matches) & set(td.SC_HELD_OUT), f"held-out matches refused: {sorted(set(matches) & set(td.SC_HELD_OUT))}"
+    return matches
 # Every module on the label path: the moments, the perception, the options, the label engine and its factory, the
 # tags and their verifier, the reward's engine answer, and the fitted constants (``engine_commit`` marks a dirty one).
 ENGINE_FILES = ("halo_sport/generate_dataset.py", "halo_sport/tracking_data.py", "halo_sport/ball_events.py",
@@ -1188,6 +1197,7 @@ def corpus_jobs(matches, n: int, consts: PerceptionConstants, seed: int, mirror:
                 ) -> tuple[list[Moment], list[tuple[Moment, int, PerceptionConstants]]]:  # fmt: skip
     """Every found moment, and the labelling jobs: ``n`` moments drawn in a fixed random order (each followed by its
     mirror when ``mirror``), job ``k`` seeded ``seed * 1_000_003 + k``."""
+    assert not set(matches) & set(td.SC_HELD_OUT), "held-out matches refused (PRD §6.5)"
     found = moments(matches)
     order = np.random.default_rng(seed).permutation(len(found))[:n]
     picked = [found[int(i)] for i in order]
@@ -1288,7 +1298,8 @@ class UnbalancedCorpus(ValueError):
     """The merged rows fail the Gate 1b simple-rule limits; the writer saves nothing."""
 
 
-def merge(dirs: list[Path], out: Path, balance_mode: str = "rows-only", allow_unbalanced: bool = False) -> dict:
+def merge(dirs: list[Path], out: Path, balance_mode: str = "rows-only", allow_unbalanced: bool = False,
+          rule_select: bool = True) -> dict:
     """Merge the shard outputs in ``dirs`` into one corpus at ``out``: check that the shards come from one run
     (``SHARED_KEYS``), cover every shard and every job exactly once and repeat no row id; apply the 50/50 balance
     per band (``balance``) to the rows in job order, as one unsharded run does, then the Gate 1b simple-rule fallback
@@ -1328,7 +1339,13 @@ def merge(dirs: list[Path], out: Path, balance_mode: str = "rows-only", allow_un
         raise ValueError(f"duplicate row ids: {dup[:5]}")
     paired, unpaired = flip_quota(rows)
     capped_rows, capped = balance(paired)
-    balanced, rule_info = rule_balance(capped_rows, variants if balance_mode == "swap" else {})
+    if rule_select:
+        balanced, rule_info = rule_balance(capped_rows, variants if balance_mode == "swap" else {})
+    else:  # an evaluation set (Gate 2): the g_min filter and the 50/50 cap per band, no Gate 1b row selection
+        report = shortcut_rules.report(capped_rows)
+        balanced, rule_info = capped_rows, {"rows_in": len(capped_rows), "dropped": 0, "rows_out": len(capped_rows),
+                                            "skipped": True, "before": report, "after": report,
+                                            "failures_before": [], "failures_after": []}  # fmt: skip
     if rule_info["failures_after"] and not allow_unbalanced:
         raise UnbalancedCorpus("the balanced rows fail Gate 1b (nothing written): "
                                + "; ".join(rule_info["failures_after"][:10]))  # fmt: skip
@@ -1362,6 +1379,7 @@ def merge(dirs: list[Path], out: Path, balance_mode: str = "rows-only", allow_un
         "balance": balance_report(balanced),
         "shortcut_rules": rule_info,
         "balance_mode": balance_mode,
+        "rule_select": rule_select,
         "allow_unbalanced": allow_unbalanced,
         "gate1b_rules_pass": not rule_info["failures_after"],
         "cpu_seconds_per_moment": float(np.mean([r["seconds"] for r in results])) if results else 0.0,
@@ -1373,11 +1391,12 @@ def merge(dirs: list[Path], out: Path, balance_mode: str = "rows-only", allow_un
 
 
 def run(matches, n: int, workers: int, out: Path, consts: PerceptionConstants, seed: int, mirror: bool,
-        commit: str | None = None, balance_mode: str = "rows-only", allow_unbalanced: bool = False) -> dict:  # fmt: skip
+        commit: str | None = None, balance_mode: str = "rows-only", allow_unbalanced: bool = False,
+        rule_select: bool = True) -> dict:  # fmt: skip
     """Label ``n`` moments drawn in a fixed random order (each with its mirror when ``mirror``) and write the kept
     rows and the yield: one shard of one, merged in place."""
     run_shard(matches, n, workers, out, consts, seed, mirror, 0, 1, commit)
-    return merge([out], out, balance_mode, allow_unbalanced)
+    return merge([out], out, balance_mode, allow_unbalanced, rule_select)
 
 
 def main() -> None:
@@ -1398,6 +1417,10 @@ def main() -> None:
                     help="the engine commit to record where the checkout has no git (a Hugging Face job)")  # fmt: skip
     ap.add_argument("--balance", choices=BALANCE_MODES, default="rows-only",
                     help="Gate 1b fallback: rows-only (original option sets) or swap (re-sampled option sets too)")
+    ap.add_argument("--split", choices=tuple(SPLITS), default="calibration",
+                    help="the matches to label: calibration (training) or development (Gate 2); held-out is refused")
+    ap.add_argument("--no-rule-select", action="store_true",
+                    help="skip the Gate 1b row selection at the merge (an evaluation set: g_min and 50/50 only)")
     ap.add_argument("--allow-unbalanced", action="store_true",
                     help="write the corpus even when it fails the Gate 1b rule limits (recorded in the manifest)")
     args = ap.parse_args()
@@ -1411,16 +1434,17 @@ def main() -> None:
 
 
 def _main(args) -> dict:
+    matches = split_matches(args.split)
     if args.merge:
-        report = merge(args.merge, args.out, args.balance, args.allow_unbalanced)
+        report = merge(args.merge, args.out, args.balance, args.allow_unbalanced, not args.no_rule_select)
     else:
         consts = PerceptionConstants(key_samples=args.key_samples, antithetic=args.antithetic)
         mirror = not args.no_mirror
         if args.shard is None:
-            report = run(CALIBRATION, args.moments, args.workers, args.out, consts, args.seed, mirror,
-                         args.engine_commit, args.balance, args.allow_unbalanced)  # fmt: skip
+            report = run(matches, args.moments, args.workers, args.out, consts, args.seed, mirror,
+                         args.engine_commit, args.balance, args.allow_unbalanced, not args.no_rule_select)  # fmt: skip
         else:
-            report = run_shard(CALIBRATION, args.moments, args.workers, args.out, consts, args.seed, mirror,
+            report = run_shard(matches, args.moments, args.workers, args.out, consts, args.seed, mirror,
                                args.shard, args.shards, args.engine_commit)  # fmt: skip
     return report
 
