@@ -171,12 +171,42 @@ def mirror_strata(mass: np.ndarray, n: int, lateral, ties=()) -> tuple[np.ndarra
     return rows, np.concatenate([np.arange(low), np.arange(high)])
 
 
-def side_sign(v_in: np.ndarray, ball: np.ndarray, body: np.ndarray) -> np.ndarray:
+# A body within this cross product (m^2/s) of the ball's line is on the line: float rounding of a reflected scene
+# stays far below it.
+_ON_LINE = 1e-9
+
+
+def scene_chirality(scene: Scene) -> float:
+    """``+1`` or ``-1``, and the opposite for the scene reflected across the pitch's long axis (``y -> 68 - y``);
+    ``+1`` only for a scene that is its own reflection.
+
+    The players (team, position, velocity, lateral parts measured from the long axis) are sorted, the same for the
+    reflected copy, and the sign is the first lateral entry where the two differ. Reflection swaps the two lists, so
+    the sign flips; it is zero only when they are the same set, i.e. the scene is symmetric."""
+    rows = []
+    for team_id, team in ((0.0, scene.attackers), (1.0, scene.defenders)):
+        pos, vel = np.asarray(team.pos, float), np.asarray(team.vel, float)
+        rows.append(np.column_stack([np.full(len(pos), team_id), pos[:, 0], pos[:, 1] - GOAL_Y, vel[:, 0], vel[:, 1]]))
+    a = np.concatenate(rows) if rows else np.zeros((0, 5))
+    b = a * np.array([1.0, 1.0, -1.0, 1.0, -1.0])
+
+    def ordered(m: np.ndarray) -> np.ndarray:
+        return m[np.lexsort(m.T[::-1])]
+
+    d = (ordered(a) - ordered(b)).ravel()
+    nz = np.flatnonzero(np.abs(d) > 1e-9)
+    return 1.0 if len(nz) == 0 or d[nz[0]] > 0 else -1.0
+
+
+def side_sign(v_in: np.ndarray, ball: np.ndarray, body: np.ndarray, on_line=1.0) -> np.ndarray:
     """``+1`` when the body is to the right of the ball's heading (seen from above), ``-1`` when to the left: the
-    sign a contact angle node takes, so a reflected contact turns the other way. ``+1`` for a body on the line."""
+    sign a contact angle node takes, so a reflected contact turns the other way. A body on the line takes
+    ``on_line`` (per contact or one value): pass ``scene_chirality`` of the scene at the contact, which flips under
+    the reflection, so an on-line contact also turns the other way in the reflected scene."""
     v, b, c = np.asarray(v_in, float), np.asarray(ball, float), np.asarray(body, float)
     cross = v[..., 0] * (b[..., 1] - c[..., 1]) - v[..., 1] * (b[..., 0] - c[..., 0])
-    return np.where(cross >= 0.0, 1.0, -1.0)
+    tie = np.broadcast_to(np.asarray(on_line, float), cross.shape)
+    return np.where(cross > _ON_LINE, 1.0, np.where(cross < -_ON_LINE, -1.0, tie))
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -221,10 +251,12 @@ class KeeperState:
 
     @property
     def landing(self) -> np.ndarray:
-        """Where he is when the dive ends."""
+        """Where he is when the dive ends: at his save point when he touched the ball (a wide save, past his dive
+        reach, is still where his hands were), otherwise at most one dive reach along his line."""
+        if self.save_point is not None:
+            return np.array([float(self.save_point[0]), float(self.save_point[1])])
         reach = min(abs(self.lateral), self.consts.keeper_dive_reach)
-        x = self.position[0] if self.save_point is None else self.save_point[0]
-        return np.array([x, self.position[1] + math.copysign(reach, self.lateral)])
+        return np.array([self.position[0], self.position[1] + math.copysign(reach, self.lateral)])
 
     def phase(self, t: float) -> str:
         c = self.consts
@@ -546,7 +578,6 @@ def race_claims(future: SceneFuture, balls: LooseBalls, consts: EngineConstants)
     t_rel = balls.times - balls.start[:, None]
     n_att = len(ref.attackers)
     n_def = len(ref.defenders)
-    n_tot = n_att + n_def
 
     # Compute playability masks BEFORE reach_time_pairs so unplayable high-ball points are skipped!
     box = in_own_box(xy[..., 0], xy[..., 1])
@@ -1082,7 +1113,6 @@ class EventTrees:
         balls, spans, branch_mass = [], [], []
         start_row = 0
         k_full = samples
-        n_opts = len(rows)
         rows_arr = np.asarray(rows)
         # A defender who reaches the ball first controls it (clean), or it comes off him loose.
         q = q_ctrl(placed.speed[rows_arr][:, k_full], placed.pos[rows_arr][:, k_full, 2], tc)
@@ -1107,12 +1137,13 @@ class EventTrees:
                 ks = k_full[touches[j]]
                 t_k = SAMPLE_TIMES[ks]
                 future = futures[j]
-                legs = np.stack(
-                    [_nearest(future.at(float(t)).defenders, path[k, :2])[0] for t, k in zip(t_k, ks, strict=True)]
-                )
+                at_touch = [future.at(float(t)) for t in t_k]
+                legs = np.stack([_nearest(sc.defenders, path[k, :2])[0] for sc, k in zip(at_touch, ks, strict=True)])
                 v_in = _velocity(path, ks)
-                # The angle node turns relative to the side the leg is on, so a reflected touch turns the other way.
-                v_out = leg_deflection(v_in, path[ks], legs, cc, nodes * side_sign(v_in, path[ks], legs))
+                # The angle node turns relative to the side the leg is on, so a reflected touch turns the other way;
+                # a leg on the ball's line turns by the scene's chirality, which the reflection also flips.
+                sides = side_sign(v_in, path[ks], legs, [scene_chirality(sc) for sc in at_touch])
+                v_out = leg_deflection(v_in, path[ks], legs, cc, nodes * sides)
                 def_contacts.append(path[ks])
                 def_v_out.append(v_out)
                 leg_slots.append((offset, offset + n_def))
@@ -1351,11 +1382,10 @@ class EventTrees:
             t_k = SAMPLE_TIMES[ks]
             fut = futures_of(pick)
             prefetch_each(fut, t_k)
-            bodies = np.stack(
-                [f.at(float(t)).defenders.pos[b] for f, t, b in zip(fut, t_k, out.blocker[pick], strict=True)]
-            )
+            at_block = [f.at(float(t)) for f, t in zip(fut, t_k, strict=True)]
+            bodies = np.stack([sc.defenders.pos[b] for sc, b in zip(at_block, out.blocker[pick], strict=True)])
             v_in = np.stack([_velocity(shot.paths[i], k) for i, k in zip(pick, ks, strict=True)])
-            angles = half_nodes[blk_half] * side_sign(v_in, ball, bodies)
+            angles = half_nodes[blk_half] * side_sign(v_in, ball, bodies, [scene_chirality(sc) for sc in at_block])
             v_out = block_deflection(v_in, ball, bodies, tc.contacts, angles)
             mass = float(blocked.sum())
             add(

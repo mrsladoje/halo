@@ -902,3 +902,43 @@ def test_an_exactly_reflected_scene_gets_the_same_labels():
         a = np.array([[x.p, x.v, x.c, x.ev] for x in engine.label(scene, options)])
         b = [[x.p, x.v, x.c, x.ev] for x in engine.label(_mirrored(scene), [_mirrored_option(o) for o in options])]
         np.testing.assert_allclose(b, a, atol=1e-9)
+
+
+def test_scene_chirality_flips_under_the_reflection_and_breaks_on_line_ties():
+    rng = np.random.default_rng(7)
+    scene = Scene(
+        Team.build(rng.uniform(20, 60, (4, 2)), rng.normal(0, 2, (4, 2))), Team.build([[40, 34], [50, 30]]), 0
+    )
+    assert event_trees.scene_chirality(scene) == -event_trees.scene_chirality(_mirrored(scene))
+    symmetric = Scene(Team.build([[40, 30], [40, 38]]), Team.build([[50, 34]]), 0)
+    assert event_trees.scene_chirality(symmetric) == 1.0
+    # A body on the ball's line takes the tie value; off the line the cross product decides.
+    v, ball = np.array([[10.0, 0.0]] * 3), np.array([[40.0, 34.0]] * 3)
+    body = np.array([[41.0, 34.0], [41.0, 33.0], [41.0, 35.0]])
+    assert event_trees.side_sign(v, ball, body, [-1.0, -1.0, -1.0]).tolist() == [-1.0, 1.0, -1.0]
+    assert event_trees.side_sign(v, ball, body, 1.0).tolist() == [1.0, 1.0, -1.0]
+
+
+def test_a_defender_on_the_balls_line_gets_the_same_cost_in_the_reflected_scene():
+    # Codex round 2 (physics_edge): a pass along y = 34 through a defender on that line. The leg's angle node had
+    # the same sign in both scenes, so the reflected touch turned the same way and C changed (0.703 -> 0.651).
+    vm = ValueModel()
+    sym = ValueModel(*((g + g[:, ::-1]) / 2 for g in (vm.xt, vm.z_v, vm.z_c)))
+    engine = tree_engine(EngineConstants(), sym)
+    dx = 27.468370267103225
+    scene = _scene(
+        [[dx, 34], [dx + 22, 34], [dx + 8, 20]], [[dx + 8, 34], [dx + 16, 31.1838], [96, 34], [102, 34]], def_gk=3
+    )
+    option = Option("ground", (dx + 22, 34))
+    a, b = engine.label_option(scene, option), engine.label_option(_mirrored(scene), option)
+    assert 0 < a.p < 1
+    np.testing.assert_allclose([b.p, b.v, b.c, b.ev], [a.p, a.v, a.c, a.ev], atol=1e-9)
+
+
+def test_a_wide_parry_leaves_the_keeper_where_he_touched_the_ball():
+    # Codex round 2: a save 4 m to his side (past his 3.1 m dive reach) put him back at 3.1 m on landing.
+    consts = EngineConstants()
+    keeper = KeeperState((101.0, GOAL_Y), 4.0, consts, 0.9, (101.0, GOAL_Y + 4.0), 1.3125)
+    assert keeper.landing.tolist() == [101.0, GOAL_Y + 4.0]
+    reflected = KeeperState((101.0, GOAL_Y), -4.0, consts, 0.9, (101.0, GOAL_Y - 4.0), 1.3125)
+    assert reflected.landing.tolist() == [101.0, GOAL_Y - 4.0]
