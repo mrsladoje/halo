@@ -30,6 +30,7 @@ from halo_sport.kscev import (
     GOAL_Y,
     PASS_SAMPLES,
     PITCH_X,
+    PITCH_Y,
     SAMPLE_TIMES,
     Engine,
     Option,
@@ -328,13 +329,18 @@ def _pass_tags(scene: Scene, option: Option, label, names: list[str], consts, re
         raise ValueError(f"{len(rows)} launches match the engine's label of {option}")
     path = placed.pos[rows[0]]
     receiver = int(label.receiver)
-    # Arrival at the kick means nobody reaches the ball: the whole path is contested, with no receiver to wait for.
+    # Arrival at the kick means nobody reaches the ball: the path is contested with no receiver to wait for. A
+    # defender plays the ball only while it is in play: after the kick, and before its first sample off the pitch,
+    # where the event tree's restart ends the play.
     end = k_arr + 1 if k_arr > 0 else len(path)
     t_contest = np.array([float(SAMPLE_TIMES[s]) for s in range(end)])
     if k_arr > 0:
         t_recv = float(reach_time_pairs(scene.attackers, np.array([receiver]), arrival[None], consts.reaction)[0])
         t_contest[-1] = max(t_contest[-1], t_recv)
-    j, margin = _tightest(scene, path[:end, :2], path[:end, 2], t_contest, consts)
+    last = 0
+    while last + 1 < end and 0 <= path[last + 1, 0] <= PITCH_X and 0 <= path[last + 1, 1] <= PITCH_Y:
+        last += 1
+    j, margin = _tightest(scene, path[1 : last + 1, :2], path[1 : last + 1, 2], t_contest[1 : last + 1], consts)
     beaten = _bypassed(scene, arrival, label.arrival_time, consts)
     control = pitch_control_disc(scene, arrival, consts)
     upside = f"high:{beaten}" if beaten >= 1 else ("open" if control >= OPEN_CONTROL else "low")

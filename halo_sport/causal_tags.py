@@ -20,6 +20,7 @@ from halo_sport.kscev import (
     BALL_TYPES,
     PASS_SAMPLES,
     PITCH_X,
+    PITCH_Y,
     SAMPLE_TIMES,
     Engine,
     EngineConstants,
@@ -109,12 +110,17 @@ def nominal_pass(scene: Scene, option: Option, consts: EngineConstants) -> Nomin
 def _margins(
     scene: Scene, xy: np.ndarray, z: np.ndarray, t_contest: np.ndarray, consts: EngineConstants
 ) -> np.ndarray:
-    """Per defender, the smallest ``t_defender - t_contest`` over the path points he may play (``inf`` when none)."""
+    """Per defender, the smallest ``t_defender - t_contest`` over the path points he may play (``inf`` when none).
+    ``xy`` starts at the kick. The ball is in play as ``kscev.evaluate_passes`` has it: after the kick and up to the
+    first sample off the pitch, where the event tree's restart ends the play (no contest beyond the line)."""
     dfn = scene.defenders
     if len(dfn) == 0:
         return np.zeros(0)
+    on_pitch = (xy[:, 0] >= 0) & (xy[:, 0] <= PITCH_X) & (xy[:, 1] >= 0) & (xy[:, 1] <= PITCH_Y)
+    in_play = np.logical_and.accumulate(on_pitch)
+    in_play[0] = False  # the passer's own foot
     t_def = reach_time(dfn, xy, consts.reaction)
-    can = defender_can_play(dfn, xy, z, np.ones(len(xy), bool), consts)
+    can = defender_can_play(dfn, xy, z, in_play, consts)
     return np.where(can, t_def - t_contest[None], math.inf).min(axis=1)
 
 
@@ -161,7 +167,7 @@ def pass_tags(
         t_contest[-1] = max(t_contest[-1], t_receiver)
     else:
         # Nobody reaches the pass: it "arrives" at the kick and its receiver is a tie-break of the listing order.
-        # The contest is the whole ball path, with no receiver to wait for.
+        # The contest is the ball path while it is in play (``_margins``), with no receiver to wait for.
         xy, z, t_contest = nominal.path[:, :2], nominal.path[:, 2], SAMPLE_TIMES[: len(nominal.path)]
     obstacle, blocker, margin = _obstacle(_margins(scene, xy, z, t_contest, consts), names)
     beaten = bypassed(scene, arrival, float(SAMPLE_TIMES[k]), consts)

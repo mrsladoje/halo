@@ -14,6 +14,7 @@ from halo_sport import kscev
 from halo_sport.causal_tags import (
     CLEAR_MARGIN,
     _obstacle,
+    nominal_pass,
     option_tags,
     pass_tags,
     perceived_scene,
@@ -448,3 +449,42 @@ def test_a_pass_nobody_reaches_is_tagged_alike_in_any_listing_order():
     a = pass_tags(scene, options[3], names, engine.consts)
     b = pass_tags(flipped, options[3], names, engine.consts)
     assert a.margin < 0 and (a.obstacle, a.upside, a.downside) == (b.obstacle, b.upside, b.downside)
+
+
+def _out_of_play_pass():
+    """A driven pass from (80, 20) that nobody reaches: it rolls over the goal line at about 1.3 s. Only O1, at
+    (100, 2), gets near its path, and only beyond the line."""
+    att = _team([(80, 20), (20, 10), (20, 60)], np.zeros((3, 2)))
+    dfn = _team([(100, 2), (30, 5), (30, 63), (5, 34)], np.zeros((4, 2)), gk=3)
+    return Scene(att, dfn, 0), Option("driven", (100.0, 20.0)), ["O1", "O2", "O3", "O4"]
+
+
+def _in_play_margins(scene: Scene, path: np.ndarray, consts) -> tuple[np.ndarray, np.ndarray]:
+    """Per defender, the smallest margin over the samples the engine lets him play (after the kick, on the pitch up to
+    the first sample off it, ``kscev.evaluate_passes``), and over every sample of the path."""
+    xy, z = path[:, :2], path[:, 2]
+    on = (xy[:, 0] >= 0) & (xy[:, 0] <= kscev.PITCH_X) & (xy[:, 1] >= 0) & (xy[:, 1] <= kscev.PITCH_Y)
+    in_play = np.logical_and.accumulate(on)
+    in_play[0] = False
+    t = kscev.SAMPLE_TIMES[: len(xy)]
+    margin = kscev.reach_time(scene.defenders, xy, consts.reaction) - t[None]
+    low = z[None] <= consts.playable_height
+    return np.where(low & in_play[None], margin, math.inf).min(1), np.where(low, margin, math.inf).min(1)
+
+
+def test_a_pass_that_leaves_the_pitch_before_anyone_reaches_it_is_contested_only_in_play():
+    # Review round 4: a pass nobody reaches was contested over its whole 5 s path. O3 was timed at 5.00 s, 10.84 m
+    # beyond the goal line (-1.9 s), where the engine's restart has already ended the play (-0.7 s in play).
+    scene, option, names = _out_of_play_pass()
+    consts = label_engine().consts
+    nominal = nominal_pass(scene, option, consts)
+    assert nominal.arrival == 0 and (nominal.path[:, 0] > kscev.PITCH_X).any()
+    in_play, everywhere = _in_play_margins(scene, nominal.path, consts)
+    assert everywhere[0] < 0 < CLEAR_MARGIN < in_play.min()  # the scene separates the two rules
+    assert pass_tags(scene, option, names, consts).obstacle == "clear"
+
+
+def test_the_round4_pass_beyond_the_goal_line_names_its_in_play_margin():
+    # Review round 4: row 1986691:16306 slot 4 printed O3:-1.9s, timed beyond the goal line; in play it is -0.7 s.
+    scene, names, options, tags = _written_scene_tags("1986691:16306:m:2177")
+    assert tags[3].obstacle == "O3:-0.7s"

@@ -25,8 +25,8 @@ from halo_sport.decision import (
 )
 from halo_sport.gate1a_movement import label_engine
 from halo_sport.reward import engine_answer
-from halo_sport.tag_verifier import expected_tags, expected_targets, parse_prompt, verify_written
-from tests.cpu.test_causal_tags import shot_contest_margins
+from halo_sport.tag_verifier import _pass_tags, expected_tags, expected_targets, parse_prompt, verify_written
+from tests.cpu.test_causal_tags import _out_of_play_pass, shot_contest_margins
 from tests.cpu.test_decision import _frame
 
 MOMENT = gd.Moment("synthetic", 42, 0, 1)
@@ -223,3 +223,14 @@ def test_a_scored_action_the_verifier_cannot_place_is_a_disagreement_not_a_crash
     _, row = rows[0]
     with patch("halo_sport.tag_verifier.expected_tags", side_effect=ValueError("2 launches match")):
         assert verify_written(row["prompt"], row["target"]) == ["unverifiable: 2 launches match"]
+
+
+def test_the_verifier_contests_a_pass_only_until_it_leaves_the_pitch():
+    # Review round 4: the verifier timed a pass nobody reaches over its whole path, beyond the goal line.
+    scene, option, names = _out_of_play_pass()
+    engine = label_engine()
+    label = engine.label_option(scene, option)
+    assert label.feasible and label.arrival_time == 0
+    assert _pass_tags(scene, option, label, names, engine.consts)[0] == "clear"
+    # Row 1986691:16306 slot 4 printed O3:-1.9s, timed 10.84 m beyond the goal line; in play it is -0.7 s.
+    assert expected_tags(parse_prompt(ROUND3["1986691:16306:m:2177"]["prompt"]), engine)[3][0] == "O3:-0.7s"
