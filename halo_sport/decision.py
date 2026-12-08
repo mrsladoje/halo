@@ -481,7 +481,7 @@ def render_layout(
         SPORT_LINE if offside else NO_OFFSIDE_LINE,
         "Pitch 105x68 m. You attack left to right. Coordinates in m, speeds in m/s.",
         f"You have the ball and pass or shoot now. View direction {round(perception.view_deg):d} deg.",
-        f"YOU {_num(you.x)} {_num(you.y)} {you_speed}",
+        f"YOU {_num(you.x)} {_num(you.y)} {you_speed}" + (" GK" if you.is_gk else ""),
     ]
     sections = [("TEAMMATES", "T"), ("OPPONENTS", "O")]
     player_cols, option_cols = list(PLAYER_COLUMNS), list(OPTION_COLUMNS)

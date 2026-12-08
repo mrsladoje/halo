@@ -8,15 +8,18 @@ import pytest
 
 from halo_sport.decision import (
     ATTACKERS,
+    LAYOUTS,
     SPORT_LINE,
     Frame,
     PerceptionConstants,
     PromptOption,
     aggregate_samples,
     answer_key,
+    assign_ids,
     decision_gap,
     mirror_option,
     perceive,
+    render_layout,
     render_prompt,
 )
 from halo_sport.kscev import Engine, EngineConstants, Option, OptionLabel
@@ -264,3 +267,20 @@ def test_an_option_impossible_in_one_hidden_sample_marks_its_key_infeasible():
     keys = answer_key(perception, [Option("ground", (60.0, 30.0)), Option("ground", (55.0, 40.0))], Stub(),
                       np.random.default_rng(1), PerceptionConstants(key_samples=4))  # fmt: skip
     assert [k.feasible for k in keys] == [False, True]
+
+
+def test_a_goalkeeper_passer_is_marked_on_the_you_line_in_every_layout():
+    """The engine reads the passer's keeper role (``Team.build(gk=...)``), so the prompt must show it: at
+    2006229/36812 the role alone changed a kept target under three identical prompts (Codex round 2)."""
+    frame = _frame()
+    keeper, field = (perceive(f, np.random.default_rng(4)) for f in (replace(frame, att_gk=frame.passer), frame))
+    ids = assign_ids(keeper, np.random.default_rng(5))
+    ids_field = assign_ids(field, np.random.default_rng(5))
+    for layout in LAYOUTS:
+        a = render_layout(keeper, OPTIONS, ids, layout, rng=np.random.default_rng(6))
+        b = render_layout(field, OPTIONS, ids_field, layout, rng=np.random.default_rng(6))
+        you_a = next(line for line in a.splitlines() if line.startswith("YOU "))
+        you_b = next(line for line in b.splitlines() if line.startswith("YOU "))
+        assert you_a == you_b + " GK"
+        assert len(you_b.split()) == 5 and len(you_a.split()) == 6
+
