@@ -57,8 +57,12 @@ NO_OFFSIDE_SHARE = 0.15
 TRAP_MARGIN = 0.25  # share of the EV range between the classes (DEFAULT)
 BANDS = (("easy", 0.40), ("medium", 0.20), ("hard", 0.0))
 CALIBRATION = td.IDSSE_MATCHES + td.SC_CALIBRATION
-ENGINE_FILES = ("halo_sport/kscev.py", "halo_sport/movement.py", "halo_sport/event_trees.py", "halo_sport/decision.py",
-                "halo_sport/causal_tags.py", "halo_sport/fitted")  # fmt: skip
+# Every module on the label path: the moments, the perception, the options, the label engine and its factory, the
+# tags and their verifier, the reward's engine answer, and the fitted constants (``engine_commit`` marks a dirty one).
+ENGINE_FILES = ("halo_sport/generate_dataset.py", "halo_sport/tracking_data.py", "halo_sport/oracle.py",
+                "halo_sport/gate1a_movement.py", "halo_sport/decision.py", "halo_sport/options.py",
+                "halo_sport/kscev.py", "halo_sport/movement.py", "halo_sport/event_trees.py", "halo_sport/causal_tags.py",
+                "halo_sport/tag_verifier.py", "halo_sport/reward.py", "halo_sport/fitted")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -754,6 +758,7 @@ def run_shard(matches, n: int, workers: int, out: Path, consts: PerceptionConsta
         "engine_commit": commit or engine_commit(),
         "key_samples": consts.key_samples,
         "antithetic": consts.antithetic,
+        "perception": asdict(consts),
         "se_mult": SE_MULT,
         "seed": seed,
         "mirror": mirror,
@@ -773,7 +778,7 @@ def run_shard(matches, n: int, workers: int, out: Path, consts: PerceptionConsta
     return info
 
 
-SHARED_KEYS = ("engine_commit", "key_samples", "antithetic", "se_mult", "seed", "mirror", "matches",
+SHARED_KEYS = ("engine_commit", "key_samples", "antithetic", "perception", "se_mult", "seed", "mirror", "matches",
                "moments_requested", "jobs_total", "shards", "moments_found_by_source")  # fmt: skip
 
 
@@ -796,7 +801,7 @@ def merge(dirs: list[Path], out: Path) -> dict:
     if not infos:
         raise ValueError("no shard directories")
     for key in SHARED_KEYS:
-        values = {json.dumps(i[key], sort_keys=True) for i in infos}
+        values = {json.dumps(i.get(key), sort_keys=True) for i in infos}
         if len(values) > 1:
             raise ValueError(f"the shards differ in {key}: {sorted(values)}")
     first = infos[0]
@@ -825,6 +830,7 @@ def merge(dirs: list[Path], out: Path) -> dict:
         "engine_commit": first["engine_commit"],
         "key_samples": first["key_samples"],
         "antithetic": first["antithetic"],
+        "perception": first.get("perception"),
         "se_mult": first["se_mult"],
         "seed": first["seed"],
         "mirror": first["mirror"],

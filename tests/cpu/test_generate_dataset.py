@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -342,3 +343,26 @@ def test_drop_shares_count_moments_and_rows_separately():
     assert counts[gd.BALANCE_CAP] == {"unit": "row", "count": 4, "share": 1.0}
     assert all(counts[f]["unit"] == "moment" for f in gd.FILTERS)
     assert all(c["share"] is None or 0 <= c["share"] <= 1 for c in counts.values())
+
+
+def test_merge_refuses_shards_with_other_perception_constants(fake_generator, tmp_path):
+    """Shards with hidden-speed priors of 1 and 5 m/s merged silently, and the manifest named neither (Codex round 2)."""
+    dirs = [tmp_path / f"s{i}" for i in range(2)]
+    for i, (d, sigma) in enumerate(zip(dirs, (1.0, 5.0), strict=True)):
+        d.mkdir()
+        consts = PerceptionConstants(key_samples=4, antithetic=True, hidden_speed_sigma=sigma)
+        gd.run_shard(gd.CALIBRATION, 20, 1, d, consts, 3, True, i, 2, commit="abc")
+    with pytest.raises(ValueError, match="perception"):
+        gd.merge(dirs, tmp_path / "m")
+    consts = PerceptionConstants(key_samples=4, antithetic=True, hidden_speed_sigma=5.0)
+    (tmp_path / "one").mkdir()
+    manifest = gd.run(gd.CALIBRATION, 20, 1, tmp_path / "one", consts, 3, True, commit="abc")
+    assert manifest["perception"]["hidden_speed_sigma"] == 5.0
+
+
+def test_dirty_check_covers_the_whole_label_path():
+    root = Path(gd.__file__).resolve().parent.parent
+    need = ["generate_dataset.py", "options.py", "reward.py", "tracking_data.py", "gate1a_movement.py", "decision.py",
+            "causal_tags.py", "tag_verifier.py", "kscev.py", "event_trees.py", "movement.py", "fitted"]  # fmt: skip
+    assert all(f"halo_sport/{n}" in gd.ENGINE_FILES for n in need)
+    assert all((root / f).exists() for f in gd.ENGINE_FILES)
