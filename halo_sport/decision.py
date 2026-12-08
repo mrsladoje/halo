@@ -130,6 +130,19 @@ class Perception:
     players: tuple[SeenPlayer, ...]
     view_deg: float
     speeds_hidden: bool
+    # Never printed: the (team, index, "pos" | "vel") of every printed disc that misses the tracked state (a remembered
+    # player who outran top speed, or a tracking outlier). The generator drops such a decision (``drop_reason``)
+    # instead of moving a printed number towards the hidden state.
+    disc_misses: tuple[tuple[str, int, str], ...] = field(default=(), compare=False, repr=False)
+
+
+# The drop reason of a decision whose prompt states a disc that misses the tracked state (``Perception.disc_misses``).
+OUTSIDE_STATED_DISC = "tracked_state_outside_stated_disc"
+
+
+def perception_drop_reason(perception: Perception) -> str | None:
+    """``OUTSIDE_STATED_DISC`` when a printed disc of ``perception`` misses its tracked state, else ``None``."""
+    return OUTSIDE_STATED_DISC if perception.disc_misses else None
 
 
 def view_direction(frame: Frame, consts: PerceptionConstants) -> np.ndarray:
@@ -172,13 +185,9 @@ def _shown(value) -> np.ndarray:
     return np.array([round(float(value[0]), 1), round(float(value[1]), 1)])
 
 
-def _capped(true: np.ndarray, shown: np.ndarray, radius: float) -> np.ndarray:
-    """``shown`` moved towards ``true`` until it lies within ``radius - SHOWN_ROUNDING`` of it, then printed: the
-    stated disc of ``radius`` around the print then contains ``true``. A ``shown`` already that close is unchanged."""
-    inner = max(radius - SHOWN_ROUNDING, 0.0)
-    off = np.asarray(shown, float) - true
-    dist = float(np.hypot(*off))
-    return _shown(true + off * (inner / dist) if dist > inner else shown)
+def _misses(true, shown_x: float, shown_y: float, radius: float) -> bool:
+    """The printed disc of ``radius`` around the printed centre misses the tracked ``true``."""
+    return bool(math.hypot(float(true[0]) - shown_x, float(true[1]) - shown_y) > radius + 1e-9)
 
 
 def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants | None = None) -> Perception:
@@ -205,7 +214,7 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
         0.0,
     )
 
-    seen = []
+    seen, misses = [], []
     teams = (
         (ATTACKERS, frame.att_pos, frame.att_vel, frame.past_att_pos, frame.past_att_vel, frame.att_gk),
         (DEFENDERS, frame.def_pos, frame.def_vel, frame.past_def_pos, frame.past_def_vel, frame.def_gk),
@@ -242,45 +251,38 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
                     continue
                 age = frame.past_age
                 # The radius is the farthest he can have run since the scan at top speed, so it is honest by
-                # physics; the shown position is the scan itself. A player who ran faster than top speed (or a
-                # tracking error) would leave that disc: his shown position is then capped to the stated radius
-                # around where he is now (PRD §6.2: the shown position is the true one plus an error inside the
-                # stated radius), the only case in which the current position enters.
+                # physics; the shown position is the scan itself and never looks at where he is now. A player who
+                # ran faster than top speed (or a tracking error) leaves that disc: ``disc_misses`` records it and the
+                # generator drops the decision, so no printed number depends on the hidden state.
                 p_err = _ceil1(age * consts.memory_top_speed)
-                scan_pos = np.asarray(past[i], float)
-                if not np.isfinite(scan_pos).all():
+                shown_pos = np.asarray(past[i], float)
+                if not np.isfinite(shown_pos).all():
                     continue
-                shown_pos = _capped(pos[i], scan_pos, p_err)
                 # The velocity of the same scan, never the hidden current one; with no measured scan velocity, the
                 # still prior inside the stated radius.
                 scan_vel = None if past_vel is None else np.asarray(past_vel[i], float)
                 shown_vel = _shown(scan_vel if scan_vel is not None and np.isfinite(scan_vel).all() else np.zeros(2))
                 # His speed now is at most top speed, so his velocity now is within |shown| + top speed of the shown
-                # one: honest by physics like the position radius, read from the shown numbers only, rounded up. A
-                # current speed above top speed caps the shown velocity towards the current one, as for the position.
-                for _ in range(20):
-                    v_err = _ceil1(math.hypot(*shown_vel) + consts.memory_top_speed)
-                    if math.hypot(*(shown_vel - vel[i])) <= v_err:
-                        break
-                    shown_vel = _capped(vel[i], shown_vel, v_err)
-                else:
-                    shown_vel = _shown(vel[i])
-                    v_err = _ceil1(math.hypot(*shown_vel) + consts.memory_top_speed)
-            seen.append(
-                SeenPlayer(
-                    team,
-                    i,
-                    gk == i,
-                    round(float(shown_pos[0]), 1),
-                    round(float(shown_pos[1]), 1),
-                    round(float(shown_vel[0]), 1),
-                    round(float(shown_vel[1]), 1),
-                    round(p_err, 1),
-                    round(v_err, 1),
-                    round(age, 1),
-                )
+                # one: honest by physics like the position radius, read from the shown numbers only, rounded up.
+                v_err = _ceil1(math.hypot(*shown_vel) + consts.memory_top_speed)
+            q = SeenPlayer(
+                team,
+                i,
+                gk == i,
+                round(float(shown_pos[0]), 1),
+                round(float(shown_pos[1]), 1),
+                round(float(shown_vel[0]), 1),
+                round(float(shown_vel[1]), 1),
+                round(p_err, 1),
+                round(v_err, 1),
+                round(age, 1),
             )
-    return Perception(you, tuple(seen), view_deg, speeds_hidden)
+            if q.pos_err > 0 and _misses(pos[i], q.x, q.y, q.pos_err):
+                misses.append((team, i, "pos"))
+            if q.vel_err > 0 and not speeds_hidden and _misses(vel[i], q.vx, q.vy, q.vel_err):
+                misses.append((team, i, "vel"))
+            seen.append(q)
+    return Perception(you, tuple(seen), view_deg, speeds_hidden, tuple(misses))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

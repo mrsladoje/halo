@@ -235,16 +235,17 @@ def test_a_remembered_player_never_shows_his_hidden_current_velocity():
     frame = _frame()
     past = frame.att_pos.copy()
     remembered = replace(frame, past_att_pos=past, past_def_pos=frame.def_pos.copy(), past_age=1.5)
-    # Current speeds below top speed (7.2 and 7.4 m/s): a speed above it caps the shown velocity towards the current
-    # one so the stated disc stays honest (test_perception_containment).
+    # Current speeds above top speed too (review round 4): the shown scan velocity never moves towards the hidden
+    # one; a disc that misses the tracked velocity drops the decision instead (test_perception_containment).
     att_vel = remembered.att_vel + [4.0, 4.0]
     att_vel[frame.passer] = frame.att_vel[frame.passer]  # his own speed sets his view; only the others change
-    faster = replace(remembered, att_vel=att_vel, def_vel=remembered.def_vel - [6.0, 3.0])
-    for seed in range(5):
-        a, b = perceive(remembered, np.random.default_rng(seed)), perceive(faster, np.random.default_rng(seed))
-        for pa, pb in zip(a.players, b.players, strict=True):
-            if pa.age_s > 0:
-                assert (pa.vx, pa.vy) == (pb.vx, pb.vy) == (0.0, 0.0)
+    for def_shift in ([6.0, 3.0], [12.0, 9.0]):
+        faster = replace(remembered, att_vel=att_vel, def_vel=remembered.def_vel - def_shift)
+        for seed in range(5):
+            a, b = perceive(remembered, np.random.default_rng(seed)), perceive(faster, np.random.default_rng(seed))
+            for pa, pb in zip(a.players, b.players, strict=True):
+                if pa.age_s > 0:
+                    assert (pa.vx, pa.vy) == (pb.vx, pb.vy) == (0.0, 0.0)
 
 
 def test_the_passer_is_shown_and_labelled_at_one_decimal_and_keeps_his_keeper_flag():

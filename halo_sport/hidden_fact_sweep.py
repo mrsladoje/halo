@@ -76,8 +76,8 @@ def changed_frame(frame: Frame, perception: Perception, rng, consts: PerceptionC
     - every unperceived player moved behind the passer (more than 110 deg off his view) with a new velocity and no
       remembered scan;
     - every remembered player (seen only in the last scan) at a new TRUE current position and velocity: still behind
-      the passer and within the memory radius of his scan, so the prompt still shows the scan (a player whose scan is
-      already clipped to that radius stays where he is);
+      the passer and within the memory radius of his scan, so the prompt still shows the scan (a player already
+      outside that radius stays where he is);
     - with hidden speeds, every currently seen player's velocity redrawn, and the passer's speed scaled (his
       direction, and so his view, kept; only when he runs faster than ``still_speed``)."""
     consts = consts or PerceptionConstants()
@@ -125,7 +125,7 @@ def changed_frame(frame: Frame, perception: Perception, rng, consts: PerceptionC
                         and new[1] <= 67.5
                     ):
                         # A new current speed at most top speed: the stated velocity disc (shown scan speed plus
-                        # top speed) then holds it, so ``perceive`` shows the same scan velocity uncapped.
+                        # top speed) then holds it, so the move adds no ``disc_misses`` drop to the decision.
                         v = rng.normal(0, 3, 2)
                         pos[i], vel[i] = new, v * min(1.0, consts.memory_top_speed / max(float(np.hypot(*v)), 1e-9))
                         moved_remembered += 1
