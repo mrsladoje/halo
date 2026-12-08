@@ -115,7 +115,7 @@ class CheckResult:
 
     def __post_init__(self) -> None:
         if self.state == "fail":
-            self.fallback = bars.FALLBACKS[self.check] or "The PRD names no fallback: report to the project lead."
+            self.fallback = bars.FALLBACKS.get(self.check) or "The PRD names no fallback: report to the project lead."
 
     def write(self, out: Path, smoke: bool = False) -> Path:
         """``check_<n>.json``; a smoke run (``--limit``) writes ``check_<n>_smoke.json``, which no verdict reads."""
@@ -1853,7 +1853,7 @@ INNER_MATCHES = ("J03WR9", "2006229")
 SCOPES = {"inner": INNER_MATCHES, "dev": td.SC_DEVELOPMENT}
 REALISM_MATCHES = INNER_MATCHES + td.SC_DEVELOPMENT  # no movement model trains on these
 SCOREBOARD_BASELINES = ("static", "constant_velocity", "calibrated_physics")
-GATE_FILES = (3, 4, 5, 8, 9, 10)
+GATE_FILES = (3, 4, 5, 8, 9, 10, 11)  # 11: shot_best_check writes its record
 
 
 def _verify_inner_matches() -> None:
@@ -1952,10 +1952,11 @@ GATE_SCOPES = {
     8: td.IDSSE_MATCHES + td.SC_CALIBRATION,
     9: td.SC_DEVELOPMENT,
     10: td.SC_DEVELOPMENT,
+    11: td.IDSSE_MATCHES + td.SC_CALIBRATION,
 }
 MOVEMENT_MODEL_CHECKS = (3,)
-LABEL_ENGINE_CHECKS = (8, 10)  # checks of the corpus label engine: its name and the digests of its fitted files
-INPUT_FILE_CHECKS = (4, 5)  # checks read from another session's file: its digest
+LABEL_ENGINE_CHECKS = (8, 10, 11)  # checks of the corpus label engine: its name and the digests of its fitted files
+INPUT_FILE_CHECKS = (4, 5, 11)  # checks read from another session's file: its digest
 
 
 def record_problems(n: int, d: dict, model: str, revision: str) -> list[str]:
