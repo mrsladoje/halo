@@ -154,10 +154,13 @@ def test_fewer_than_two_options_is_a_caller_error():
         audit_fields([OptionEstimate(0.5, 1.0, 1.0, 0.0)])
 
 
-def test_empty_listed_ids_accepts_any_well_formed_agent():
+def test_only_listed_agent_ids_are_valid():
+    # PRD §6.3: an <agent_id> not listed in the prompt scores R = -1; a caller with no listed agents accepts none
     text = _with(1, "2 O9:+0.2s high:3 exposed:2 0.48 19.5 3.4 7.59")
-    assert score(text, TRUTH).valid
+    assert not score(text, TRUTH).valid
     assert not score(text, TRUTH, LISTED).valid
+    assert not score(_block(*LINES), TRUTH).valid  # O3 and O7 are invented when nothing is listed
+    assert score(_block(*LINES), TRUTH, LISTED).valid
 
 
 def test_negative_cost_is_allowed_on_a_shot_only():

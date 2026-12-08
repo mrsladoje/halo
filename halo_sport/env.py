@@ -33,10 +33,16 @@ def grade_of(reward: float) -> float:
 
 
 def answer_key(answer: str | Mapping[str, Any]) -> tuple[list[OptionTruth], frozenset[str]]:
-    """The answer key of one row's ``answer`` cell: a JSON string or a mapping with ``truth`` and ``listed_ids``."""
+    """The answer key of one row's ``answer`` cell: a JSON string or a mapping with ``truth`` and ``listed_ids``.
+
+    ``listed_ids`` is required: ``reward.score`` accepts only listed agent IDs, so a key without them would grade
+    every agent obstacle invalid instead of failing here.
+    """
     data = json.loads(answer) if isinstance(answer, str) else answer
+    if "listed_ids" not in data:
+        raise KeyError("answer key has no listed_ids")
     truth = [OptionTruth(**t) for t in data["truth"]]
-    return truth, frozenset(data.get("listed_ids", ()))
+    return truth, frozenset(data["listed_ids"])
 
 
 def grade_completion(

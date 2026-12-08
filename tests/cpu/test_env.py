@@ -91,6 +91,23 @@ def test_grpo_record_round_trips_the_answer_key():
         grpo_record(ROW | {"system": "another prompt"})
 
 
+def test_answer_key_requires_the_listed_ids():
+    record = grpo_record(ROW)
+    data = json.loads(record["answer"])
+    del data["listed_ids"]
+    with pytest.raises(KeyError):
+        answer_key(json.dumps(data))
+
+
+def test_an_invented_agent_id_grades_zero():
+    text = engine_answer(TRUTH).replace("O3:", "O9:")
+    assert "O9" not in LISTED
+    grade, breakdown = grade_completion(text, TRUTH, frozenset(LISTED))
+    assert grade == 0.0 and not breakdown.valid
+    grade, breakdown = grade_completion(engine_answer(TRUTH), TRUTH, frozenset())
+    assert grade == 0.0 and not breakdown.valid  # no listed agents: O3 and O7 are invented
+
+
 # --- The Halo environment itself (needs Halo's training stack: skipped in the engine venv) ---
 
 

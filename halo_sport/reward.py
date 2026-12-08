@@ -190,15 +190,16 @@ def audit_fields(estimates: Sequence[OptionEstimate]) -> AuditFields:
     return AuditFields(s + 1, r + 1, estimates[r].p, p_break, "chal" if chal else "safe", p_star)
 
 
-def _obstacle(tag: str, listed_ids: frozenset[str]) -> tuple[str, str, float] | None:
-    """``(kind, agent_id, dt)`` of an obstacle tag, or ``None`` when it breaks the grammar."""
+def _obstacle(tag: str, listed_ids: frozenset[str] | None) -> tuple[str, str, float] | None:
+    """``(kind, agent_id, dt)`` of an obstacle tag, or ``None`` when it breaks the grammar or names an agent outside
+    ``listed_ids`` (``None`` skips that check: grading a tag already validated, or the answer key)."""
     if tag in ("rule_block", "clear"):
         return tag, "", 0.0
     match = _AGENT_OBSTACLE.match(tag)
     if match is None:
         return None
     dt = float(match.group(2))
-    if not math.isfinite(dt) or (listed_ids and match.group(1) not in listed_ids):
+    if not math.isfinite(dt) or (listed_ids is not None and match.group(1) not in listed_ids):
         return None
     return "agent", match.group(1), dt
 
@@ -254,7 +255,8 @@ def _parse_audit(line: str, k: int) -> AuditFields:
 def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[str] = frozenset()) -> ParsedAnswer:
     """Parse one completion against its ``K`` options; raise ``InvalidAnswer`` on any breach of the contract.
 
-    An empty ``listed_ids`` accepts any well-formed agent ID; the generator always passes the prompt's IDs.
+    ``listed_ids`` are the agent IDs the prompt lists; an agent obstacle naming any other ID is invalid, so an empty
+    set accepts no agent ID at all (PRD §6.3: only listed agent IDs).
     """
     if text.count(OPEN_TAG) != 1 or text.count(CLOSE_TAG) != 1:
         raise InvalidAnswer("not exactly one decision block")
@@ -328,7 +330,7 @@ def _count_score(guess: tuple[str, int] | None, true: tuple[str, int] | None) ->
 
 def why_score(tags: OptionTags, truth: OptionTruth, dt_scale: float = 0.25) -> float:
     """One option's causal-tag score ``0.50 s_obstacle + 0.25 s_upside + 0.25 s_downside``; an untagged key gives 0."""
-    guess, true = _obstacle(tags.obstacle, frozenset()), _obstacle(truth.obstacle, frozenset())
+    guess, true = _obstacle(tags.obstacle, None), _obstacle(truth.obstacle, None)
     s_obstacle = 0.0
     if guess is not None and true is not None and guess[0] == true[0]:
         if guess[0] != "agent":
