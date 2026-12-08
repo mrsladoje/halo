@@ -753,8 +753,9 @@ def _grid(base: TreeConstants, grid: dict[str, tuple]) -> list[TreeConstants]:
 def refit(pass_spec: str | None, shot_spec: str | None, workers: int) -> tuple[dict, dict]:
     """The contact constants of ``PASS_GRID`` and ``SHOT_GRID`` with the best likelihood of the shares they move
     (the pass shares after clean interceptions; the shot shares but the rebound goal rate), on the calibration
-    matches. Returns them and the score of every grid point."""
-    base = TreeConstants.fitted()
+    matches. Returns them and the score of every grid point. The trees simulate every share here: the measured
+    shares (``event_trees.MeasuredShares``) replace only the shares still outside after this refit (PRD §6.1)."""
+    base = replace(TreeConstants.fitted(), measured=None)
     pass_tcs, shot_tcs = _grid(base, PASS_GRID), _grid(base, SHOT_GRID)
     passes, _, shots = simulate(pass_tcs, shot_tcs, pass_spec, shot_spec, workers)
     fitted: dict = {}

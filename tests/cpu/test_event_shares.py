@@ -498,3 +498,21 @@ def test_the_race_fit_recovers_a_known_share_and_beats_the_constant_forecast():
     brier = report["brier_out_of_fold"]
     assert brier["margin+speed"]["binary_no_exit"][0] < brier["constant"]["binary_no_exit"][0] - 0.01
     assert report["fitted_p_us_no_exit"] == pytest.approx(report["real_us_no_exit"], abs=0.02)
+
+
+def test_the_contact_refit_simulates_every_share_even_with_measured_shares_fitted(monkeypatch):
+    """PRD §6.1: the measured shares replace only what is still outside after the refit, so the refit itself scores
+    the simulated shares of every grid point."""
+    from halo_sport.event_trees import MeasuredShares
+
+    seen = []
+
+    def fake_simulate(pass_tcs, shot_tcs, *_):
+        seen.extend(pass_tcs + shot_tcs)
+        return [], [], []
+
+    fitted = TreeConstants(measured=MeasuredShares(loose_recovery_own=0.1, rebound_goal=0.0))
+    monkeypatch.setattr(es.TreeConstants, "fitted", classmethod(lambda cls, *a, **k: fitted))
+    monkeypatch.setattr(es, "simulate", fake_simulate)
+    es.refit(None, None, 1)
+    assert seen and all(tc.measured is None for tc in seen)
