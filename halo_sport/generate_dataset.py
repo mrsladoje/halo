@@ -531,7 +531,7 @@ def balance(rows: list[dict]) -> tuple[list[dict], int]:
         units.setdefault(r.get("pair_id") or r["id"], []).append(i)
     pairs = [k for k, idx in units.items() if len(idx) > 1]
     single = {b: {"trap": [], "safe": []} for b in bands}
-    for k, idx in units.items():
+    for idx in units.values():
         if len(idx) == 1:
             single[rows[idx[0]]["band"]][rows[idx[0]]["kind"]].append(idx[0])
     contrib = {k: [(rows[i]["band"], rows[i]["kind"]) for i in units[k]] for k in pairs}

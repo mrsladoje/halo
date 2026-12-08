@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -311,14 +314,11 @@ def test_balance_is_exactly_50_50_when_only_pairs_hold_the_excess():
 
 def test_balance_does_not_depend_on_the_hash_seed():
     """The same rows kept pairs A and C under one PYTHONHASHSEED and B and C under another (Codex round 2)."""
-    import subprocess
-    import sys
-
     code = ("from halo_sport import generate_dataset as gd\n"
             "rows=[dict(id=k+str(i),pair_id=k,band='easy',kind=c,offside=True,speeds_hidden=False)"
             " for k,c in (('A','trap'),('B','trap'),('C','safe')) for i in range(2)]\n"
             "print([r['id'] for r in gd.balance(rows)[0]])")  # fmt: skip
-    out = {subprocess.run([sys.executable, "-c", code], env={**__import__("os").environ, "PYTHONHASHSEED": str(h)},
+    out = {subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONHASHSEED": str(h)},
                           capture_output=True, text=True, check=True).stdout for h in range(1, 7)}  # fmt: skip
     assert len(out) == 1
 
