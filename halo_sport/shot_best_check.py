@@ -35,6 +35,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import subprocess
 import sys
 import time
@@ -315,12 +316,16 @@ def input_digest(rows: list[dict], label_inputs: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps([ident, sorted(label_inputs.items())]).encode()).hexdigest()
 
 
-def run_hack_test() -> bool:
+def run_hack_test(workers: int) -> bool:
+    """Run the always-shoot test on rows of this engine: its row cache is keyed by the engine files, and without a
+    matching file it redraws (``HALO_SPORT_HACK_REGENERATE``) instead of reading an older engine's rows."""
     root = Path(__file__).resolve().parent.parent
+    env = {k: v for k, v in os.environ.items() if k != "HALO_SPORT_HACK_ROWS"}
+    env |= {"HALO_SPORT_HACK_REGENERATE": "1", "HALO_SPORT_HACK_WORKERS": str(workers)}
     done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", HACK_TEST], cwd=root,
-                          capture_output=True, text=True)  # fmt: skip
+                          capture_output=True, text=True, env=env)  # fmt: skip
     _say(done.stdout[-2000:])
-    return done.returncode == 0
+    return done.returncode == 0 and "1 passed" in done.stdout  # a skipped test is no pass
 
 
 def build_record(rows: list[dict], hack_passed: bool | None, real: list[dict] | None, setting: dict) -> dict:
@@ -423,7 +428,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     start = time.time()
     rows = generate(args.decisions, args.seed, args.workers)
     real = None if args.no_real else real_shot_shares(args.workers)
-    hack = None if args.skip_hack_test else run_hack_test()
+    hack = None if args.skip_hack_test else run_hack_test(args.workers)
     setting = {"decisions": args.decisions, "seed": args.seed, "key_samples": gd.CORPUS_KEY_SAMPLES,
                "antithetic": True, "se_mult": gd.SE_MULT, "mirror": True, "matches": list(gd.CALIBRATION),
                "smoke": args.decisions < DEFAULT_DECISIONS}  # fmt: skip
