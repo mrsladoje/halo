@@ -41,6 +41,7 @@ from halo_sport.decision import (
     Frame,
     Perception,
     PerceptionConstants,
+    answer_key,
     movement_draw,
     perceive,
     sample_scene,
@@ -245,8 +246,9 @@ def oracle_exclusions(matches: Sequence[str]) -> dict[str, int]:
 
 
 def kicker_on_pitch(event: MovementEvent) -> bool:
-    """The kicker has a tracked position at the kick frame, so ``build_query`` can place him."""
-    return not np.isnan(track(event.rp.match_id).pos[event.rp.frame, event.rp.passer, 0])
+    """The kicker is present at the kick frame (``Tracking.present``: a finite position and a finite velocity), so
+    ``build_query`` (``tracking_data.scene_at``) can place him."""
+    return bool(track(event.rp.match_id).present(event.rp.frame)[event.rp.passer])
 
 
 def load_events(matches: Sequence[str]) -> list[MovementEvent]:
@@ -1543,67 +1545,102 @@ def label_input_hashes(label_spec: str | None = None) -> dict[str, str]:
     return {n: file_hash(fitted / n) for n in names if (fitted / n).exists()}
 
 
-def _crn_job(args) -> tuple[float, float, bool, dict] | None:
-    """Standard errors with and without common random numbers, whether the best option of two independent labels
-    differs, and the decision's record (match, frame, seed, options); ``None`` for a decision with fewer than 2
-    options."""
-    event, seed, label_spec = args
-    q = build_query(event)
+def corpus_key_constants() -> PerceptionConstants:
+    """The answer-key setting of the corpus generator (``generate_dataset``): ``CORPUS_KEY_SAMPLES`` (48) hidden-state
+    samples in antithetic pairs."""
+    from halo_sport import generate_dataset as gd  # noqa: PLC0415 (the generator imports this module)
+
+    return PerceptionConstants(key_samples=gd.CORPUS_KEY_SAMPLES, antithetic=True)
+
+
+def pair_means(keys, antithetic: bool = True) -> np.ndarray:
+    """``EV_i`` of every option of an answer key ``(samples, options)``; with antithetic samples, the means of each
+    pair (a draw and its negated draw are adjacent), the units the corpus's standard error uses (PRD §6.4)."""
+    ev = np.column_stack([np.asarray(k.ev_samples, float) for k in keys])
+    return ev.reshape(-1, 2, ev.shape[1]).mean(axis=1) if antithetic else ev
+
+
+def _crn_job(args) -> tuple[float, float, bool, dict] | str:
+    """One generated decision of the corpus (``generate_dataset.label`` of a calibration moment, 48 antithetic
+    hidden-state samples, the generator's filters with ``g_min`` from 3 x SE): standard errors of
+    ``EV_best - EV_second`` with and without common random numbers, whether the best option of two independent keys
+    differs, and the decision's record. A moment the generator does not keep gives its filter's name instead.
+
+    Best and second are the generator's own key's. The two standard errors come from two further independent answer
+    keys on the same perception and options, so the key that passed the ``g_min`` filter never measures its own
+    noise: ``shared`` takes both options from one key (common random numbers), ``independent`` takes the second
+    option from the other key."""
+    from halo_sport import generate_dataset as gd  # noqa: PLC0415 (the generator imports this module)
+
+    moment, seed = args
+    cfg = corpus_key_constants()
+    gen = gd.label(moment, seed, cfg)
+    reason = gd.drop_reason(gen)
+    if reason is not None:
+        return reason
     engine = label_engine()
-    label = resolve(label_spec) or engine_label
-    consts = PerceptionConstants()
-    perception = perceive(decision_frame(q), np.random.default_rng(seed), consts)
-    options = sampled_decision_options(event, perception)
-    if len(options) < 2:
-        return None
-    shared = ev_samples(engine, perception, options, label, seed + 1, consts)
-    independent = ev_samples(engine, perception, options, label, seed + 2, consts)
-    select = ev_samples(engine, perception, options, label, seed + 3, consts)
+    shared, independent = (
+        pair_means(answer_key(gen.perception, gen.options, engine, np.random.default_rng([seed, j]), cfg, gen.offside))
+        for j in (1, 2)
+    )
+    se_crn, se_ind = crn_standard_errors(shared, independent, pair_means(gen.keys))
     flip = bool(np.argmax(shared.mean(axis=0)) != np.argmax(independent.mean(axis=0)))
     record = {
-        "match": event.match_id,
-        "frame": int(event.rp.frame),
+        "moment": moment.key,
+        "match": moment.match,
+        "frame": int(moment.frame),
+        "kind": moment.kind,
         "seed": int(seed),
-        "options": [[o.ball_type, None if o.aim is None else [float(o.aim[0]), float(o.aim[1])]] for o in options],
+        "offside": bool(gen.offside),
+        "options": [[o.ball_type, None if o.aim is None else [float(o.aim[0]), float(o.aim[1])]] for o in gen.options],
     }
-    return (*crn_standard_errors(shared, independent, select), flip, record)
+    return se_crn, se_ind, flip, record
 
 
-def run_crn(events, label_spec: str | None, workers: int, seed: int = 0) -> CheckResult:
-    """Check 8 on exactly ``CRN_DECISIONS`` decisions with at least 2 options, drawn in a fixed random order."""
-    order = np.random.default_rng(seed).permutation(len(events))
-    got, skipped, start = [], 0, 0
+def run_crn(moments, label_spec: str | None, workers: int, seed: int = 0) -> CheckResult:
+    """Check 8 (PRD §6.1) on exactly ``CRN_DECISIONS`` generated decisions: corpus moments in a fixed random order,
+    labelled by the corpus generator, kept only when it keeps them. The bar compares the root-mean-square standard
+    error of ``EV_best - EV_second`` with and without common random numbers (``decide_crn``)."""
+    if label_spec is not None:
+        raise ValueError("check 8 measures the corpus generator's label engine; --label does not apply")
+    order = np.random.default_rng(seed).permutation(len(moments))
+    got, dropped, start = [], {}, 0
     with ProcessPoolExecutor(workers) as ex:
         while len(got) < bars.CRN_DECISIONS and start < len(order):
-            batch = order[start : start + 2 * workers]
-            jobs = [(events[int(i)], 1000 * (start + k), label_spec) for k, i in enumerate(batch)]
+            batch = order[start : start + 4 * workers]
+            jobs = [(moments[int(i)], 1_000_003 * seed + start + k) for k, i in enumerate(batch)]
             for r in ex.map(_crn_job, jobs):
-                if r is None:
-                    skipped += 1
+                if isinstance(r, str):
+                    dropped[r] = dropped.get(r, 0) + 1
                 elif len(got) < bars.CRN_DECISIONS:
                     got.append(r)
             start += len(batch)
+            _say(f"check 8: {len(got)} generated decisions from {start} moments")
     if len(got) < bars.CRN_DECISIONS:
-        raise ValueError(f"only {len(got)} decisions with 2+ options; check 8 needs {bars.CRN_DECISIONS}")
+        raise ValueError(
+            f"only {len(got)} generated decisions from {start} moments; check 8 needs {bars.CRN_DECISIONS}"
+        )
     state, numbers, lines = decide_crn([g[0] for g in got], [g[1] for g in got], [g[2] for g in got])
-    numbers["skipped_fewer_than_two_options"] = skipped
-    numbers["label"] = label_spec or "label_engine"
+    numbers["moments_labelled"] = start
+    numbers["moments_not_generated"] = dict(sorted(dropped.items()))
+    numbers["label"] = "label_engine"
     numbers["decisions_detail"] = [{**g[3], "se_crn": g[0], "se_independent": g[1], "flip": g[2]} for g in got]
-    identities = json.dumps([[g[3]["match"], g[3]["frame"], g[3]["options"]] for g in got]).encode()
+    identities = json.dumps([[g[3]["moment"], g[3]["seed"], g[3]["options"]] for g in got]).encode()
+    cfg = corpus_key_constants()
     provenance = {
-        "model": label_spec or "label_engine",
-        "scene_source": "perceived scene (options), hidden-state samples of the perception (labels)",
-        "value_shape_source": LABEL_SCENE_SOURCE
-        if label_spec is None
-        else f"{LABEL_SCENE_SOURCE} engine with {label_spec}",
-        "inputs": {**label_input_hashes(label_spec), "decisions_and_options": hashlib.sha256(identities).hexdigest()},
+        "model": "label_engine",
+        "scene_source": "generated decisions (generate_dataset.label): options from the perceived scene; labels "
+        f"from {cfg.key_samples} hidden-state samples of the perception in antithetic pairs, standard errors from "
+        "the pair means",
+        "value_shape_source": LABEL_SCENE_SOURCE,
+        "inputs": {**label_input_hashes(None), "decisions_and_options": hashlib.sha256(identities).hexdigest()},
         "seed": seed,
     }
     return CheckResult(
         8,
         "label noise (common random numbers)",
         state,
-        "CRN cut the MC standard error of EV_best - EV_second by >= 30% on 1,000 decisions",
+        "CRN cut the MC standard error of EV_best - EV_second by >= 30% on 1,000 generated decisions",
         numbers,
         lines,
         provenance=provenance,
@@ -1835,7 +1872,7 @@ GATE_SCOPES = {
     3: td.SC_DEVELOPMENT,
     4: td.SC_DEVELOPMENT,
     5: td.IDSSE_MATCHES + td.SC_CALIBRATION,
-    8: td.SC_CALIBRATION,
+    8: td.IDSSE_MATCHES + td.SC_CALIBRATION,
     9: td.SC_DEVELOPMENT,
     10: td.SC_DEVELOPMENT,
 }
@@ -2008,7 +2045,7 @@ CHECK_SCOPE = {
     5: td.IDSSE_MATCHES + td.SC_CALIBRATION,
     6: REALISM_MATCHES,
     7: td.SC_DEVELOPMENT,
-    8: td.SC_CALIBRATION,
+    8: td.IDSSE_MATCHES + td.SC_CALIBRATION,
     9: td.SC_DEVELOPMENT,
     10: td.SC_DEVELOPMENT,
 }
@@ -2079,7 +2116,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         dev = None if smoke else td.SC_DEVELOPMENT
         result = run_anticipation(events(td.SC_DEVELOPMENT), args.future, args.workers, args.out, dev)
     elif c == "8":
-        result = run_crn(events(td.SC_CALIBRATION), args.label, args.workers)
+        from halo_sport import generate_dataset as gd  # noqa: PLC0415 (the generator imports this module)
+
+        found = gd.moments(gd.CALIBRATION)
+        result = run_crn(found[: args.limit] if args.limit else found, args.label, args.workers)
     elif c == "9":
         result = run_lookahead(args.lookahead)
     elif c == "10":

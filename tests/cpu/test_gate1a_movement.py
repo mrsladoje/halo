@@ -10,10 +10,10 @@ import pytest
 
 from halo_sport import gate1a_bars as bars
 from halo_sport import gate1a_movement as g
+from halo_sport import generate_dataset as gd
 from halo_sport import options as opts
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
-from halo_sport.causal_tags import perceived_scene
 from halo_sport.event_shares import PASS_SHARES, SHOT_SHARES
 from halo_sport.event_trees import TreeConstants
 from halo_sport.fit_value_shape import load_value_shape
@@ -710,38 +710,78 @@ def test_shared_option_shuffle_is_seeded_and_moves_the_shot_off_slot_one():
     assert slots.count(0) < len(slots) / 3
 
 
-def _crn_options(monkeypatch, event, perception, query) -> list:
-    """The options ``_crn_job`` labels, for a fixed ``perception`` and true ``query`` (no labelling runs)."""
-    seen = []
-
-    def fake_ev(engine, perc, options, label, seed, consts):
-        seen.append(list(options))
-        return np.random.default_rng(seed).normal(size=(4, len(options)))
-
-    monkeypatch.setattr(g, "build_query", lambda e: query)
-    monkeypatch.setattr(g, "perceive", lambda frame, rng, consts=None: perception)
-    monkeypatch.setattr(g, "ev_samples", fake_ev)
-    assert g._crn_job((event, 7, None)) is not None
-    return seen[0]
+class _FakeKey:
+    def __init__(self, ev_samples):
+        self.ev_samples = tuple(ev_samples)
+        self.ev = float(np.mean(ev_samples))
 
 
-def test_check_8_options_come_from_the_perception_only(monkeypatch, event):
-    """A teammate's true position moves; the perception stays fixed: Check 8 labels the same options, those the
-    generator builds from the perceived scene in the shared seeded order."""
+def _fake_generator(monkeypatch, dropped=()):
+    """``generate_dataset.label`` and ``answer_key`` without labelling: 3 options whose 48 antithetic samples share
+    one draw per pair; moments whose key is in ``dropped`` fail the generator's ``g_min`` filter."""
+    calls = {"label": [], "key": []}
+
+    def samples(rng):
+        common = np.repeat(rng.normal(0, 3, 24), 2)
+        return [10 + common + rng.normal(0, 0.5, 48), 8 + common + rng.normal(0, 0.5, 48), rng.normal(0, 0.5, 48)]
+
+    def label(m, seed, cfg, offside=None):
+        calls["label"].append((m, seed, cfg))
+        keys = [_FakeKey(x) for x in samples(np.random.default_rng(seed))]
+        options = [g.Option("ground", (60.0, 30.0)), g.Option("ground", (70.0, 40.0)), g.Option("shot:placed")]
+        return gd.Decision(m, "perception", None, None, options, keys, None, True, 0.5, 0.1, None, None)
+
+    def key(perception, options, engine, rng, cfg, offside):
+        calls["key"].append((perception, list(options), cfg, offside))
+        return [_FakeKey(x) for x in samples(rng)]
+
+    monkeypatch.setattr(gd, "label", label)
+    monkeypatch.setattr(gd, "drop_reason", lambda d: "g_below_g_min" if d.moment.key in dropped else None)
+    monkeypatch.setattr(g, "answer_key", key)
+    monkeypatch.setattr(g, "label_engine", lambda: None)
+    return gd, calls
+
+
+def test_decision_options_come_from_the_perception_only(event):
     q = g.build_query(event)
     perception = g.perceive(g.decision_frame(q), np.random.default_rng(0), g.PerceptionConstants())
-    att = q.scene.attackers
-    j = next(i for i in np.argsort(np.hypot(*(att.pos - q.scene.ball).T)) if i != q.scene.passer)
-    moved = att.pos.copy()
-    moved[j] += (6.0, -4.0)
-    q_moved = replace(q, scene=replace(q.scene, attackers=replace(att, pos=moved)))
-    assert g.decision_options(q.scene) != g.decision_options(q_moved.scene)  # the true scene would change them
-    got = _crn_options(monkeypatch, event, perception, q)
-    assert got == _crn_options(monkeypatch, event, perception, q_moved)
-    want, _ = opts.decision_options(perceived_scene(perception), event.rp.match_id, event.rp.frame)
-    assert got == want
+    assert g.sampled_decision_options(event, perception)
     with pytest.raises(TypeError):
         g.sampled_decision_options(event, q.scene)
+
+
+def test_check_8_measures_generated_decisions_at_the_corpus_setting(monkeypatch):
+    """Codex round 2: Check 8 labelled release frames with 2 independent samples. It now labels the generator's
+    decisions (``generate_dataset.label``, 48 antithetic samples), keeps only those the generator keeps, and takes
+    its standard errors from the 24 pair means of two further keys on the same perception and options."""
+    gd, calls = _fake_generator(monkeypatch, dropped={"m:2"})
+    kept = g._crn_job((gd.Moment("m", 1, 0, 1), 5))
+    assert g._crn_job((gd.Moment("m", 2, 0, 1), 6)) == "g_below_g_min"
+    cfg = calls["label"][0][2]
+    assert cfg.key_samples == gd.CORPUS_KEY_SAMPLES == 48 and cfg.antithetic
+    assert len(calls["key"]) == 2  # two further keys for the kept decision only
+    assert all(k[0] == "perception" and k[2] == cfg and k[3] is True and len(k[1]) == 3 for k in calls["key"])
+    se_crn, se_ind, flip, record = kept
+    # Shared pair draws cancel in EV_best - EV_second with common random numbers, not without them.
+    assert se_crn < 0.5 * se_ind
+    assert record["moment"] == "m:1" and len(record["options"]) == 3
+    pairs = g.pair_means([_FakeKey(np.arange(48.0))])
+    assert pairs.shape == (24, 1) and pairs[0, 0] == 0.5
+
+
+def test_a_kicker_without_a_velocity_at_the_kick_is_skipped_not_raised(event, monkeypatch):
+    """Codex round 2: the 1,000-decision Check 8 aborted at release 562, a kicker with a position but no finite
+    velocity at the kick frame. ``load_events`` now drops him as ``scene_at`` would refuse him."""
+    tr = g.track("synthetic")
+    pos = tr.pos.copy()
+    pos[event.rp.frame - 3, event.rp.passer] = np.nan  # the start of his 0.3 s velocity window
+    monkeypatch.setitem(g._TRACKS, "synthetic", replace(tr, pos=pos))
+    assert np.isfinite(pos[event.rp.frame, event.rp.passer]).all()
+    assert not g.kicker_on_pitch(event)
+    monkeypatch.setattr(g, "movement_events", lambda m: [event])
+    assert g.load_events(["synthetic"]) == []
+    with pytest.raises(ValueError, match="off the pitch"):
+        g.build_query(event)
 
 
 class _InlinePool:
@@ -760,21 +800,24 @@ class _InlinePool:
         return map(fn, jobs)
 
 
-def test_check_8_records_revision_scene_source_input_hashes_and_options(monkeypatch, event, tmp_path):
+def test_check_8_records_revision_scene_source_input_hashes_and_options(monkeypatch, tmp_path):
+    gd, _ = _fake_generator(monkeypatch, dropped={"m:1"})
     monkeypatch.setattr(bars, "CRN_DECISIONS", 2)
     monkeypatch.setattr(g, "ProcessPoolExecutor", _InlinePool)
-    monkeypatch.setattr(g, "ev_samples", lambda e, p, options, l, seed, c: np.random.default_rng(seed).normal(
-        size=(6, len(options))))  # fmt: skip
-    result = g.run_crn([event, event], None, 1)
+    moments = [gd.Moment("m", f, 0, 1) for f in range(4)]
+    result = g.run_crn(moments, None, 1)
     record = json.loads(result.write(tmp_path).read_text())
     prov = record["provenance"]
     assert prov["revision"] and prov["model"] == "label_engine" and prov["value_shape_source"] == "frame"
-    assert "perceived scene" in prov["scene_source"]
+    assert "generated decisions" in prov["scene_source"] and "antithetic" in prov["scene_source"]
     fitted = g.Path(g.__file__).parent / "fitted"
     assert prov["inputs"]["value_shape.json"] == g.file_hash(fitted / "value_shape.json")
     assert set(prov["inputs"]) >= {"constants.json", "xt_grid.json", "decisions_and_options"}
     detail = record["numbers"]["decisions_detail"]
-    assert len(detail) == 2 and all(d["match"] == "synthetic" and len(d["options"]) >= 2 for d in detail)
+    assert len(detail) == 2 and all(d["match"] == "m" and len(d["options"]) >= 2 for d in detail)
+    assert record["numbers"]["moments_not_generated"] == {"g_below_g_min": 1}
+    with pytest.raises(ValueError, match="label engine"):
+        g.run_crn(moments, "some.module:label", 1)
 
 
 def test_decision_frame_remembers_off_cone_keeper_and_defenders(monkeypatch):
