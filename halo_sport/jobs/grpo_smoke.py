@@ -66,6 +66,7 @@ def _check_cli(args) -> None:
     from halo.data.chat_render import render_generation_prompt, tokenize_rendered  # noqa: PLC0415
     from halo.environments.registry import build_environment  # noqa: PLC0415
     from halo.trainers.grpo.grpo_rules import reject_conflicting_maxrl, reject_inert_std_floor  # noqa: PLC0415
+    import transformers.training_args  # noqa: PLC0415
     from transformers import AutoTokenizer  # noqa: PLC0415
 
     from halo_sport import evaluate as ev  # noqa: PLC0415
@@ -74,6 +75,8 @@ def _check_cli(args) -> None:
     from scripts.training.grpo import environmental as script  # noqa: PLC0415
 
     register()
+    # TrainingArguments checks bf16 against a GPU; report one, as Halo's own config test does on CPU.
+    transformers.training_args.is_torch_bf16_gpu_available = lambda: True
     from halo.configs.parser import HaloArgumentParser  # noqa: PLC0415
 
     parser = HaloArgumentParser((script.EnvironmentalGRPOScriptArguments, script.EnvironmentConfig,
@@ -100,7 +103,8 @@ def _check_cli(args) -> None:
                 probe.reject_settings_without_thinking()
             script.reject_whole_trajectory_render_of_rewritten_view(probe, async_cfg.train_on_sampled_tokens)
             floor = field("scale_rewards_std_floor")
-            reject_conflicting_maxrl(grpo.scale_rewards, floor)
+            if field("use_maxrl"):
+                reject_conflicting_maxrl(grpo.scale_rewards, floor)
             reject_inert_std_floor(grpo.scale_rewards, floor)
             rows = grpo.per_device_train_batch_size * grpo.gradient_accumulation_steps
             assert rows % grpo.num_generations == 0, (rows, grpo.num_generations)
@@ -113,17 +117,21 @@ def _check_cli(args) -> None:
             bad = 1
             sys.stdout.write(f"CHECK FAILED run {run}: {type(e).__name__}: {e}\n")
     # Render parity: the spike's prompt ids against the trainer's generation prompt (thinking off).
-    tok = AutoTokenizer.from_pretrained(args.tokenizer)
-    template = Path(args.template).read_text()
+    tok = AutoTokenizer.from_pretrained(args.tokenizer)  # the hub template: evaluate.prompt_ids renders with it
+    trainer_tok = AutoTokenizer.from_pretrained(args.tokenizer)
+    trainer_tok.chat_template = Path(args.template).read_text()
     rows = [json.loads(x) for x in Path(args.rows).read_text().splitlines()[:5]]
     for r in rows:
         mine = ev.prompt_ids(tok, {"system": SYSTEM_PROMPT, "prompt": r["prompt"]})
         msgs = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": r["prompt"]}]
-        tok.chat_template = template
-        text = render_generation_prompt(tok, msgs, enable_thinking=False)
-        theirs = list(tokenize_rendered(tok, text, for_generation=True, padding=False, truncation=False)["input_ids"])
+        text = render_generation_prompt(trainer_tok, msgs, enable_thinking=False)
+        theirs = list(tokenize_rendered(trainer_tok, text, for_generation=True, padding=False, truncation=False)["input_ids"])
         same = mine == theirs
         bad |= not same
+        if not same:
+            k = next((i for i, (x, y) in enumerate(zip(mine, theirs)) if x != y), min(len(mine), len(theirs)))
+            sys.stdout.write(f"RENDER DIFF at token {k}: spike {tok.decode(mine[max(0, k - 8):k + 8])!r} | "
+                             f"trainer {tok.decode(theirs[max(0, k - 8):k + 8])!r} ids {mine[k:k + 4]} {theirs[k:k + 4]}\n")  # fmt: skip
         sys.stdout.write(f"RENDER {'SAME' if same else 'DIFFERENT'} {r['id']}: {len(mine)} vs {len(theirs)} tokens; "
                          f"tails {tok.decode(mine[-12:])!r} | {tok.decode(theirs[-12:])!r}\n")  # fmt: skip
     sys.exit(bad)
