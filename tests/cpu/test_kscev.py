@@ -551,19 +551,46 @@ def test_value_rises_when_a_goal_side_defender_is_out_of_reach(engine):
 
 
 def test_cell_normalizer_makes_each_cell_mean_one():
+    """``Z_v`` normalizes ``PC_att exp(beta_v DB)``: its mean over the passes of each cell is 1, so an average pass
+    keeps the cell's xT value. Without a weight (``Z_c``) the mean of ``exp(beta count)`` is 1."""
     rng = np.random.default_rng(3)
     x = rng.uniform(0, PITCH_X, 20000)
     y = rng.uniform(0, 68, 20000)
     counts = rng.poisson(3, 20000)
+    # PC_att correlated with the count, as in play: a pass that beats more defenders tends to arrive in more control.
+    pc = np.clip(0.4 + 0.08 * counts + rng.normal(0, 0.15, 20000), 0.02, 1.0)
     beta = 0.25
-    z = fit_cell_normalizer(x, y, counts, beta)
     ix, iy = xt_cell(x, y)
-    term = np.exp(beta * counts) / z[ix, iy]
+    z_c = fit_cell_normalizer(x, y, counts, beta)
+    z_v = fit_cell_normalizer(x, y, counts, beta, weight=pc)
+    unweighted = np.exp(beta * counts) / z_c[ix, iy]
+    weighted = pc * np.exp(beta * counts) / z_v[ix, iy]
     for i in range(XT_SHAPE[0]):
         for j in range(XT_SHAPE[1]):
             cell = (ix == i) & (iy == j)
             assert cell.sum() >= 30
-            assert term[cell].mean() == pytest.approx(1.0, abs=1e-6)
+            assert unweighted[cell].mean() == pytest.approx(1.0, abs=1e-6)
+            assert weighted[cell].mean() == pytest.approx(1.0, abs=1e-6)
+    # The PC_att weight lowers Z_v below the unweighted normalizer (PC_att < 1), so V is not deflated by PC_att.
+    assert (z_v < z_c).all()
+
+
+def test_an_average_pass_keeps_its_xt_value():
+    """With the fitted-form ``Z_v``, ``V`` of the passes in a cell averages ``100 xT`` of that cell (below the cap)."""
+    rng = np.random.default_rng(8)
+    n = 20000
+    x = rng.uniform(0, PITCH_X, n)
+    y = rng.uniform(0, 68, n)
+    beaten = rng.poisson(4, n)
+    pc = rng.uniform(0.2, 1.0, n)
+    consts = EngineConstants(beta_v=0.03)
+    model = ValueModel()
+    z_v = fit_cell_normalizer(x, y, beaten, consts.beta_v, weight=pc)
+    ix, iy = xt_cell(x, y)
+    v = 100 * model.xt[ix, iy] * pc * np.exp(consts.beta_v * beaten) / z_v[ix, iy]
+    for i, j in ((3, 2), (8, 4), (11, 3)):
+        cell = (ix == i) & (iy == j)
+        assert v[cell].mean() == pytest.approx(100 * model.xt[i, j], rel=1e-9)
 
 
 def test_backspin_lifts_a_chip_and_side_spin_curls_it():

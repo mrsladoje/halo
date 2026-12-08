@@ -5,8 +5,9 @@
 For each source of the scene (the frame at the pass with reach times counted from it, calibrated physics, the
 learned movement model): ``β_v`` by logistic regression of an own shot within 10 s on ``DefendersBeaten`` minus its
 xT-cell mean, with ``ln(xT × PC_att)`` as a fixed offset, on completed passes; ``β_c`` the same way on turnovers
-(opponent shot within 10 s, ``DefendersOutOfPosition``, offset ``ln xT_opp``); then ``Z_v`` and ``Z_c``. Writes
-``halo_sport/fitted/value_shape.json``.
+(opponent shot within 10 s, ``DefendersOutOfPosition``, offset ``ln xT_opp``); then ``Z_v`` (the cell mean of
+``PC_att × exp(β_v DefendersBeaten)`` over the completed passes, so an average pass keeps its xT value) and ``Z_c``
+(the cell mean of ``exp(β_c DefendersOutOfPosition)`` over the turnovers). Writes ``halo_sport/fitted/value_shape.json``.
 
 A completed pass is featured where label generation values it: at the plan's reception point, time and xT cell
 (``kscev`` ``_pass_label``), not at the observed endpoint; its observed shot outcome stays the supervision. A turnover
@@ -431,11 +432,14 @@ def pooled_cells(x, y) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate([ix, ix]), np.concatenate([iy, XT_SHAPE[1] - 1 - iy])
 
 
-def cell_normalizer(ix, iy, counts, beta: float, min_count: int = MIN_CELL) -> np.ndarray:
-    """``kscev.fit_cell_normalizer`` on given cells: ``Z(cell)`` = mean of ``exp(beta * count)`` over the events in
-    each cell; cells with fewer than ``min_count`` events use the mean of all."""
+def cell_normalizer(ix, iy, counts, beta: float, min_count: int = MIN_CELL, weight=None) -> np.ndarray:
+    """``kscev.fit_cell_normalizer`` on given cells: ``Z(cell)`` = mean of ``weight * exp(beta * count)`` over the
+    events in each cell (``weight`` 1 when not given); cells with fewer than ``min_count`` events use the mean of
+    all."""
     ix, iy = np.asarray(ix), np.asarray(iy)
     term = np.exp(beta * np.asarray(counts, float))
+    if weight is not None:
+        term = term * np.asarray(weight, float)
     total = np.zeros(XT_SHAPE)
     n = np.zeros(XT_SHAPE)
     np.add.at(total, (ix, iy), term)
@@ -475,7 +479,8 @@ def fit_source(rows: list[dict], source: str, xt: np.ndarray) -> dict:
     lost = [r for r in rows if not r["completed"]]
     xv, yv = np.array([r["x"] for r in done]), np.array([r["y"] for r in done])
     db = np.array([r[f"db_{source}"] for r in done], float)
-    pc = np.clip(np.array([r[f"pc_{source}"] for r in done]), 1e-6, 1.0)
+    pc_read = np.array([r[f"pc_{source}"] for r in done], float)
+    pc = np.clip(pc_read, 1e-6, 1.0)
     iv, jv = pooled_cells(xv, yv)
     db2 = np.tile(db, 2)
     c_v, beta_v = fit_shape(
@@ -492,7 +497,9 @@ def fit_source(rows: list[dict], source: str, xt: np.ndarray) -> dict:
         np.log(xt[ic, jc]),
         np.tile(np.array([r["y_against"] for r in lost], float), 2),
     )
-    z_v = cell_normalizer(iv, jv, db2, beta_v)
+    # Z_v normalizes PC_att with the shape term (the PC_att label generation reads, unclipped), so the mean of
+    # PC_att exp(beta_v DB) / Z_v is 1 in each dense cell: an average completed pass there keeps the cell's xT value.
+    z_v = cell_normalizer(iv, jv, db2, beta_v, weight=np.tile(pc_read, 2))
     z_c = cell_normalizer(ic, jc, oop2, beta_c)
     # The pooled sums are exactly symmetric; this removes only the last-bit float noise of the cell means.
     z_v, z_c = (z_v + z_v[:, ::-1]) / 2, (z_c + z_c[:, ::-1]) / 2
@@ -506,6 +513,7 @@ def fit_source(rows: list[dict], source: str, xt: np.ndarray) -> dict:
         "completed_passes": len(done),
         "turnovers": len(lost),
         "mean_defenders_beaten": float(db.mean()),
+        "mean_pc_att": float(pc_read.mean()),
         "mean_out_of_position": float(oop.mean()),
     }
 
@@ -604,7 +612,7 @@ def main() -> None:
         "Ŝ as label generation builds it: PassFutures over the engine's plan, read at its arrival, with one seeded "
         "hidden-state draw (scene mode and per-player noise) of the learned model per pass; completed passes "
         "featured at the plan's reception point, time and cell; turnovers without an intended target excluded; "
-        "every fit pooled with its exact left-right reflection",
+        "every fit pooled with its exact left-right reflection; Z_v is the cell mean of PC_att exp(beta_v DB)",
         "touch_time": consts.touch_time,
         "events": len(events),
         "excluded": dict(sorted(excluded.items())),

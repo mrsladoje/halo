@@ -264,7 +264,8 @@ POINT_FEATURES = ("goal_distance", "goal_angle")
 
 @dataclass(frozen=True)
 class ValueModel:
-    """xT grid and the per-cell normalizers ``Z_v`` and ``Z_c`` of the defence-shape terms."""
+    """xT grid and the per-cell normalizers: ``Z_v`` of ``PC_att exp(beta_v DefendersBeaten)`` and ``Z_c`` of
+    ``exp(beta_c DefendersOutOfPosition)`` (``fit_cell_normalizer``)."""
 
     xt: np.ndarray = field(default_factory=fitted_xt_grid)
     z_v: np.ndarray = field(default_factory=lambda: np.full(XT_SHAPE, 2.34))
@@ -288,13 +289,18 @@ def xt_opp_at(grid: np.ndarray, x, y) -> np.ndarray:
     return xt_at(grid, PITCH_X - np.asarray(x), PITCH_Y - np.asarray(y))
 
 
-def fit_cell_normalizer(x, y, counts, beta: float, min_count: int = 30) -> np.ndarray:
-    """``Z(cell)`` = mean of ``exp(beta * count)`` over the events in each xT cell; sparse cells use the global mean.
+def fit_cell_normalizer(x, y, counts, beta: float, min_count: int = 30, weight=None) -> np.ndarray:
+    """``Z(cell)`` = mean of ``weight * exp(beta * count)`` over the events in each xT cell (``weight`` 1 when not
+    given); sparse cells use the global mean.
 
-    Dividing by this keeps the mean of the defence-shape term at exactly 1 in each cell that has its own value.
+    Dividing by this keeps the mean of the term at exactly 1 in each cell that has its own value. ``Z_v`` takes
+    ``PC_att`` as the weight (``V = 100 xT PC_att exp(beta_v DefendersBeaten) / Z_v``), so an average completed pass
+    into a cell keeps that cell's xT value; ``Z_c`` takes none.
     """
     ix, iy = xt_cell(np.asarray(x, float), np.asarray(y, float))
     term = np.exp(beta * np.asarray(counts, float))
+    if weight is not None:
+        term = term * np.asarray(weight, float)
     total = np.zeros(XT_SHAPE)
     n = np.zeros(XT_SHAPE)
     np.add.at(total, (ix, iy), term)
