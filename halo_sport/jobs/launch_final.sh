@@ -65,7 +65,11 @@ case "$CAND" in
   *) echo "unknown candidate $CAND (gemma4 or qwen36)" >&2; exit 2 ;;
 esac
 SFT_REPO=$NS/halo-final-$CAND-sft-$ENG8
-GRPO_REPO=$NS/halo-final-$CAND-grpo1-$ENG8
+# ARM=choice: the choice-only reward arm (PRD §6.4 reward comparison, analysis_plan P1): same sealed SFT model, pool,
+# seed and STEPS as the full arm; only environment_kwargs.choice_only differs; its own adapter repo.
+ARM=${ARM:-full}
+case "$ARM" in full) ARM_SFX= ;; choice) ARM_SFX=-choice ;; *) echo "ARM must be full or choice" >&2; exit 2 ;; esac
+GRPO_REPO=$NS/halo-final-$CAND-grpo1$ARM_SFX-$ENG8
 PLAIN_REPO=$NS/halo-final-$CAND-plain-$ENG8
 OUT=/outputs/final/$ENG8/$CAND
 RL_FLAGS=(--port 8000 --dtype auto --weight-transfer-config '{"backend":"nccl"}' --return-tokens-as-token-ids
@@ -293,20 +297,24 @@ except Exception as e:
       "\$$(calc "(${GRPO_TIMEOUT%m} + ${SERVER_TIMEOUT%m}) / 60 * $PRICE_H200"). Pool $POOL rows, $(( STEPS * 16 )) prompts drawn."
     echo "SFT model: $SFT_REPO@$SFT_REV -> GRPO adapter repo $GRPO_REPO"
     [ "$MODE" = --detach ] && snapshot grpo
-    GROUP="fin-grpo-$CAND-$(date +%m%d%H%M%S)"  # unique: a reused group name routes the trainer to an older server
-    run_job "fin-vllm-$CAND" --flavor h200 --timeout "$SERVER_TIMEOUT" --label "final=$ENG8-grpo" \
+    GROUP="fin-grpo-$CAND$ARM_SFX-$(date +%m%d%H%M%S)"  # unique: a reused group name routes the trainer to an older server
+    run_job "fin-vllm-$CAND$ARM_SFX" --flavor h200 --timeout "$SERVER_TIMEOUT" --label "final=$ENG8-grpo" \
       --network-group "$GROUP" --network-alias vllm -e VLLM_SERVER_DEV_MODE=1 -e HF_HOME=/tmp/hf --secrets HF_TOKEN \
       -v "$CODE/jinja-templates:/jinja-templates:ro" \
       "$VLLM_IMAGE" -- vllm serve "$SFT_REPO" --revision "$SFT_REV" --tokenizer "$MODEL" "${RL_FLAGS[@]}" "${SERVE[@]}"
     SERVER_ID=$JOB_ID
-    run_job "fin-grpo-$CAND" --flavor h200 --timeout "$GRPO_TIMEOUT" --label "final=$ENG8-grpo" --network-group "$GROUP" \
+    run_job "fin-grpo-$CAND$ARM_SFX" --flavor h200 --timeout "$GRPO_TIMEOUT" --label "final=$ENG8-grpo" --network-group "$GROUP" \
       --secrets HF_TOKEN -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
       -e DIST_NCCL_TIMEOUT_MINUTES=60 -e ENGINE_COMMIT="$ENGINE_COMMIT" \
       -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
         test -f /data/grpo.jsonl && test -f /data/final_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
-        R=/tmp/run; mkdir -p \$R $OUT/grpo; cp /data/final_manifest.json /data/run.json $OUT/grpo/
+        R=/tmp/run; mkdir -p \$R $OUT/grpo$ARM_SFX; cp /data/final_manifest.json /data/run.json $OUT/grpo$ARM_SFX/
+        CFG=halo_sport/jobs/grpo_phase1_$CAND.yaml
+        if [ $ARM = choice ]; then CFG=\$R/grpo_phase1_${CAND}_choice_only.yaml; cp halo_sport/jobs/grpo_phase1_$CAND.yaml \$CFG;
+          printf 'environment_kwargs:\\n  choice_only: true\\n' >> \$CFG; fi
+        grep -n 'choice_only\|^seed' \$CFG || true
         python -m halo_sport.jobs.hub_sync preflight --repo $GRPO_REPO $FORCE_FLAG
         $PREP
         python -c \"from huggingface_hub import snapshot_download as s; print(s('$SFT_REPO', revision='$SFT_REV', local_dir='/tmp/run/sft-merged', ignore_patterns=['checkpoints/*', 'sft-adapter/*', 'meta/*', '_manifests/*']))\"
@@ -315,17 +323,17 @@ except Exception as e:
         python -m halo_sport.jobs.hub_sync watch --repo $GRPO_REPO --dir \$R/grpo --stop-file \$R/train_done --prefix '' &
         W=\$!
         RC=0
-        torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py halo_sport/jobs/grpo_phase1_$CAND.yaml \
+        torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py \$CFG \
           --model_name_or_path=\$R/sft-merged --max_steps=$STEPS --output_dir=\$R/grpo \
           --rollout_server_url=http://\${HF_NETWORK_GROUP_PREFIX}vllm:8000 || RC=\$?
         touch \$R/train_done; WRC=0; wait \$W || WRC=\$?
         LAST=\$(ls -d \$R/grpo/checkpoint-* 2>/dev/null | sort -V | tail -1 || true)
-        [ -n \"\$LAST\" ] && python -m halo_sport.jobs.hub_sync summary --trainer-state \$LAST/trainer_state.json && cp \$LAST/trainer_state.json $OUT/grpo/ || true
+        [ -n \"\$LAST\" ] && python -m halo_sport.jobs.hub_sync summary --trainer-state \$LAST/trainer_state.json && cp \$LAST/trainer_state.json $OUT/grpo$ARM_SFX/ || true
         python -m halo_sport.jobs.hub_sync push --repo $GRPO_REPO --dir \$R/grpo
         python -m halo_sport.jobs.hub_sync seal --repo $GRPO_REPO --meta stage=grpo1 --meta candidate=$CAND \
           --meta engine_commit=$ENGINE_COMMIT --meta sft_repo=$SFT_REPO --meta sft_revision=$SFT_REV \
-          --meta steps=$STEPS --meta trainer_exit=\$RC --out \$R/verified.json
-        cp \$R/verified.json $OUT/grpo/grpo_verified.json; sync
+          --meta steps=$STEPS --meta arm=$ARM --meta pool_sha256=$(shasum -a 256 "$DATA/grpo.jsonl" | cut -c1-64) --meta trainer_exit=\$RC --out \$R/verified.json
+        cp \$R/verified.json $OUT/grpo$ARM_SFX/grpo_verified.json; sync
         [ \$WRC = 0 ] || echo 'WARNING: a checkpoint push during training failed; the final push above covers it' >&2
         exit \$RC"
     TRAINER_ID=$JOB_ID

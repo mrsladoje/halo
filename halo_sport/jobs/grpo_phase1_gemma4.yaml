@@ -50,6 +50,7 @@ drop_degenerate_groups: true
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 16
 max_steps: 200                # replaced by --max_steps=$STEPS
+seed: 42                      # fixed: the full and choice-only arms (analysis_plan P1) share it
 learning_rate: 3.0e-06
 lr_scheduler_type: cosine
 warmup_steps: 1
