@@ -194,19 +194,26 @@ class EngineConstants:
     # moves by ``shot_p_distance`` per metre from the ball to the goal centre (0 is no distance term).
     shot_p_map: tuple[float, float, float] = (1.0, 1.0, 0.0)
     shot_p_distance: float = 0.0
+    # Selection correction of the mapped shot P (``selection_factor``): the map is fitted on shots players chose to
+    # take, so a shot at any decision moment gets ``P q / Phi(sigma + Phi^-1(q))``, with ``q = sigmoid(a + b d)`` the
+    # real shot share of kick moments at distance ``d`` (``shot_select_logit``) and ``sigma`` the SD of the shot
+    # quality the engine does not see (``shot_select_sigma``; 0 is no correction).
+    shot_select_logit: tuple[float, float] = (0.0, 0.0)
+    shot_select_sigma: float = 0.0
     recover_window: float = 3.0
     shot_outcomes: ShotOutcomes = field(default_factory=ShotOutcomes)
 
 
 def fitted_constants(fitted: dict) -> EngineConstants:
-    """``EngineConstants`` with the values of ``halo_sport/fitted/constants.json`` (already parsed): the pass fit, and
-    the shot fit under ``shot`` when it is there."""
+    """``EngineConstants`` with the values of ``halo_sport/fitted/constants.json`` (already parsed): the pass fit, the
+    shot fit under ``shot`` and the shot selection correction under ``shot_selection`` when they are there."""
     return EngineConstants(
         reaction=fitted["reaction"],
         timing_scale=fitted["timing_scale"],
         offside_tolerance=fitted["offside_tolerance"],
         pass_p_map=tuple(fitted["pass_p_map"]),
         **{k: tuple(v) if isinstance(v, list) else v for k, v in fitted.get("shot", {}).items()},
+        **{k: tuple(v) if isinstance(v, list) else v for k, v in fitted.get("shot_selection", {}).items()},
     )
 
 
@@ -2101,6 +2108,19 @@ def calibrated_p(p: float, mapping: tuple[float, float, float], distance_term: f
 # --------------------------------------------------------------------------------------------------------------------
 
 
+def selection_factor(distance: float, logit: tuple[float, float], sigma: float) -> float:
+    """``rho(d) = q / Phi(sigma + Phi^-1(q))`` in (0, 1], ``q = sigmoid(a + b d)``: the share of the mapped shot ``P``
+    a shot keeps when it is not chosen. Taken shots are the ones whose unseen quality ``eps ~ N(0, sigma^2)`` cleared
+    the share ``q``; ``E[e^eps | taken] / E[e^eps]`` is the inverse of ``rho``. ``sigma = 0`` gives 1."""
+    if sigma < 0.0:
+        raise ValueError(f"shot_select_sigma must be >= 0, got {sigma}")
+    if sigma == 0.0:
+        return 1.0
+    z = logit[0] + logit[1] * distance
+    q = min(1.0 - 1e-12, max(1e-12, 0.5 + 0.5 * math.tanh(0.5 * z)))
+    return min(1.0, q / float(normal_cdf(sigma + float(normal_quantile(q)))))
+
+
 def keeper_need_time(lateral: np.ndarray, consts: EngineConstants) -> np.ndarray:
     """Time after the shot the goalkeeper needs to cover ``lateral`` metres: reaction, one side step, then a dive."""
     lateral = np.abs(lateral)
@@ -3141,10 +3161,12 @@ class Engine:
             modes["off_target"] += float(kept_w @ out.off_target)
             modes["blocked"] = float(kept_w @ out.blocked)
             modes["saved"] = float(kept_w @ out.saved)
-        # The calibration map moves P (with its distance term); the failure modes keep their shares of what is left.
+        # The calibration map moves P (with its distance term), the selection correction scales it; the failure modes
+        # keep their shares of what is left.
         raw = p
         distance = math.hypot(PITCH_X - float(origin[0]), GOAL_Y - float(origin[1]))
         p = calibrated_p(raw, consts.shot_p_map, consts.shot_p_distance * distance)
+        p *= selection_factor(distance, consts.shot_select_logit, consts.shot_select_sigma)
         if raw < 1.0:
             modes = {k: v * (1.0 - p) / (1.0 - raw) for k, v in modes.items()}
         shot = ShotContext(
