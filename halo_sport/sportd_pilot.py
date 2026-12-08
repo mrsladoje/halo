@@ -25,7 +25,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import spearmanr
 
 from halo_sport import sportd_text as st
 
@@ -255,6 +254,8 @@ def parse(text: str, n_options: int) -> dict | None:
 def _spearman(x, y) -> float:
     if len(x) < 3 or len(set(x)) < 2 or len(set(y)) < 2:
         return float("nan")
+    from scipy.stats import spearmanr  # noqa: PLC0415 (lazy: the eval prompts import this module without scipy)
+
     return float(spearmanr(x, y)[0])
 
 
