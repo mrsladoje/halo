@@ -1,11 +1,11 @@
 {
  "reaction": 0.0,
- "timing_scale": 0.45,
+ "timing_scale": 0.3,
  "offside_tolerance": 3.0,
  "pass_p_map": [
-  0.36698,
-  3.17634,
-  0.89169
+  0.17325,
+  1.91616,
+  0.19444
  ],
  "group_kinematics": {
   "midfield": [
@@ -241,6 +241,5 @@
    }
   },
   "reproduces": "the contacts of the earlier refit at bb14d427 (scratchpad fixC/check5_refit_bb14d427), equal"
- },
- "pass_fit_player_limits_sha256": "804aaef3c8de2abf034df9c70d34d0a5ed1448eca1635b217655946855e15a4f"
+ }
 }
