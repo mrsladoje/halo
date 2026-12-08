@@ -9,6 +9,7 @@ import re
 # Replay rows must never carry any of this (M6 format leakage, PRD §6.5).
 LEAK_PATTERNS = [
     r"<\s*/?\s*decision",
+    r"<\s*/?\s*tags\b",
     r"\baudit\b",
     r"\bp_break\b",
     r"\bverdict\s*=",

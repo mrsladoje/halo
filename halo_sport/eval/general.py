@@ -244,7 +244,7 @@ def gsm8k_gold(answer: str) -> str:
 
 # ---------------------------------------------------------------------------------------------------------- leakage
 
-_DECISION_TAG = re.compile(r"<\s*/?\s*decision\b", re.IGNORECASE)
+_DECISION_TAG = re.compile(r"<\s*/?\s*(?:decision|tags)\b", re.IGNORECASE)  # the decision and tag-drill blocks
 _AUDIT_LOOSE = re.compile(r"^\W*audit\b.*\b(?:p_break|ratio|verdict|safe|chal)\s*=", re.IGNORECASE)
 _TAG_WORDS = re.compile(r"\b(?:direct_win|net_pos|rule_block)\b", re.IGNORECASE)
 _HEADER = re.compile(r"\bid\s+(?:target\s+)?obstacle\s+upside\s+downside\b", re.IGNORECASE)

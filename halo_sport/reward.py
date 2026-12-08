@@ -19,6 +19,11 @@ SYSTEM_PROMPT = (
     "then the audit line, then the choice."
 )
 
+# The causal-tag drill rows of SFT (PRD §6.4 Stage 1): tags only, no numbers, no audit, no choice. Never a GRPO or
+# evaluation format.
+TAGS_SYSTEM_PROMPT = "Answer in causal-tag format: one line per option (id target obstacle upside downside)."
+TAGS_OPEN, TAGS_CLOSE = "<tags>", "</tags>"
+
 INVALID_REWARD = -1.0
 OPEN_TAG = "<decision>"
 CLOSE_TAG = "</decision>"

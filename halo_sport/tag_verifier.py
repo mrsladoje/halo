@@ -534,6 +534,42 @@ def _number_checks(k: int, line: tuple, is_shot: bool) -> list[str]:
     return out
 
 
+_TAG_LINE = re.compile(r"^(\d+) (\S+) (\S+) (\S+) (\S+)$")
+
+
+def verify_tags(prompt_text: str, target_text: str, engine=None) -> list[str]:
+    """``verify_written`` for a causal-tag drill row (PRD §6.4 Stage 1): the target is one ``<tags>`` block of
+    ``id target obstacle upside downside`` lines, checked against the targets and tags recomputed from the printed
+    prompt. An empty list is a pass."""
+    if engine is None:
+        engine = label_engine()
+    try:
+        shown = parse_prompt(prompt_text)
+        lines = target_text.strip().splitlines()
+        if len(lines) < 3 or lines[0] != "<tags>" or lines[-1] != "</tags>":
+            raise ValueError("target is not one tags block")
+        rows = [_TAG_LINE.match(x) for x in lines[1:-1]]
+        if not all(rows):
+            raise ValueError(f"tags block does not parse: {target_text!r}")
+    except (ValueError, KeyError, IndexError) as exc:
+        return [f"unparseable: {exc}"]
+    got = [m.groups() for m in rows]
+    if [int(x[0]) for x in got] != list(range(1, len(shown.options) + 1)):
+        return [f"option IDs {' '.join(x[0] for x in got)} are not 1..{len(shown.options)}"]
+    out: list[str] = [f"option {k}: {e}" for k, e in enumerate(expected_targets(shown), start=1) if e]
+    try:
+        want = expected_tags(shown, engine)
+    except ValueError as exc:
+        return [*out, f"unverifiable: {exc}"]
+    for k, (line, tags) in enumerate(zip(got, want, strict=True), start=1):
+        if line[1] != shown.targets[k - 1]:
+            out.append(f"option {k}: target expected {shown.targets[k - 1]} written {line[1]}")
+        for field, w, g in zip(("obstacle", "upside", "downside"), tags, line[2:5], strict=True):
+            if w != g:
+                out.append(f"option {k}: {field} expected {w} written {g}")
+    return out
+
+
 def verify_written(prompt_text: str, target_text: str, engine=None) -> list[str]:
     """Every disagreement between the target and a second calculation from the printed prompt; an empty list is a
     pass. A prompt or target that does not parse is a disagreement, and so is a prompt whose scored action the second

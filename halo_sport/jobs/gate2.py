@@ -59,6 +59,7 @@ STRICT_LEAK = re.compile(
         f"(?:{p})"
         for p in (
             r"<\s*/?\s*decision",
+            r"<\s*/?\s*tags\b",
             r"\baudit\s+safe\s*=",
             r"\bp_break\s*=",
             r"\bverdict\s*=\s*(safe|chal)\b",
