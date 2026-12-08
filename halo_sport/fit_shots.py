@@ -85,7 +85,9 @@ SEARCH_STARTS = 8
 SEARCH_SEED = 0
 # The constants of the calibration map: the beta map and its distance term.
 MAP_FIELDS = ("shot_p_map", "shot_p_distance")
-IDENTITY_MAP = {"shot_p_map": (1.0, 1.0, 0.0), "shot_p_distance": 0.0}
+# Real shots are shots players chose to take: the fit and the check read P without the selection correction.
+TAKEN_SHOT = {"shot_select_sigma": 0.0}
+IDENTITY_MAP = {"shot_p_map": (1.0, 1.0, 0.0), "shot_p_distance": 0.0, **TAKEN_SHOT}
 FIT_GRID = {
     "keeper_timing_scale": (0.25, 0.35, 0.5, 0.65, 0.75),
     "keeper_beyond_speed": (2.5, 3.5, 4.5, 5.5),
@@ -683,7 +685,7 @@ def main(argv=None) -> None:
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     data = load_shots()
-    current = load_fitted_constants()
+    current = replace(load_fitted_constants(), **TAKEN_SHOT)
     start = replace(current, **{k: getattr(EngineConstants(), k) for k in (*FIT_GRID, *MAP_FIELDS)})
     distance = not args.no_distance
     result = {"counts": counts(data), "references": references(data)}
