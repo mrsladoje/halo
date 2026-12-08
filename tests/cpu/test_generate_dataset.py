@@ -78,7 +78,7 @@ def test_scan_velocity_is_nan_where_a_player_is_missing():
 @needs_data
 def test_remembered_players_show_the_velocity_of_their_scan():
     found = gd.moments(gd.CALIBRATION, carries=False)
-    consts = PerceptionConstants(key_samples=1)
+    consts = PerceptionConstants(key_samples=2)
     remembered = moving = 0
     for k in np.random.default_rng(5).choice(len(found), 30, replace=False):
         m = found[int(k)]
@@ -240,7 +240,7 @@ def test_merge_refuses_a_missing_shard_another_run_and_duplicate_ids(fake_genera
 
 @needs_data
 def test_two_shards_equal_one_run_on_real_moments(tmp_path):
-    consts = PerceptionConstants(key_samples=2, antithetic=True)
+    consts = PerceptionConstants(key_samples=4, antithetic=True)
     gd.run(gd.CALIBRATION, 6, 1, tmp_path, consts, 5, True, commit="abc")
     dirs = [tmp_path / f"s{i}" for i in range(2)]
     for i, d in enumerate(dirs):
@@ -366,3 +366,31 @@ def test_dirty_check_covers_the_whole_label_path():
             "causal_tags.py", "tag_verifier.py", "kscev.py", "event_trees.py", "movement.py", "fitted"]  # fmt: skip
     assert all(f"halo_sport/{n}" in gd.ENGINE_FILES for n in need)
     assert all((root / f).exists() for f in gd.ENGINE_FILES)
+
+
+def _track_with(detected: np.ndarray, pos: np.ndarray, ball: np.ndarray) -> td.Tracking:
+    n, m = detected.shape
+    return td.Tracking("idsse", "m", 10.0, np.ones(n, int), ball, pos, detected, np.arange(m), np.zeros(m, int),
+                       np.zeros(m, bool), np.zeros(m))  # fmt: skip
+
+
+def test_detection_rule_needs_the_kicker_and_every_player_near_the_ball():
+    pos = np.array([[[50.0, 30.0], [60.0, 30.0], [90.0, 30.0]]])
+    ball = np.array([[50.5, 30.0, 0.0]])
+    assert gd.detected_scene(_track_with(np.array([[True, True, False]]), pos, ball), 0, 0)  # far player off camera
+    assert not gd.detected_scene(_track_with(np.array([[True, False, True]]), pos, ball), 0, 0)  # 10 m away
+    assert not gd.detected_scene(_track_with(np.array([[False, True, True]]), pos, ball), 0, 0)  # the kicker
+
+
+@needs_data
+def test_skillcorner_moments_meet_the_detection_rule_and_rows_log_the_extrapolated_share():
+    """2,816 kick and 2,969 carry SkillCorner moments failed the detection rule (Codex round 2)."""
+    found = gd.moments(["1874553"])
+    assert found and all(gd.detected_scene(gd.track(m.match), m.frame, m.kicker) for m in found)
+    consts = PerceptionConstants(key_samples=2)
+    shares = []
+    for m in found[:40:4]:
+        d = gd.label(m, 3, consts)
+        if d is not None:
+            shares.append(gd.render_row(d, "compact", 3)["extrapolated_share"])
+    assert shares and all(0 <= s < 1 for s in shares)

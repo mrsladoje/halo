@@ -129,22 +129,45 @@ def ball_control(tr: td.Tracking, player: int) -> np.ndarray:
     return np.where(np.isfinite(dist), dist, np.inf) <= CARRY_RADIUS
 
 
+DETECT_RADIUS = 20.0  # m: every player this close to the ball must be detected at a SkillCorner moment (DEFAULT)
+
+
+def detected_scene(tr: td.Tracking, frame: int, kicker: int) -> bool:
+    """PRD §6.2 detection rule: the kicker and every player within ``DETECT_RADIUS`` of the ball are detected at
+    ``frame`` (SkillCorner extrapolates off-camera players, ``is_detected = false``; IDSSE detects every player).
+    With no ball position the kicker stands in for the ball."""
+    if not tr.detected[frame, kicker]:
+        return False
+    ball = tr.ball[frame, :2].astype(float)
+    if not np.isfinite(ball).all():
+        ball = tr.pos[frame, kicker].astype(float)
+    gap = (tr.pos[frame] - ball) * metres_per_unit(tr)
+    dist = np.hypot(gap[:, 0], gap[:, 1])
+    near = (tr.team >= 0) & np.isfinite(dist) & (dist <= DETECT_RADIUS)
+    return bool(tr.detected[frame, near].all())
+
+
+def eligible(tr: td.Tracking, frame: int, kicker: int) -> bool:
+    """A usable decision frame: the kicker is present (``Tracking.present``) and the detection rule holds."""
+    return bool(tr.present(frame)[kicker]) and detected_scene(tr, frame, kicker)
+
+
 def moments(matches, carries: bool = True) -> list[Moment]:
     """Every kick of the oracle events (completed passes and clean interceptions) whose frame ``LEAD_S`` earlier is
-    in the same period with the kicker present (``Tracking.present``: finite position and velocity), and
-    (``carries``) the ball-carry frames before each such kick at which the kicker is present too."""
+    in the same period and ``eligible`` (the kicker present, the detection rule met), and (``carries``) the
+    ball-carry frames before each such kick that are ``eligible`` too."""
     out = []
     for e in load_events(matches):
         tr = track(e.rp.match_id)
         f = e.rp.frame - int(round(LEAD_S * tr.fps))
-        if f < 0 or tr.period[f] != tr.period[e.rp.frame] or not tr.present(f)[e.rp.passer]:
+        if f < 0 or tr.period[f] != tr.period[e.rp.frame] or not eligible(tr, f, e.rp.passer):
             continue
         out.append(Moment(e.rp.match_id, int(f), int(e.rp.passer), int(e.rp.attack_sign)))
         if carries:
             control = ball_control(tr, e.rp.passer)
             out += [Moment(e.rp.match_id, int(c), int(e.rp.passer), int(e.rp.attack_sign), kind="carry")
                     for c in carry_frames(control, tr.period, e.rp.frame, tr.fps)
-                    if tr.present(int(c))[e.rp.passer]]  # fmt: skip
+                    if eligible(tr, int(c), e.rp.passer)]  # fmt: skip
     return unique_moments(out)
 
 
@@ -205,17 +228,19 @@ def true_frame(m: Moment) -> Frame:
     return frame.mirrored() if m.mirrored else frame
 
 
-def extrapolated_memory(m: Moment, d: Decision) -> tuple[int, int]:
-    """Remembered players of decision ``d``, and how many of them the provider extrapolated (off camera, SkillCorner
-    ``is_detected = false``) at the scan."""
+def extrapolated_share(d: Decision) -> float:
+    """The share of the prompt's players (the passer and every listed player) whose shown state the provider
+    extrapolated (off camera, SkillCorner ``is_detected = false``) at the frame it shows: the decision frame, or the
+    scan frame for a remembered player (PRD §6.2: logged per row)."""
+    m = d.moment
     tr = track(m.match)
-    remembered = [p for p in d.perception.players if p.age_s > 0]
-    pf = past_frame(m, true_frame(m)) if remembered else None
-    if pf is None:
-        return len(remembered), 0
     query = query_at(m.match, m.frame, m.kicker, m.sign)
-    cols = [(query.att_cols if p.team == ATTACKERS else query.def_cols)[p.index] for p in remembered]
-    return len(remembered), int(np.sum(~tr.detected[pf, cols]))
+    pf = past_frame(m, true_frame(m))
+    shown = [(m.frame, m.kicker)]
+    for p in d.perception.players:
+        col = int((query.att_cols if p.team == ATTACKERS else query.def_cols)[p.index])
+        shown.append((m.frame if p.age_s == 0 or pf is None else pf, col))
+    return sum(not tr.detected[f, c] for f, c in shown) / len(shown)
 
 
 def prompt_options(perception: Perception, ids: dict[str, SeenPlayer], options: list[Option], who: list[int]
@@ -623,6 +648,7 @@ def render_row(d: Decision, layout: str, seed: int) -> dict:
         "layout": layout,
         "offside": d.offside,
         "speeds_hidden": d.perception.speeds_hidden,
+        "extrapolated_share": extrapolated_share(d),
         "kind": d.kind,
         "band": d.band,
         "g": d.g,
