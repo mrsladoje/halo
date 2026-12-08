@@ -204,3 +204,30 @@ def test_rows_only_merge_never_swaps_and_refuses_an_unbalanced_corpus(synthetic,
     with pytest.raises(gd.UnbalancedCorpus):
         gd.merge([shard], tmp_path / "out")
     assert not (tmp_path / "out" / "rows.jsonl").exists()
+
+
+def _feature_rows(n: int, leak: bool, seed: int):
+    """Rows whose option features either mark the best option (a printed shortcut) or are noise."""
+    rng = np.random.default_rng(seed)
+    rows, feats = [], {}
+    for i in range(n):
+        k = int(rng.integers(4, 9))
+        ev = rng.normal(size=k)
+        x = rng.normal(size=(k, 3))
+        if leak:
+            x[:, 0] = (ev == ev.max()) + 0.3 * rng.normal(size=k)
+        rows.append({"id": f"r{i}", "match": f"m{i % 10}", "band": "easy",
+                     "truth": [{"ev": float(e), "is_shot": False} for e in ev]})  # fmt: skip
+        feats[f"r{i}"] = x
+    return rows, feats
+
+
+@pytest.mark.parametrize("leak", [True, False])
+def test_learned_check_finds_a_printed_shortcut_on_held_out_matches(monkeypatch, leak):
+    rows, feats = _feature_rows(400, leak, 9)
+    monkeypatch.setattr(sr, "option_features", lambda row: feats[row["id"]])
+    out = sr.learned_check(rows)
+    if leak:
+        assert out["all"]["skill"] > 0.5 and not out["pass"] and len(out["confident_correct"]) == 50
+    else:
+        assert abs(out["all"]["skill"]) < 0.10 and out["pass"]

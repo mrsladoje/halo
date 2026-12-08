@@ -166,6 +166,108 @@ def format_table(tab: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Learned shortcut check (PRD §6.6, Gate 1b): a model that sees only printed option features, no players
+# ---------------------------------------------------------------------------------------------------------------------
+
+LEARNED_TOL = 0.10  # held-out skill at most this above the average option (DEFAULT, Gate 1b)
+LEARNED_FOLDS = 5
+BALL_KINDS = ("ground", "driven", "lofted", "shot")
+TARGET_KINDS = ("mate", "ahead", "space", "goal")
+
+
+def _ranks(values: np.ndarray) -> np.ndarray:
+    """1-based rank of each value, largest first, ties to the first listed."""
+    order = sorted(range(len(values)), key=lambda i: -values[i])
+    out = np.empty(len(values))
+    out[order] = np.arange(1, len(values) + 1)
+    return out
+
+
+def option_features(row: dict) -> np.ndarray:
+    """Per option, the printed features the PRD lists (no player is read): aim x and y (a shot aims at the goal
+    centre), distance and forward gain from the passer, ball type, target kind, xT at the aim, the rank of each
+    within the decision (as 1/rank and one-hot for ranks 1-3), the option count and the slot."""
+    shown = tag_verifier.parse_prompt(row["prompt"])
+    k = len(shown.options)
+    you = np.array([shown.you.x, shown.you.y])
+    aims = np.array([GOAL if o.aim is None else o.aim for o in shown.options], float)
+    dist = np.hypot(*(aims - you).T)
+    gain = aims[:, 0] - you[0]
+    xt = np.array([float(xt_at(_grid(), *a)) for a in aims])
+    ball = np.array([[o.ball_type.startswith(b) for b in BALL_KINDS] for o in shown.options], float)
+    words = list(shown.targets) or [""] * k
+    kind = np.array([[w.startswith("T"), w.startswith("ahead:"), w.startswith("space:"), w == "goal"] for w in words],
+                    float)  # TARGET_KINDS order
+    cols = [aims[:, 0] / 105, aims[:, 1] / 68, np.abs(aims[:, 1] - 34) / 34, dist / 50, gain / 50, xt * 10]
+    for v in (aims[:, 0], xt, -dist, dist):
+        r = _ranks(v)
+        cols += [1 / r, r == 1, r == 2, r == 3]
+    slot = np.arange(k)
+    cols += [np.full(k, k / 8), slot / max(1, k - 1), slot == 0, slot == k - 1]
+    return np.column_stack([np.asarray(c, float) for c in cols] + [ball, kind])
+
+
+def _fit(X: list[np.ndarray], best: list[int], l2: float = 1e-2, steps: int = 400, lr: float = 0.3) -> np.ndarray:
+    """A conditional logit (softmax over the options of each decision) by gradient descent; returns the weights."""
+    w = np.zeros(X[0].shape[1])
+    m1 = np.zeros_like(w)
+    m2 = np.zeros_like(w)
+    for t in range(1, steps + 1):
+        g = l2 * w
+        for x, b in zip(X, best, strict=True):
+            z = x @ w
+            q = np.exp(z - z.max())
+            q /= q.sum()
+            g += (x.T @ q - x[b]) / len(X)
+        m1 = 0.9 * m1 + 0.1 * g
+        m2 = 0.999 * m2 + 0.001 * g * g
+        w -= lr * (m1 / (1 - 0.9**t)) / (np.sqrt(m2 / (1 - 0.999**t)) + 1e-8)
+    return w
+
+
+def learned_check(rows: Sequence[dict], folds: int = LEARNED_FOLDS) -> dict:
+    """The learned shortcut check: fit on the printed option features of the training folds, pick the top-scored
+    option of each held-out decision, folds grouped by match (each match in one fold). Returns the held-out mean
+    skill and top-1, per scope, and the 50 most confident correct held-out picks (the shortcut they show)."""
+    feats = [option_features(r) for r in rows]
+    ev = [np.array([t["ev"] for t in r["truth"]]) for r in rows]
+    best = [int(np.argmax(e)) for e in ev]
+    matches = sorted({r["match"] for r in rows})
+    fold_of = {m: i % folds for i, m in enumerate(matches)}
+    picks: list[tuple[int, int, float]] = []
+    for f in range(folds):
+        train = [i for i, r in enumerate(rows) if fold_of[r["match"]] != f]
+        test = [i for i, r in enumerate(rows) if fold_of[r["match"]] == f]
+        if not train or not test:
+            continue
+        mu = np.concatenate([feats[i] for i in train]).mean(0)
+        sd = np.concatenate([feats[i] for i in train]).std(0) + 1e-9
+        w = _fit([(feats[i] - mu) / sd for i in train], [best[i] for i in train])
+        for i in test:
+            z = (feats[i] - mu) / sd @ w
+            q = np.exp(z - z.max())
+            q /= q.sum()
+            j = int(np.argmax(z))
+            picks.append((i, j, float(q[j])))
+    out: dict = {}
+    for s in SCOPES:
+        sel = [(i, j) for i, j, _ in picks if s in row_rules_scopes(rows[i])]
+        if sel:
+            out[s] = {"n": len(sel), "skill": float(np.mean([option_skill(ev[i])[j] for i, j in sel])),
+                      "top1": float(np.mean([j == best[i] for i, j in sel]))}  # fmt: skip
+    confident = sorted([p for p in picks if p[1] == best[p[0]]], key=lambda p: -p[2])[:50]
+    out["confident_correct"] = [{"id": rows[i].get("id"), "pick": j + 1, "prob": round(q, 3)} for i, j, q in confident]
+    out["pass"] = all(v["skill"] <= LEARNED_TOL for k, v in out.items() if k in SCOPES)
+    return out
+
+
+def row_rules_scopes(row: dict) -> tuple[str, ...]:
+    """The scopes of a row (``row_rules``) without reading its prompt."""
+    offered = any(t["is_shot"] for t in row["truth"])
+    return ("all",) + (() if offered else ("pass_only",)) + ((row["band"],) if row.get("band") in BANDS else ())
+
+
 def read_rows(path: Path) -> list[dict]:
     """Rows of a ``rows.jsonl`` (one row per line) or a ``labelled.jsonl`` (job results with ``rows``)."""
     out = []
@@ -180,9 +282,15 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Gate 1b simple-rule balance check on a corpus file")
     ap.add_argument("rows", type=Path)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--learned", action="store_true", help="also run the learned shortcut check")
     args = ap.parse_args()
     tab = report(read_rows(args.rows))
     bad = failures(tab)
+    if args.learned:
+        learned = learned_check(read_rows(args.rows))
+        sys.stdout.write(json.dumps({k: v for k, v in learned.items() if k != "confident_correct"}) + "\n")
+        if not learned["pass"]:
+            bad.append(f"learned shortcut check above {LEARNED_TOL} skill")
     if args.json:
         sys.stdout.write(json.dumps({"table": tab, "failures": bad}, indent=1) + "\n")
     else:
