@@ -264,6 +264,8 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 `P = P(on target) × P(not blocked) × P(not saved)`, using the same flight and execution-error machinery. On target comes from the spread over the goal mouth.
 
+- **Shot calibration map:** a calibration map with a distance term turns this product into the shot `P`. It is fitted on the calibration shots with outer match folds, and the shot check (Validation, below) reports goal rate against `P` by distance band.
+
 - **Blocks** have their own model, because a block is a reflex, not a run to the ball. A defender blocks when his body or leg reaches the ball path in time: reach 0.9 m from his position to the path, reaction time 0.15 s (defenders expect the shot), and their own logistic timing scale. All three are fitted on the blocked shots in the calibration matches (ASSUMPTION: the event files mark blocked shots). Passes keep the pass reaction time and timing scale.
 - **Saves:** the goalkeeper does not run to the ball. After a reaction time of about 0.2 s he takes one side step (about 0.5 m), then dives. His reach grows to about 2.5–3.0 m to the side, and up to the crossbar, at about 0.55 s after the shot (ASSUMPTION start values, from published goalkeeper dive measurements). He starts at his tracked position, usually several metres off his line. A save needs his reach to cover the point where the ball crosses his own line (parallel to the goal line, through his tracked position) before the ball gets there; a ball above his reach there, such as a chip, is not saved, with the same logistic timing curve. The constants are fitted on the real save rate of the calibration shots.
 
