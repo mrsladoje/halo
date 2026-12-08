@@ -62,7 +62,7 @@
    "leg_spread": 0.2,
    "heavy_share": 0.7,
    "heavy_spread": 0.35,
-   "block_restitution": 0.6,
+   "block_restitution": 0.2,
    "block_spread": 1.0
   },
   "clearance": [
@@ -167,8 +167,8 @@
   }
  },
  "contacts_provenance": {
-  "rule": "PRD \u00a76.1 Gate 1a check 5 fallback, first step: refit the contact constants on the event shares",
-  "command": "python -m halo_sport.event_shares --refit --workers 14 (frame futures)",
+  "rule": "PRD \u00a76.1 Gate 1a check 5 fallback, first step: refit the contact constants on the event shares, every share simulated (no measured shares)",
+  "command": "python -m halo_sport.event_shares --refit --workers 14 (frame futures), measured_shares.json absent",
   "fitted": [
    "block_restitution",
    "block_spread",
@@ -200,8 +200,8 @@
    "J03WR9"
   ],
   "passes": 1210,
-  "shots": 63,
-  "revision": "51c2bcd7e5317b3601fbded40486363f94940088",
+  "shots": 85,
+  "revision": "759253c7c642df482c52fc7a311c08d22d947cc4",
   "sha256": {
    "inputs": {
     "skillcorner_1874553_105x68.npz": "05ce43333e2ae10cdd1029c21b382edd11bc19350eec6a42602c268672337a30",
@@ -222,11 +222,11 @@
     "idsse_J03WPY.npz": "aa6d22b1ded4d2f723e1a929fde2c3f2214c30b09ce9f35b16c4df18b5c47685",
     "idsse_J03WQQ.npz": "2a31a0d9314b0cb14fa4bcb2624cf4a409ba0f91680a9cff70c61e8152d53759",
     "idsse_J03WR9.npz": "7db4f49aac4e94cb1abcb7668e7e63113fbd87cd32b005e6db348490173fa4ba",
-    "constants.json before the refit": "98b3fc841def6c1121a5b6c489667918c7fc1bbf1c0d10a20268b89205e9b3fb"
+    "constants.json before the refit": "e38ed360c676576b0d4fe97d8ad083589cf50b8db114d294ea5853d9a13c4f52"
    },
    "code": {
-    "event_shares.py": "33f1e2a367ad7d46018b94e8ea21cfbd0534a4a348979e5ad61ab03d0d2ca94c",
-    "event_trees.py": "94e2140459b11ae8f5efd691bce3001ceb213c4cff18c6da90de340bc3a25af7",
+    "event_shares.py": "c7a92ecb83c9c8fe9fc6dc366b4bfe951b52846c7b1da3775eb105790c2f0902",
+    "event_trees.py": "b47f3f1de3d031804b719cb4d372d213eb01b634b24f715a5d8fb7c2f0e0a2e3",
     "contacts.py": "973d9068f5d07b62a8a8a091d53641e84730de80b81cbfc79a1ab52728ae9be7",
     "kscev.py": "b3342d695ac792661d4729f0420ae2a7e3f68cfa519c1bbb3935a97046e9efd2",
     "fit_event_trees.py": "5ae7bcc9c0befe17364ec74bba83293aa96ec2083958a3a3f4943f625c88d0c3",
@@ -236,10 +236,9 @@
     "gate1a_movement.py": "d6ca02c5fc7a23826831fc6e47daaa2d57349c1a936fa512e439fcdaab092b0f"
    },
    "outputs": {
-    "event_shares_refit.json": "34f99eaa4d6c32b463721cebeebe3126d32a215d65f68d5b68b21270a72a1b68",
-    "event_shares.json": "9fd9e9290906be51b1b6a68517a36285daece330b002e0bf1ef7216fcf00baaa"
+    "event_shares_refit.json": "815c44f8c4d210996423ea2ca687e4385f35330ec5115149223e429d14f1eb05",
+    "event_shares.json": "a3f46a004734763235ff754f69f088087fead88e434e275f6862a91edf1d4708"
    }
-  },
-  "reproduces": "the contacts of the earlier refit at bb14d427 (scratchpad fixC/check5_refit_bb14d427), equal"
+  }
  }
 }
