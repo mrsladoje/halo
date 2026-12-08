@@ -135,3 +135,42 @@ def test_resampled_option_sets_carry_the_labels_the_engine_gives_them():
         if checked >= 2:
             break
     assert checked >= 2
+
+
+def _fixed(rows, variants, win: float, seed: int):
+    """Set the most-forward outcome of every row (``win`` = chance it picks the best) and make every variant a loss
+    for the rule (skill -0.6): a minimizing balancer would swap them all in and push the rule far below uniform."""
+    rng = np.random.default_rng(seed)
+    for r in rows:
+        r["fwd"] = (1.0, True) if rng.random() < win else (-0.2, False)
+        for v in variants[r["id"]]:
+            v["fwd"] = (-0.6, False)
+
+
+def test_a_rule_in_bounds_keeps_the_original_option_sets(synthetic):
+    rows, alts = _corpus(600, 0.0, 3, 5)
+    _fixed(rows, alts, 1 / 6, 5)  # mean skill near 0: inside the bounds
+    assert sr.failures(sr.report(rows)) == []
+    out, info = gd.rule_balance(rows, alts)
+    assert info["swaps"] == 0 and info["dropped"] == 0
+    assert all(a is b for a, b in zip(out, rows, strict=True))
+
+
+def test_balance_is_two_sided_a_rule_never_ends_below_the_bound(synthetic):
+    """A rule far above uniform is pulled to the bound, never past it to "never pick it"."""
+    rows, alts = _corpus(600, 0.0, 3, 6)
+    _fixed(rows, alts, 0.45, 6)
+    out, info = gd.rule_balance(rows, alts)
+    x = sr.report(out)["all"]["most_forward"]
+    assert info["swaps"] > 0 and -0.05 <= x["skill"] <= 0.05 and -0.05 <= x["credit"] <= 0.05
+    assert sr.failures(sr.report(out)) == []
+
+
+def test_a_rule_below_uniform_is_raised(synthetic):
+    """'Never X' is a shortcut too: a rule that never picks the best is lifted into the bounds by variants it wins."""
+    rows, alts = _corpus(600, 0.0, 3, 7)
+    for r in rows:
+        r["fwd"] = (-0.4, False)
+    assert any("most_forward: skill -" in f for f in sr.failures(sr.report(rows)))
+    out, info = gd.rule_balance(rows, alts)
+    assert info["swaps"] > 0 and sr.failures(sr.report(out)) == []

@@ -933,15 +933,23 @@ def rule_wins(d: Decision) -> int:
 
 def resampled_rows(d: Decision, layout: str, seed: int, consts: PerceptionConstants, n: int = RESAMPLES,
                    draws: int = RESAMPLE_DRAWS) -> list[dict]:  # fmt: skip
-    """Up to ``n`` written rows of ``resampled_decisions`` (``draws`` drawn), re-sampled against the shortcuts: of the
-    variants that pass every generator filter and keep ``d``'s class and band (so the corpus balance can swap them in
-    without moving a band's 50/50 or its quotas), the ones where the fewest rules pick the best option
-    (``rule_wins``), ties in draw order, each passing the verifier. Each row is marked with its ``options_variant``;
-    the rows share the row id of ``d``'s row, and the corpus writes at most one of them."""
-    fit = [(rule_wins(v), a, v) for a, v in resampled_decisions(d, seed, consts, draws)
-           if v.kind == d.kind and v.band == d.band and drop_reason(v) is None]  # fmt: skip
+    """Up to ``n`` written rows of ``resampled_decisions`` (``draws`` drawn) that pass every generator filter, keep
+    ``d``'s class and band (so the corpus balance can swap them in without moving a band's 50/50 or its quotas) and
+    pass the verifier. The pick is non-directional, so the merge can move a rule up as well as down: in turn, the
+    variant where the fewest rules pick the best option (``rule_wins``) and the variant where the most do, among
+    equals the earlier draw. ``d``'s own row stays a candidate at merge. Each row is marked with its
+    ``options_variant``; the rows share the row id of ``d``'s row, and the corpus writes at most one of them."""
+    fit = sorted(((rule_wins(v), a, v) for a, v in resampled_decisions(d, seed, consts, draws)
+                  if v.kind == d.kind and v.band == d.band and drop_reason(v) is None), key=lambda x: x[:2])  # fmt: skip
+    most = sorted(fit, key=lambda x: (-x[0], x[1]))
+    order, seen = [], set()
+    for pair in zip(fit, most, strict=True):
+        for x in pair:
+            if x[1] not in seen:
+                seen.add(x[1])
+                order.append(x)
     out = []
-    for _, a, v in sorted(fit, key=lambda x: x[:2]):
+    for _, a, v in order:
         if len(out) >= n:
             break
         row = render_row(v, layout, seed)
@@ -953,16 +961,20 @@ def resampled_rows(d: Decision, layout: str, seed: int, consts: PerceptionConsta
 
 def _rule_vectors(rows: list[dict], scopes=shortcut_rules.GATED_SCOPES, rules=shortcut_rules.RULES
                   ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
-    """Per row: its skill and top-1 contribution to every (scope, rule) total, and its count contribution."""
+    """Per row: its contribution to every (scope, rule) total of the two-sided measures (the SportD skill, then the
+    choice credit above uniform of ``tests/cpu/test_reward_hacks.py``), of top-1 (0 for the credit cells), and of the
+    count. A rule far below uniform is as exploitable ("never X") as one far above, so both sides count."""
     cells = [(s, r) for s in scopes for r in rules]
-    skill = np.zeros((len(rows), len(cells)))
-    top1 = np.zeros((len(rows), len(cells)))
-    count = np.zeros((len(rows), len(cells)))
+    skill = np.zeros((len(rows), 2 * len(cells)))
+    top1 = np.zeros((len(rows), 2 * len(cells)))
+    count = np.zeros((len(rows), 2 * len(cells)))
+    n = len(cells)
     for j, row in enumerate(rows):
         o = shortcut_rules.row_rules(row)
         for c, (s, r) in enumerate(cells):
             if s in o.scopes and o.skill[r] is not None:
                 skill[j, c], top1[j, c], count[j, c] = o.skill[r], float(o.top1[r]), 1.0
+                skill[j, n + c], count[j, n + c] = o.credit[r], 1.0
     return skill, top1, count
 
 

@@ -4,8 +4,8 @@ decisions, on the training set and inside each difficulty band.
 
 Skill is the SportD skill of the chosen option: ``(EV_choice - mean EV) / (max EV - mean EV)``, so the average
 option scores 0 and the best option 1. Top-1 is the share of decisions where the rule picks the best option. The
-report also gives the choice credit of ``reward.choice_reward`` above the uniform choice (the measure of
-``tests/cpu/test_reward_hacks.py``), for reference only.
+choice credit of ``reward.choice_reward`` above the uniform choice (the measure of ``tests/cpu/test_reward_hacks.py``)
+must also stay within ±0.05. Every bound is two-sided: a rule far below uniform ("never shoot") is a shortcut too.
 
 The rules read only what a row shows: ``P`` (rules 1 and 2) from its answer key, the aim points and ball types from
 its prompt. A shot aims at the goal centre (105, 34): it is the most forward option and has the goal's xT. Ties go to
@@ -137,6 +137,8 @@ def failures(tab: dict, scopes: Sequence[str] = GATED_SCOPES, tol: float = SKILL
                 out.append(f"{s} {r}: skill {x['skill']:+.3f} outside ±{tol}")
             if x["top1"] > cap:
                 out.append(f"{s} {r}: top-1 {x['top1']:.3f} above {cap}")
+            if abs(x["credit"]) > tol:
+                out.append(f"{s} {r}: choice credit {x['credit']:+.3f} outside ±{tol} of uniform")
     return out
 
 
