@@ -36,6 +36,7 @@ _UPSIDE_WORDS = frozenset({"direct_win", "open", "low"})
 _DOWNSIDE_WORDS = frozenset({"net_pos", "loss", "dead"})
 _TINY_SPAN = Fraction(1, 10**6)
 _P_BREAK_TOL = Fraction(5, 100)
+_MAX_INT_DIGITS = 18  # an ID or a count longer than this does not parse (int() refuses over 4,300 digits)
 
 
 @dataclass(frozen=True)
@@ -207,9 +208,10 @@ def _count_tag(tag: str, words: frozenset[str], counted: str) -> tuple[str, int]
     if tag in words:
         return tag, 0
     match = _COUNT_TAG.match(tag)
-    if match is None or match.group(1) != counted or int(match.group(2)) < 1:
+    if match is None or match.group(1) != counted or len(match.group(2)) > _MAX_INT_DIGITS:
         return None
-    return counted, int(match.group(2))
+    n = int(match.group(2))
+    return (counted, n) if n >= 1 else None
 
 
 def _upside(tag: str) -> tuple[str, int] | None:
@@ -218,6 +220,13 @@ def _upside(tag: str) -> tuple[str, int] | None:
 
 def _downside(tag: str) -> tuple[str, int] | None:
     return _count_tag(tag, _DOWNSIDE_WORDS, "exposed")
+
+
+def _id(text: str) -> int:
+    """A written ID: digits that parse to an int, or ``InvalidAnswer`` (never ``ValueError``) when too long."""
+    if len(text) > _MAX_INT_DIGITS:
+        raise InvalidAnswer(f"integer of {len(text)} digits")
+    return int(text)
 
 
 def _finite(text: str) -> float:
@@ -231,7 +240,7 @@ def _parse_audit(line: str, k: int) -> AuditFields:
     match = _AUDIT_LINE.match(line)
     if match is None:
         raise InvalidAnswer(f"audit line does not parse: {line!r}")
-    safe, chal = int(match.group(1)), int(match.group(2))
+    safe, chal = _id(match.group(1)), _id(match.group(2))
     if not (1 <= safe <= k and 1 <= chal <= k) or safe == chal:
         raise InvalidAnswer(f"audit names safe={safe} chal={chal}, not two different listed IDs")
     p = _finite(match.group(3))
@@ -249,6 +258,8 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
     """
     if text.count(OPEN_TAG) != 1 or text.count(CLOSE_TAG) != 1:
         raise InvalidAnswer("not exactly one decision block")
+    if text.index(CLOSE_TAG) < text.index(OPEN_TAG):
+        raise InvalidAnswer("the block closes before it opens")
     before, rest = text.split(OPEN_TAG, 1)
     body, after = rest.split(CLOSE_TAG, 1)
     if after.strip():
@@ -269,7 +280,7 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
         match = _OPTION_LINE.match(line)
         if match is None:
             raise InvalidAnswer(f"option line does not parse: {line!r}")
-        option_id = int(match.group(1))
+        option_id = _id(match.group(1))
         if not 1 <= option_id <= k:
             raise InvalidAnswer(f"option ID {option_id} is not in 1..{k}")
         if option_id in by_id:
@@ -289,7 +300,7 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
         if c < 0.0 and not truth[option_id - 1].is_shot:
             raise InvalidAnswer(f"negative cost {c} on a pass")
         by_id[option_id] = (OptionEstimate(p, v, c, ev), tags)
-    choice = int(choice_match.group(1))
+    choice = _id(choice_match.group(1))
     if choice not in by_id:
         raise InvalidAnswer(f"choice {choice} is not a listed ID")
     ordered = [by_id[i] for i in range(1, k + 1)]
@@ -323,7 +334,8 @@ def why_score(tags: OptionTags, truth: OptionTruth, dt_scale: float = 0.25) -> f
         if guess[0] != "agent":
             s_obstacle = 1.0
         else:
-            s_obstacle = 0.5 * float(guess[1] == true[1]) + 0.5 * math.exp(-((guess[2] - true[2]) ** 2) / dt_scale)
+            gap = guess[2] - true[2]  # a finite margin can be huge: gap * gap goes to inf (exp gives 0), ** raises
+            s_obstacle = 0.5 * float(guess[1] == true[1]) + 0.5 * math.exp(-(gap * gap) / dt_scale)
     s_upside = _count_score(_upside(tags.upside), _upside(truth.upside))
     s_downside = _count_score(_downside(tags.downside), _downside(truth.downside))
     return 0.50 * s_obstacle + 0.25 * s_upside + 0.25 * s_downside
@@ -366,6 +378,13 @@ def score(
     except InvalidAnswer as error:
         return RewardBreakdown(INVALID_REWARD, reason=str(error))
 
+    try:
+        return _graded(answer, truth, config)
+    except (ArithmeticError, ValueError) as error:  # a last guard: every completion gets a grade, never an exception
+        return RewardBreakdown(INVALID_REWARD, reason=f"arithmetic failed: {error}")
+
+
+def _graded(answer: ParsedAnswer, truth: Sequence[OptionTruth], config: RewardConfig) -> RewardBreakdown:
     k = len(truth)
     est = answer.estimates
     choice_index = answer.choice - 1

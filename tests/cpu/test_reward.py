@@ -502,5 +502,116 @@ def test_audit_fields_match_exact_rational_recomputation():
     assert min(branches.values()) >= 10, branches
 
 
+
+# Numbers and words that break naive parsers: huge, tiny, signed zero, non-finite, over-long, non-ASCII digits.
+NASTY_TOKENS = [
+    "0", "-0", "+0.0", "1e308", "-1e308", "1.8e308", "1e309", "1e-400", "5e-324", "nan", "inf", "-inf", "NaN",
+    "9" * 400, "1" + "0" * 160 + ".0", "0." + "0" * 5000 + "1", "1" * 5000, "1e" + "9" * 5000, "1e-999999999",
+    "0.80000000000000001", "٣", "１", "+", "-", ".", "e5", "1e", "1_000", "0x10", "", " ", "\t", "\u2028",
+    "<decision>", "</decision>", "choice", "audit", ">1.00", "O3:+1" + "0" * 160 + ".0s", "O3:+" + "9" * 400 + "s",
+    "O3:-0.0s", "high:" + "9" * 5000, "exposed:" + "1" * 5000, "high:-1", "exposed:0", "rule_block", "clear",
+]
+
+
+def _mutate(rng: random.Random, text: str) -> str:
+    """One adversarial edit of a valid block: a token, line or marker changed, cut, repeated or moved."""
+    lines = text.split("\n")
+    kind = rng.randrange(9)
+    i = rng.randrange(len(lines))
+    if kind == 0:  # replace one field with a nasty token
+        fields = lines[i].split(" ")
+        fields[rng.randrange(len(fields))] = rng.choice(NASTY_TOKENS)
+        lines[i] = " ".join(fields)
+    elif kind == 1:  # delete, repeat or swap lines
+        j = rng.randrange(len(lines))
+        choice = rng.randrange(3)
+        if choice == 0:
+            del lines[i]
+        elif choice == 1:
+            lines.insert(j, lines[i])
+        else:
+            lines[i], lines[j] = lines[j], lines[i]
+    elif kind == 2:  # reverse, double or drop the markers
+        return rng.choice(
+            [
+                text.replace(OPEN, "\0").replace(CLOSE, OPEN).replace("\0", CLOSE),
+                text + "\n" + text,
+                text.replace(OPEN, ""),
+                text.replace(CLOSE, ""),
+                CLOSE + text,
+                text + OPEN,
+            ]
+        )
+    elif kind == 3:  # cut at a random character
+        return text[: rng.randrange(len(text) + 1)]
+    elif kind == 4:  # random characters spliced in
+        at = rng.randrange(len(text) + 1)
+        junk = "".join(rng.choice("0123456789.+-eE:s <>/\n\tOT_abcdefghijklmnopqrstuvwxyz٣１\u2028") for _ in range(9))
+        return text[:at] + junk + text[at:]
+    elif kind == 5:  # audit fields with nasty values
+        fields = {"safe": rng.choice(NASTY_TOKENS + ["1", "2", "99"]), "chal": rng.choice(NASTY_TOKENS + ["2", "3"])}
+        lines = [
+            f"audit safe={fields['safe']} chal={fields['chal']} p={rng.choice(NASTY_TOKENS)} "
+            f"p_break={rng.choice(NASTY_TOKENS)} verdict={rng.choice(['chal', 'safe', 'x'])}"
+            if line.startswith("audit")
+            else line
+            for line in lines
+        ]
+    elif kind == 6:  # a nasty choice line
+        lines = [f"choice {rng.choice(NASTY_TOKENS + ['1', '2', '0', '99'])}" if x.startswith("choice") else x for x in lines]
+    elif kind == 7:  # every number of one option line replaced
+        fields = lines[i].split(" ")
+        lines[i] = " ".join(fields[:4] + [rng.choice(NASTY_TOKENS) for _ in fields[4:]])
+    else:  # pure noise
+        return "".join(rng.choice("<>/decisionaudtchoe 0123456789.\n:+-=") for _ in range(rng.randrange(400)))
+    return "\n".join(lines)
+
+
+OPEN, CLOSE = "<decision>", "</decision>"
+
+
+def test_every_completion_gets_a_finite_grade():
+    """10,000 random and adversarial completions: no exception, a finite R in [-1, 1], -1 when invalid."""
+    rng = random.Random(9)
+    listed = frozenset(f"O{j}" for j in range(1, 12))
+    keys = [(TRUTH, LISTED), (TRUTH, frozenset())] + [(_printed_truth(rng, rng.randint(2, 8)), listed) for _ in range(30)]
+    seen_valid = seen_invalid = 0
+    for n in range(10_000):
+        truth, ids = keys[n % len(keys)]
+        text = engine_answer(truth) if n % len(keys) else _block(*LINES)
+        for _ in range(rng.randint(0, 3)):  # 0 keeps a valid block in the mix
+            text = _mutate(rng, text)
+        result = score(text, truth, ids)
+        assert math.isfinite(result.reward) and -1.0 <= result.reward <= 1.0, (text, result)
+        if result.valid:
+            seen_valid += 1
+        else:
+            seen_invalid += 1
+            assert result.reward == INVALID_REWARD, (text, result)
+    assert seen_valid >= 500 and seen_invalid >= 5000, (seen_valid, seen_invalid)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["reversed markers", "finite huge margin", "long option ID", "long count", "long choice", "huge exponent"],
+)
+def test_named_breaking_inputs_get_a_grade(case):
+    block = _block(*LINES)
+    text = {
+        "reversed markers": block.replace(OPEN, "\0").replace(CLOSE, OPEN).replace("\0", CLOSE),
+        "finite huge margin": _with(1, "2 O3:+1" + "0" * 160 + ".0s high:3 exposed:2 0.48 19.5 3.4 7.59"),
+        "long option ID": _with(0, "1" * 5000 + " clear low loss 0.89 4.2 1.1 3.62"),
+        "long count": _with(1, "2 O3:+0.2s high:" + "9" * 5000 + " exposed:2 0.48 19.5 3.4 7.59"),
+        "long choice": _with(5, "choice " + "2" * 5000),
+        "huge exponent": _with(0, "1 clear low loss 0.89 4.2 1.1 3.62e-" + "9" * 5000),
+    }[case]
+    result = score(text, TRUTH, LISTED)
+    assert math.isfinite(result.reward) and -1.0 <= result.reward <= 1.0
+    if case == "finite huge margin":  # a valid answer: the far-off margin earns 0 of the dt half, not an error
+        assert result.valid and result.r_why == pytest.approx(score(block, TRUTH, LISTED).r_why - 0.25 / 4, abs=1e-9)
+    elif case != "huge exponent":
+        assert result.reward == INVALID_REWARD
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
