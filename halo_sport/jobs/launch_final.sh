@@ -252,14 +252,13 @@ EOF
         ADAPTER=\$(ls -d \$R/sft/checkpoint-* | sort -V | tail -1)
         python -m halo_sport.jobs.hub_sync summary --trainer-state \$ADAPTER/trainer_state.json
         cp \$ADAPTER/trainer_state.json $OUT/trainer_state.json || true
-        python scripts/after_training/merge_peft_adapters.py --adapter_dir \$ADAPTER --output_dir \$R/merged --device_map auto
-        du -sh \$R/merged; ls -la \$R/merged
-        python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$R/merged
+        # Adapter only: the account's private storage cannot hold a ~52 GB merged model (Dec 8: commit refused).
+        # Every consumer merges base + adapter on its own disk (GRPO trainer; the server gets it by the first sync).
         python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$ADAPTER --path-in-repo sft-adapter
         python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$R/meta --path-in-repo meta
         [ \$WRC = 0 ] || echo 'WARNING: a mid-run checkpoint push failed; the final adapter is in sft-adapter/' >&2
         python -m halo_sport.jobs.hub_sync seal --repo $SFT_REPO --meta stage=sft --meta candidate=$CAND \
-          --meta engine_commit=$ENGINE_COMMIT --meta base=$MODEL --meta adapter=\$(basename \$ADAPTER) --out \$R/verified.json
+          --meta engine_commit=$ENGINE_COMMIT --meta base=$MODEL --meta adapter=sft-adapter --meta merged=none --out \$R/verified.json
         cp \$R/verified.json $OUT/sft_verified.json; date +%s > $OUT/sft_end; sync; sleep 30"
     if [ "$MODE" = --detach ]; then
       check_jobs "$JOB_ID"
@@ -304,11 +303,12 @@ except Exception as e:
     run_job "fin-vllm-$CAND$ARM_SFX" --flavor h200 --timeout "$SERVER_TIMEOUT" --label "final=$ENG8-grpo" \
       --network-group "$GROUP" --network-alias vllm -e VLLM_SERVER_DEV_MODE=1 -e HF_HOME=/tmp/hf --secrets HF_TOKEN \
       -v "$CODE/jinja-templates:/jinja-templates:ro" \
-      "$VLLM_IMAGE" -- vllm serve "$SFT_REPO" --revision "$SFT_REV" --tokenizer "$MODEL" "${RL_FLAGS[@]}" "${SERVE[@]}"
+      "$VLLM_IMAGE" -- vllm serve "$MODEL" "${RL_FLAGS[@]}" "${SERVE[@]}"  # base; the trainer's forced train-begin sync pushes the merged SFT weights before the first rollout
     SERVER_ID=$JOB_ID
     run_job "fin-grpo-$CAND$ARM_SFX" --flavor h200 --timeout "$GRPO_TIMEOUT" --label "final=$ENG8-grpo" --network-group "$GROUP" \
       --secrets HF_TOKEN -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
       -e DIST_NCCL_TIMEOUT_MINUTES=60 -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -e HUB_SYNC_SKIP="tokenizer.json,tokenizer_config.json,chat_template.jinja,processor_config.json,README.md,optimizer.pt,scheduler.pt,rng_state*.pth,training_args.bin" \
       -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
@@ -320,8 +320,10 @@ except Exception as e:
         grep -n 'choice_only\|^seed' \$CFG || true
         python -m halo_sport.jobs.hub_sync preflight --repo $GRPO_REPO $FORCE_FLAG
         $PREP
-        python -c \"from huggingface_hub import snapshot_download as s; print(s('$SFT_REPO', revision='$SFT_REV', local_dir='/tmp/run/sft-merged', ignore_patterns=['checkpoints/*', 'sft-adapter/*', 'meta/*', '_manifests/*']))\"
-        test -f \$R/sft-merged/config.json && test -f \$R/sft-merged/_verified.json || { echo 'merged SFT model not downloaded or not sealed' >&2; exit 1; }
+        python -c \"import json; from huggingface_hub import hf_hub_download as d, snapshot_download as s; m=json.load(open(d('$SFT_REPO', '_verified.json', revision='$SFT_REV'))); a=m['adapter']; print(s('$SFT_REPO', revision='$SFT_REV', local_dir='/tmp/run/sft-repo', allow_patterns=[a + '/*'])); open('/tmp/run/adapter_path','w').write('/tmp/run/sft-repo/' + a)\"
+        ADAPTER=\$(cat \$R/adapter_path); test -f \$ADAPTER/adapter_model.safetensors || { echo 'sealed SFT adapter not downloaded' >&2; exit 1; }
+        python scripts/after_training/merge_peft_adapters.py --adapter_dir \$ADAPTER --output_dir \$R/sft-merged --device_map auto
+        test -f \$R/sft-merged/config.json || { echo 'merge of base + SFT adapter failed' >&2; exit 1; }
         du -sh \$R/sft-merged
         python -m halo_sport.jobs.hub_sync watch --repo $GRPO_REPO --dir \$R/grpo --stop-file \$R/train_done --prefix '' &
         W=\$!

@@ -21,6 +21,7 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -47,12 +48,21 @@ def part_name(path_in_repo: str) -> str:
     return path_in_repo.strip("/").replace("/", "__") or "root"
 
 
+# HUB_SYNC_SKIP: comma-separated file-name globs left out of every push (for example tokenizer copies in each
+# checkpoint), to stay inside the account's private storage limit.
+SKIP = [g.strip() for g in os.environ.get("HUB_SYNC_SKIP", "").split(",") if g.strip()]
+
+
+def skipped(rel: str) -> bool:
+    return any(fnmatch.fnmatch(rel.rsplit("/", 1)[-1], g) for g in SKIP)
+
+
 def local_files(root: Path, hash_files: bool = True) -> dict[str, dict]:
     """``relative path -> {size, sha256}`` for every file under ``root`` (no hidden cache dirs)."""
     out: dict[str, dict] = {}
     for p in sorted(root.rglob("*")):
         rel = p.relative_to(root).as_posix()
-        if not p.is_file() or rel.startswith(".cache/") or "/.cache/" in rel:
+        if not p.is_file() or rel.startswith(".cache/") or "/.cache/" in rel or skipped(rel):
             continue
         out[rel] = {"size": p.stat().st_size, "sha256": sha256(p) if hash_files else None}
     return out
@@ -112,7 +122,7 @@ def push(api, repo: str, local_dir: Path, path_in_repo: str = "", hash_files: bo
     problems: list[str] = []
     for attempt in range(1, tries + 1):
         api.upload_folder(repo_id=repo, folder_path=str(local_dir), path_in_repo=path_in_repo.strip("/") or None,
-                          commit_message=f"{part}: {len(files)} files", ignore_patterns=[".cache/**"])  # fmt: skip
+                          commit_message=f"{part}: {len(files)} files", ignore_patterns=[".cache/**"] + [x for g in SKIP for x in (g, "**/" + g)])  # fmt: skip
         problems = compare(files, remote_files(api, repo), path_in_repo)
         if not problems:
             break

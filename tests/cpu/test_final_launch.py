@@ -255,11 +255,12 @@ def test_launcher_dry_run_builds_both_stages(tmp_path, fake_hf, cand):
     assert len(calls) == 3 and all(c[:3] == ["jobs", "run", "--dry-run"] for c in calls)
     sft, server, trainer = (" ".join(c) for c in calls)
     assert f"fin-sft-{cand}" in sft and f"sft_final_{cand}.yaml" in sft
-    assert f"hub_sync push --repo mrsladoje/halo-final-{cand}-sft-bb2bd150 --dir $R/merged" in sft
+    assert "--dir $R/merged" not in sft and "--meta adapter=sft-adapter" in sft  # adapter only (storage limit)
     assert "hub_sync seal" in sft and "--path-in-repo sft-adapter" in sft
-    assert f"vllm serve mrsladoje/halo-final-{cand}-sft-bb2bd150 --revision main" in server
+    assert "vllm serve google/" in server or "vllm serve Qwen/" in server  # base; the train-begin sync pushes SFT weights
+    assert "merge_peft_adapters.py --adapter_dir $ADAPTER --output_dir $R/sft-merged" in trainer
     assert f"grpo_phase1_{cand}.yaml" in trainer and "--max_steps=20" in trainer
-    assert f"snapshot_download as s; print(s('mrsladoje/halo-final-{cand}-sft-bb2bd150'" in trainer
+    assert f"snapshot_download as s; m=json.load(open(d('mrsladoje/halo-final-{cand}-sft-bb2bd150'" in trainer
     assert f"hub_sync watch --repo mrsladoje/halo-final-{cand}-grpo1-bb2bd150" in trainer
     group = lambda c: c[c.index("--network-group") + 1]  # noqa: E731
     assert group(calls[1]) == group(calls[2])
