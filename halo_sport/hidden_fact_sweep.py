@@ -124,7 +124,10 @@ def changed_frame(frame: Frame, perception: Perception, rng, consts: PerceptionC
                         and new[0] <= 104.5
                         and new[1] <= 67.5
                     ):
-                        pos[i], vel[i] = new, rng.normal(0, 3, 2)
+                        # A new current speed at most top speed: the stated velocity disc (shown scan speed plus
+                        # top speed) then holds it, so ``perceive`` shows the same scan velocity uncapped.
+                        v = rng.normal(0, 3, 2)
+                        pos[i], vel[i] = new, v * min(1.0, consts.memory_top_speed / max(float(np.hypot(*v)), 1e-9))
                         moved_remembered += 1
                         break
             elif perception.speeds_hidden:

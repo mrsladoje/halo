@@ -235,9 +235,11 @@ def test_a_remembered_player_never_shows_his_hidden_current_velocity():
     frame = _frame()
     past = frame.att_pos.copy()
     remembered = replace(frame, past_att_pos=past, past_def_pos=frame.def_pos.copy(), past_age=1.5)
-    att_vel = remembered.att_vel + 6.0
+    # Current speeds below top speed (7.2 and 7.4 m/s): a speed above it caps the shown velocity towards the current
+    # one so the stated disc stays honest (test_perception_containment).
+    att_vel = remembered.att_vel + [4.0, 4.0]
     att_vel[frame.passer] = frame.att_vel[frame.passer]  # his own speed sets his view; only the others change
-    faster = replace(remembered, att_vel=att_vel, def_vel=remembered.def_vel - 6.0)
+    faster = replace(remembered, att_vel=att_vel, def_vel=remembered.def_vel - [6.0, 3.0])
     for seed in range(5):
         a, b = perceive(remembered, np.random.default_rng(seed)), perceive(faster, np.random.default_rng(seed))
         for pa, pb in zip(a.players, b.players, strict=True):
@@ -447,9 +449,10 @@ def test_moving_the_true_keeper_inside_his_radius_with_the_same_prompt_leaves_th
     # The keeper's position error is the first draw of his pair (position, velocity) of peripheral draws.
     before = [p for p in perception.players[: perception.players.index(gk)] if p.pos_err and not p.age_s]
     call = 2 * len(before)
-    # Moves along the line from the passer keep the keeper's view angle, so both stated radii stay the same.
+    # Moves along the line from the passer keep the keeper's view angle; these two also keep his distance term
+    # inside the same printed (rounded up) radius, so both stated radii stay the same.
     away = frame.def_pos[frame.def_gk] - frame.att_pos[frame.passer]
-    for delta in (0.3 * away / np.hypot(*away), 1.0 * away / np.hypot(*away)):
+    for delta in (0.15 * away / np.hypot(*away), 0.3 * away / np.hypot(*away)):
         def_pos = frame.def_pos.copy()
         def_pos[frame.def_gk] += delta
         moved = replace(frame, def_pos=def_pos)

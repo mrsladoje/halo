@@ -158,6 +158,29 @@ def _uniform_in_disk(rng: np.random.Generator, radius: float) -> np.ndarray:
     return np.array([r * math.cos(a), r * math.sin(a)])
 
 
+# The largest distance between a point and its one-decimal print (0.05 per axis), with a margin for float rounding.
+SHOWN_ROUNDING = 0.0708
+
+
+def _ceil1(x: float) -> float:
+    """``x`` rounded up to one decimal: a printed radius is never smaller than the radius it states."""
+    return math.ceil(x * 10 - 1e-9) / 10
+
+
+def _shown(value) -> np.ndarray:
+    """The one-decimal print of a shown 2-vector, as the prompt and the answer key read it."""
+    return np.array([round(float(value[0]), 1), round(float(value[1]), 1)])
+
+
+def _capped(true: np.ndarray, shown: np.ndarray, radius: float) -> np.ndarray:
+    """``shown`` moved towards ``true`` until it lies within ``radius - SHOWN_ROUNDING`` of it, then printed: the
+    stated disc of ``radius`` around the print then contains ``true``. A ``shown`` already that close is unchanged."""
+    inner = max(radius - SHOWN_ROUNDING, 0.0)
+    off = np.asarray(shown, float) - true
+    dist = float(np.hypot(*off))
+    return _shown(true + off * (inner / dist) if dist > inner else shown)
+
+
 def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants | None = None) -> Perception:
     """The passer's perception of ``frame``. Every shown value is the true one plus an error inside its radius."""
     consts = consts or PerceptionConstants()
@@ -201,35 +224,48 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
                 shown_pos, shown_vel = pos[i], vel[i]
             elif angle <= consts.peripheral_half_angle:
                 share = (angle - consts.focus_half_angle) / (consts.peripheral_half_angle - consts.focus_half_angle)
-                p_err = (
+                # The stated radii are printed rounded up; the error is drawn inside them less the print's own
+                # rounding, so the printed disc around the printed centre always contains the tracked state.
+                p_err = _ceil1(
                     consts.pos_err_focus_edge
                     + share * (consts.pos_err_peripheral_edge - consts.pos_err_focus_edge)
                     + consts.pos_err_per_metre * dist
                 )
-                v_err = consts.vel_err_focus_edge + share * (
-                    consts.vel_err_peripheral_edge - consts.vel_err_focus_edge
+                v_err = _ceil1(
+                    consts.vel_err_focus_edge + share * (consts.vel_err_peripheral_edge - consts.vel_err_focus_edge)
                 )
                 age = 0.0
-                shown_pos = pos[i] + _uniform_in_disk(rng, p_err)
-                shown_vel = vel[i] + _uniform_in_disk(rng, v_err)
+                shown_pos = pos[i] + _uniform_in_disk(rng, max(p_err - SHOWN_ROUNDING, 0.0))
+                shown_vel = vel[i] + _uniform_in_disk(rng, max(v_err - SHOWN_ROUNDING, 0.0))
             else:
                 if past is None or not consts.memory_age[0] <= frame.past_age <= consts.memory_age[1]:
                     continue
                 age = frame.past_age
                 # The radius is the farthest he can have run since the scan at top speed, so it is honest by
-                # physics; the shown position is the scan itself and never looks at where he is now.
-                p_err = age * consts.memory_top_speed
-                shown_pos = np.asarray(past[i], float)
-                if not np.isfinite(shown_pos).all():
+                # physics; the shown position is the scan itself. A player who ran faster than top speed (or a
+                # tracking error) would leave that disc: his shown position is then capped to the stated radius
+                # around where he is now (PRD §6.2: the shown position is the true one plus an error inside the
+                # stated radius), the only case in which the current position enters.
+                p_err = _ceil1(age * consts.memory_top_speed)
+                scan_pos = np.asarray(past[i], float)
+                if not np.isfinite(scan_pos).all():
                     continue
+                shown_pos = _capped(pos[i], scan_pos, p_err)
                 # The velocity of the same scan, never the hidden current one; with no measured scan velocity, the
                 # still prior inside the stated radius.
                 scan_vel = None if past_vel is None else np.asarray(past_vel[i], float)
-                shown_vel = scan_vel if scan_vel is not None and np.isfinite(scan_vel).all() else np.zeros(2)
+                shown_vel = _shown(scan_vel if scan_vel is not None and np.isfinite(scan_vel).all() else np.zeros(2))
                 # His speed now is at most top speed, so his velocity now is within |shown| + top speed of the shown
-                # one: honest by physics like the position radius, read from the shown numbers only, rounded up.
-                shown_speed = math.hypot(round(float(shown_vel[0]), 1), round(float(shown_vel[1]), 1))
-                v_err = math.ceil((shown_speed + consts.memory_top_speed) * 10 - 1e-9) / 10
+                # one: honest by physics like the position radius, read from the shown numbers only, rounded up. A
+                # current speed above top speed caps the shown velocity towards the current one, as for the position.
+                for _ in range(20):
+                    v_err = _ceil1(math.hypot(*shown_vel) + consts.memory_top_speed)
+                    if math.hypot(*(shown_vel - vel[i])) <= v_err:
+                        break
+                    shown_vel = _capped(vel[i], shown_vel, v_err)
+                else:
+                    shown_vel = _shown(vel[i])
+                    v_err = _ceil1(math.hypot(*shown_vel) + consts.memory_top_speed)
             seen.append(
                 SeenPlayer(
                     team,
