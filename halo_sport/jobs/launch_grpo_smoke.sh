@@ -81,8 +81,8 @@ assert sealed and api.file_exists('$SFT_REPO', '_verified.json', revision=sealed
 print(sealed[0].commit_id)")
     [ "${SFT_REV:0:8}" = "$SFT_REV_EXPECTED" ] || { echo "sealed revision $SFT_REV is not $SFT_REV_EXPECTED" >&2; exit 1; }
     TRAIN_WALL=$(( WALL + 3 ))
-    TRAINER_TIMEOUT=$(( TRAIN_WALL + 15 ))  # + SFT download and merge, up to 10 min of server wait
-    SERVER_TIMEOUT=$(( TRAINER_TIMEOUT + 3 ))
+    TRAINER_TIMEOUT=$(( TRAIN_WALL + 12 ))  # + SFT download and merge (~3 min), server wait (~4 min measured), end
+    SERVER_TIMEOUT=$(( TRAINER_TIMEOUT + 1 ))
     echo "estimate smoke $RUN: ~8 min setup + ${TRAIN_WALL} min training wall + ~2 min end, 2x H200 ~" \
       "\$$(calc "2 * (8 + $TRAIN_WALL + 2) / 60 * $PRICE_H200"); timeouts ${TRAINER_TIMEOUT}m + ${SERVER_TIMEOUT}m cap it at" \
       "\$$(calc "($TRAINER_TIMEOUT + $SERVER_TIMEOUT) / 60 * $PRICE_H200"). SFT $SFT_REPO@$SFT_REV. No hub push."
@@ -109,6 +109,9 @@ print(sealed[0].commit_id)")
         ADAPTER=\$(cat \$R/adapter_path); test -f \$ADAPTER/adapter_model.safetensors || { echo 'sealed SFT adapter not downloaded' >&2; exit 1; }
         python scripts/after_training/merge_peft_adapters.py --adapter_dir \$ADAPTER --output_dir \$R/sft-merged --device_map auto
         test -f \$R/sft-merged/config.json || { echo 'merge of base + SFT adapter failed' >&2; exit 1; }
+        # The adapter dir carries no tokenizer.json (hub_sync skips it), so the merge saved a 5-token tokenizer:
+        # write the base tokenizer over it, as the server's (the engine preflight compares their renders).
+        python -c \"from transformers import AutoTokenizer as T; t=T.from_pretrained('$MODEL'); t.save_pretrained('\$R/sft-merged'); print('tokenizer', len(t))\"
         URL=http://\${HF_NETWORK_GROUP_PREFIX}vllm:8000
         for i in \$(seq 60); do curl -sf \$URL/health >/dev/null && break; sleep 10; done
         curl -sf \$URL/health >/dev/null || { echo 'server not healthy after 10 min' >&2; hf jobs cancel $SERVER_ID || true; exit 1; }
