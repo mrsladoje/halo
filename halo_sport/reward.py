@@ -11,7 +11,7 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from fractions import Fraction
 
 SYSTEM_PROMPT = (
@@ -249,9 +249,16 @@ def _finite(text: str) -> float:
 def _written(text: str) -> Decimal:
     """The exact written value of a number, for range and sign checks. ``Decimal`` keeps every digit and any exponent,
     so ``1.0000000000000001`` stays above 1 and ``-1e-400`` stays below 0, where ``float`` rounds them to 1.0 and -0.0.
-    A minus with only zero digits (``-0.00``) is zero, not negative."""
+    A minus with only zero digits (``-0.00``) is zero, not negative. An exponent beyond ``Decimal``'s range (more
+    than 18 digits) is ``InvalidAnswer``, never ``decimal.InvalidOperation``."""
     _finite(text)
-    return Decimal(text)
+    try:
+        value = Decimal(text)
+        value.compare(0)  # the range and sign checks compare with 0 and 1; a value they cannot compare is invalid
+        value.compare(1)
+    except (DecimalException, ArithmeticError, ValueError) as error:
+        raise InvalidAnswer(f"number {text[:40]} outside the exact range") from error
+    return value
 
 
 def _check_unit(text: str, what: str) -> None:
@@ -415,6 +422,8 @@ def score(
         answer = parse_answer(text, truth, listed_ids)
     except InvalidAnswer as error:
         return RewardBreakdown(INVALID_REWARD, reason=str(error))
+    except (ArithmeticError, ValueError) as error:  # a last guard (``decimal`` errors are ``ArithmeticError``s)
+        return RewardBreakdown(INVALID_REWARD, reason=f"number failed to parse: {type(error).__name__}")
 
     try:
         return _graded(answer, truth, config)

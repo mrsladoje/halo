@@ -668,3 +668,69 @@ def test_named_breaking_inputs_get_a_grade(case):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# Review round 4 (core/numeric_boundary.py): a negative probability with a 21-digit exponent raised
+# decimal.InvalidOperation out of reward.score and env.grade_completion instead of grading the episode 0.
+BOUNDARY_PROBABILITIES = [
+    ("1.0000000000000001", False),
+    ("-1e-400", False),
+    ("-1e-1000000", False),
+    ("-1e-1000000000000000000", False),
+    ("-1e-100000000000000000000", False),
+    ("1e-100000000000000000000", False),  # beyond Decimal's exponent range: invalid, never an exception
+    ("-0e-1000000000000000000", True),  # a written zero is zero
+]
+
+
+@pytest.mark.parametrize("token,valid", BOUNDARY_PROBABILITIES)
+def test_an_out_of_range_probability_grades_zero_and_never_raises(token, valid):
+    from halo_sport import env
+
+    for line in range(4):
+        fields = LINES[line].split()
+        fields[4] = token
+        grade, result = env.grade_completion(_with(line, " ".join(fields)), TRUTH, LISTED)
+        assert result.valid is valid, result.reason
+        if not valid:
+            assert result.reward == INVALID_REWARD == -1 and grade == 0
+    audit = LINES[4].replace("p=0.48", f"p={token}")
+    grade, result = env.grade_completion(_with(4, audit), TRUTH, LISTED)
+    assert valid or (result.reward == -1 and grade == 0 and not result.valid)
+    p_break = LINES[4].replace("p_break=0.31", f"p_break={token}")
+    grade, result = env.grade_completion(_with(4, p_break), TRUTH, LISTED)
+    assert valid or (result.reward == -1 and grade == 0 and not result.valid)
+
+
+def _extreme_number(rng: random.Random) -> str:
+    sign = rng.choice(["", "-", "+"])
+    mantissa = rng.choice(["0", "1", "9", "0.5", "0.00", "1.0000000000000001", "123.456", "0." + "0" * 30 + "1"])
+    if rng.random() < 0.15:
+        return sign + mantissa
+    digits = rng.choice([1, 2, 5, 6, 17, 18, 19, 20, 21, 25, 40, 400])
+    exponent = str(rng.randint(1, 9)) + "".join(rng.choice("0123456789") for _ in range(digits - 1))
+    return f"{sign}{mantissa}{rng.choice('eE')}{rng.choice(['', '-', '+'])}{exponent}"
+
+
+def test_fuzzed_extreme_exponents_in_every_number_never_raise():
+    """Every numeric field (p, V, C, EV, audit p and p_break) with extreme exponents: a grade always comes back, and
+    an invalid answer always has R = -1 and grade 0."""
+    from halo_sport import env
+
+    rng = random.Random(20261208)
+    invalid = 0
+    for _ in range(3000):
+        line = rng.randrange(5)
+        fields = LINES[line].split()
+        if line == 4:
+            key = rng.choice([3, 4])
+            name = fields[key].split("=")[0]
+            fields[key] = f"{name}={_extreme_number(rng)}"
+        else:
+            fields[rng.randrange(4, 8)] = _extreme_number(rng)
+        grade, result = env.grade_completion(_with(line, " ".join(fields)), TRUTH, LISTED)
+        assert math.isfinite(result.reward) and 0 <= grade <= 1
+        if not result.valid:
+            invalid += 1
+            assert result.reward == -1 and grade == 0
+    assert invalid > 1000
