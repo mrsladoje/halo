@@ -62,7 +62,7 @@ SE_MULT = 3.0  # g_min = max(0.08, SE_MULT x the Monte Carlo standard error of t
 LEAD_S = 0.2  # s before the kick (DEFAULT)
 CARRY_RADIUS = 1.5  # m: the ball this close to a player is under his control (DEFAULT)
 CARRY_MIN_S = 0.4  # s of control before a carry gives decision frames (DEFAULT)
-CARRY_STEP_S = 1.0  # s between the ball-carry frames of one carry (DEFAULT)
+CARRY_STEP_S = 0.25  # s between the ball-carry frames of one carry (DEFAULT)
 CARRY_END_S = 0.6  # s before the kick: the last ball-carry frame (DEFAULT)
 NO_OFFSIDE_SHARE = 0.15
 TRAP_MARGIN = 0.25  # share of the EV range between the classes (DEFAULT)
