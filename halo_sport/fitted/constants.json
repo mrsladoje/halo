@@ -168,7 +168,7 @@
  },
  "contacts_provenance": {
   "rule": "PRD \u00a76.1 Gate 1a check 5 fallback, first step: refit the contact constants on the event shares, every share simulated (no measured shares)",
-  "command": "python -m halo_sport.event_shares --refit --workers 14 (frame futures), measured_shares.json absent",
+  "command": "python -m halo_sport.event_shares --refit --workers 6 (frame futures), measured_shares.json absent",
   "fitted": [
    "block_restitution",
    "block_spread",
@@ -200,8 +200,8 @@
    "J03WR9"
   ],
   "passes": 1210,
-  "shots": 85,
-  "revision": "759253c7c642df482c52fc7a311c08d22d947cc4",
+  "shots": 87,
+  "revision": "3ed43667327c7d6642b9d49cfbb166aa46afb730",
   "sha256": {
    "inputs": {
     "skillcorner_1874553_105x68.npz": "05ce43333e2ae10cdd1029c21b382edd11bc19350eec6a42602c268672337a30",
@@ -222,11 +222,11 @@
     "idsse_J03WPY.npz": "aa6d22b1ded4d2f723e1a929fde2c3f2214c30b09ce9f35b16c4df18b5c47685",
     "idsse_J03WQQ.npz": "2a31a0d9314b0cb14fa4bcb2624cf4a409ba0f91680a9cff70c61e8152d53759",
     "idsse_J03WR9.npz": "7db4f49aac4e94cb1abcb7668e7e63113fbd87cd32b005e6db348490173fa4ba",
-    "constants.json before the refit": "e38ed360c676576b0d4fe97d8ad083589cf50b8db114d294ea5853d9a13c4f52"
+    "constants.json before the refit": "b9af4e7d5e6624d706272017147c66f2427e7108f48daee1a9d078cacdf82761"
    },
    "code": {
-    "event_shares.py": "c7a92ecb83c9c8fe9fc6dc366b4bfe951b52846c7b1da3775eb105790c2f0902",
-    "event_trees.py": "b47f3f1de3d031804b719cb4d372d213eb01b634b24f715a5d8fb7c2f0e0a2e3",
+    "event_shares.py": "1c31e7c5af61de069702209ae26850326c26aa616dac81fda79f24b9f8033a23",
+    "event_trees.py": "2522c89cae43285f1c1974d255d1c0e9cf762c5dfa4b057afcef3801127350d8",
     "contacts.py": "973d9068f5d07b62a8a8a091d53641e84730de80b81cbfc79a1ab52728ae9be7",
     "kscev.py": "b3342d695ac792661d4729f0420ae2a7e3f68cfa519c1bbb3935a97046e9efd2",
     "fit_event_trees.py": "5ae7bcc9c0befe17364ec74bba83293aa96ec2083958a3a3f4943f625c88d0c3",
@@ -236,8 +236,8 @@
     "gate1a_movement.py": "d6ca02c5fc7a23826831fc6e47daaa2d57349c1a936fa512e439fcdaab092b0f"
    },
    "outputs": {
-    "event_shares_refit.json": "815c44f8c4d210996423ea2ca687e4385f35330ec5115149223e429d14f1eb05",
-    "event_shares.json": "a3f46a004734763235ff754f69f088087fead88e434e275f6862a91edf1d4708"
+    "event_shares_refit.json": "497ae298fa6d5cadcd34e98d7cf70de3a623ded3e1c69b6ae7dd74dfc0d05849",
+    "event_shares.json": "b9b675618afc0cacdf401deb95173a0fd497e550c9d7049cacc893225445eb49"
    }
   }
  }

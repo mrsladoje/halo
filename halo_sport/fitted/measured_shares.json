@@ -1,10 +1,10 @@
 {
  "rule": "PRD \u00a76.1, Gate 1a check 5 fallback: the contact constants were refitted; these shares were still outside the measured 95% CI, so the measured shares replace the simulated ones as inputs to the event trees (event_trees.MeasuredShares). share = k / n; ci is the match-cluster bootstrap 95% CI of check 5.",
- "source": "python -m halo_sport.event_shares --refit (calibration matches only: SkillCorner passes, IDSSE shots), output event_shares.json, revision 759253c7c642df482c52fc7a311c08d22d947cc4",
- "revision": "759253c7c642df482c52fc7a311c08d22d947cc4",
- "record_sha256": "a3f46a004734763235ff754f69f088087fead88e434e275f6862a91edf1d4708",
+ "source": "python -m halo_sport.event_shares --refit (calibration matches only: SkillCorner passes, IDSSE shots), output event_shares.json, revision 3ed43667327c7d6642b9d49cfbb166aa46afb730",
+ "revision": "3ed43667327c7d6642b9d49cfbb166aa46afb730",
+ "record_sha256": "b9b675618afc0cacdf401deb95173a0fd497e550c9d7049cacc893225445eb49",
  "passes": 1210,
- "shots": 85,
+ "shots": 87,
  "matches": [
   "1874553",
   "1886347",
@@ -82,37 +82,21 @@
     ]
    }
   },
-  "attacker_recovery_block_near": {
-   "k": 2,
-   "n": 3,
-   "share": 0.6666666666666666,
+  "attacker_recovery_block_far": {
+   "k": 5,
+   "n": 9,
+   "share": 0.5555555555555556,
    "ci": [
-    0.5,
-    1.0
+    0.3,
+    0.8571428571428571
    ],
-   "simulated_after_refit": 0.16823127676100805,
+   "simulated_after_refit": 0.159111829736987,
    "by_match": {
     "J03WN1": [
-     1,
-     2
-    ],
-    "J03WPY": [
      1,
      1
-    ]
-   }
-  },
-  "attacker_recovery_block_far": {
-   "k": 4,
-   "n": 8,
-   "share": 0.5,
-   "ci": [
-    0.2222222222222222,
-    0.8333333333333334
-   ],
-   "simulated_after_refit": 0.15179051548325573,
-   "by_match": {
-    "J03WN1": [
+    ],
+    "J03WOH": [
      1,
      1
     ],
@@ -142,7 +126,7 @@
     0.0,
     0.0
    ],
-   "simulated_after_refit": 0.17575536844958034,
+   "simulated_after_refit": 0.18579020235816346,
    "by_match": {
     "J03WMX": [
      0,
@@ -196,17 +180,21 @@
   },
   "rebound_goal": {
    "k": 0,
-   "n": 9,
+   "n": 10,
    "share": 0.0,
    "ci": [
     0.0,
     0.0
    ],
-   "simulated_after_refit": 0.2148730365632802,
+   "simulated_after_refit": 0.20044847885549796,
    "by_match": {
     "J03WN1": [
      0,
      2
+    ],
+    "J03WOH": [
+     0,
+     1
     ],
     "J03WOY": [
      0,
@@ -228,21 +216,21 @@
   },
   "goal_deflection": {
    "k": 6,
-   "n": 85,
-   "share": 0.07058823529411765,
+   "n": 87,
+   "share": 0.06896551724137931,
    "ci": [
-    0.033698501872659194,
-    0.10714285714285714
+    0.031914893617021274,
+    0.10588235294117647
    ],
-   "simulated_after_refit": 0.02957644118683057,
+   "simulated_after_refit": 0.026185267903377843,
    "by_match": {
     "J03WMX": [
      0,
-     6
+     8
     ],
     "J03WN1": [
      1,
-     14
+     13
     ],
     "J03WOH": [
      1,
@@ -254,15 +242,15 @@
     ],
     "J03WPY": [
      0,
-     14
+     15
     ],
     "J03WQQ": [
      1,
-     13
+     14
     ],
     "J03WR9": [
      1,
-     15
+     14
     ]
    }
   }
