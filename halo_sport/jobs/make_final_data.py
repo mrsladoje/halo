@@ -169,6 +169,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--engine-commit", default=None, help="refuse a corpus whose manifest names another commit")
     ap.add_argument("--plain", type=Path, default=None, help="plain football replay rows (plain_answers.py or template)")
     ap.add_argument("--general", type=Path, default=None, help="general instruction replay rows (make_replay.py)")
+    ap.add_argument("--general-n", type=int, default=None,
+                    help="general rows to take instead of the PRD scaling (SFT v3: all on-policy rows, lead decision)")
     args = ap.parse_args(argv)
 
     raw = args.rows.read_bytes()
@@ -200,6 +202,10 @@ def main(argv: list[str] | None = None) -> None:
     football = [conversation(rows[i]) | {"source": "football"} for i in sft]
     k_plain, k_general = scaled(len(sft))
     replay, replay_facts = [], {"N_football_sft": len(sft), "plain_needed": k_plain, "general_needed": k_general}
+    if args.general_n is not None:
+        replay_facts["general_prd_scaled"], k_general = k_general, args.general_n
+        replay_facts["general_needed"] = k_general
+        replay_facts["general_override"] = "--general-n (SFT v3 on-policy replay, lead decision Dec 8)"
     for flag, path, k, source in (("plain", args.plain, k_plain, "plain_football"), ("general", args.general, k_general, "general")):
         if path is None:
             replay_facts[flag] = None

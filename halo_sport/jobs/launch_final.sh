@@ -70,6 +70,9 @@ esac
 # EPOCHS: SFT epochs (PRD §6.4 Stage 1: a second epoch only when the measured yield is below the target row count).
 SFT_REPO=$NS/halo-final-$CAND-sft${SFT_TAG:+-$SFT_TAG}-$ENG8
 EPOCHS=${EPOCHS:-1}
+# SFT_CFG: the SFT config (default the final one; SFT v3: halo_sport/jobs/sft_v3_gemma4.yaml with SFT_TAG=v3 EPOCHS=2).
+SFT_CFG=${SFT_CFG:-halo_sport/jobs/sft_final_$CAND.yaml}
+[ -f "$SFT_CFG" ] || { echo "no SFT config $SFT_CFG" >&2; exit 2; }
 # ARM=choice: the choice-only reward arm (PRD §6.4 reward comparison, analysis_plan P1): same sealed SFT model, pool,
 # seed and STEPS as the full arm; only environment_kwargs.choice_only differs; its own adapter repo.
 ARM=${ARM:-full}
@@ -283,7 +286,7 @@ EOF
         date +%s > $OUT/sft_start; df -h /tmp
         python -m halo_sport.jobs.hub_sync watch --repo $SFT_REPO --dir \$R/sft --stop-file \$R/train_done --prefix checkpoints &
         W=\$!
-        RC=0; halo launch sft halo_sport/jobs/sft_final_$CAND.yaml --output_dir=\$R/sft --num_train_epochs=$EPOCHS || RC=\$?
+        RC=0; halo launch sft $SFT_CFG --output_dir=\$R/sft --num_train_epochs=$EPOCHS || RC=\$?
         touch \$R/train_done; WRC=0; wait \$W || WRC=\$?
         [ \$RC = 0 ] || { echo \"SFT failed (exit \$RC); pushed checkpoints are in $SFT_REPO/checkpoints\" >&2; exit \$RC; }
         ADAPTER=\$(ls -d \$R/sft/checkpoint-* | sort -V | tail -1)
