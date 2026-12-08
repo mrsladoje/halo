@@ -542,3 +542,15 @@ def test_twin_search_takes_the_smallest_flipping_size(monkeypatch):
 def test_twin_search_falls_back_to_the_smallest_non_flip(monkeypatch):
     twin, _ = _fake_search(monkeypatch, None)
     assert not twin.flips and twin.size == 1 / 3
+
+
+def test_a_downside_tag_against_the_sign_of_the_printed_c_drops_the_decision():
+    """The shot downside tag reads C of the displayed scene; the printed c is the mean over hidden samples."""
+    key = SimpleNamespace(c=0.04, is_shot=True)  # prints as c = 0.0
+    tag = SimpleNamespace(downside="net_pos")
+    assert not gd.tag_c_sign_ok(SimpleNamespace(keys=[key], tags=[tag]))
+    assert gd.tag_c_sign_ok(SimpleNamespace(keys=[SimpleNamespace(c=-0.06, is_shot=True)], tags=[tag]))
+    loss = SimpleNamespace(downside="loss")
+    assert not gd.tag_c_sign_ok(SimpleNamespace(keys=[SimpleNamespace(c=-0.2, is_shot=True)], tags=[loss]))
+    assert gd.tag_c_sign_ok(SimpleNamespace(keys=[SimpleNamespace(c=-0.2, is_shot=False)], tags=[loss]))
+    assert gd.TAG_C_SIGN in gd.drop_counts([gd.TAG_C_SIGN])

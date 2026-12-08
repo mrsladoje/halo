@@ -25,6 +25,7 @@ import time
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, replace
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -420,13 +421,28 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
 
 
 FILTERS = ("fewer_than_2_options", "infeasible_option", "g_below_g_min", "class_neither", "engine_answer_not_exact")
+TAG_C_SIGN = "tag_c_sign_mismatch"  # a downside tag disagrees with the sign of the printed C (``tag_c_sign_ok``)
 VERIFIER = "verifier_disagreement"  # the written row fails tag_verifier.verify_written (``_job``)
-MOMENT_FILTERS = (*FILTERS, VERIFIER)
+MOMENT_FILTERS = (*FILTERS, TAG_C_SIGN, VERIFIER)
+
+
+def tag_c_sign_ok(d: Decision) -> bool:
+    """Every option's downside tag agrees with the sign of its printed ``c`` (one decimal): ``net_pos`` (a failed
+    shot still gains, ``C < 0``) needs a printed ``c`` below 0, and a shot tagged ``loss`` needs one of 0 or more.
+    The tag reads ``C`` of the displayed scene, the printed ``c`` is the mean over the hidden samples, so the two
+    can disagree; such a row would teach a tag its own numbers contradict."""
+    for k, t in zip(d.keys, d.tags, strict=True):
+        c = Fraction(f"{k.c:.1f}")
+        if (t.downside == "net_pos" and c >= 0) or (k.is_shot and t.downside == "loss" and c < 0):
+            return False
+    return True
+
+
 BALANCE_CAP = "balance_cap"
 
 
 def drop_reason(d: Decision | None) -> str | None:
-    """The first generator filter (``FILTERS``, in order) that drops ``d``, or ``None`` when ``d`` passes them all:
+    """The first generator filter (``FILTERS``, then ``TAG_C_SIGN``) that drops ``d``, or ``None`` when ``d`` passes them all:
     at least 2 options, every option playable in every hidden-state sample, ``g >= g_min``, a trap or a safe case, and an engine answer whose printed numbers choose the
     true best option."""
     if d is None:
@@ -439,6 +455,8 @@ def drop_reason(d: Decision | None) -> str | None:
         return FILTERS[3]
     if not engine_answer_is_exact(d.truth()):
         return FILTERS[4]
+    if not tag_c_sign_ok(d):
+        return TAG_C_SIGN
     return None
 
 
@@ -451,7 +469,7 @@ def drop_counts(reasons: list[str | None], balance_dropped: int = 0, rows: int |
                 row_drops: dict[str, int] | None = None) -> dict[str, dict]:  # fmt: skip
     """The drops of each filter, each labelled with its unit and its share of the total of that unit.
 
-    The generator filters (``FILTERS``, then ``VERIFIER``) drop moments: one entry of ``reasons`` per labelled moment (``None`` = passed
+    The generator filters (``FILTERS``, ``TAG_C_SIGN``, then ``VERIFIER``) drop moments: one entry of ``reasons`` per labelled moment (``None`` = passed
     every filter), each moment counted at its first failing filter, the share over ``len(reasons)``. The balance cap
     and the ``row_drops`` filters drop rows (a counterfactual pair is two rows of one moment): their share is over the
     ``rows`` written before those filters (``None`` when ``rows`` is not given)."""
