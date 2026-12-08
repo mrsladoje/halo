@@ -1,10 +1,14 @@
-"""An independent second calculation of every row's causal tags and audit line (PRD §6.3), for the generator to run
-on every row it writes.
+"""An independent second calculation of every row's causal tags and audit line (PRD §6.3), from the printed text
+alone, for the generator to run on every row it writes.
 
-It shares no code with ``causal_tags`` or ``reward`` beyond the engine primitives that define the physics: it reads
-the receiver, arrival and offside flag from ``Engine.label`` (the engine's own launch search, not the tagger's
-replica), recomputes reach margins one defender and one point at a time, parses the target text with its own
-grammar, and redoes the audit in exact rational arithmetic on the printed numbers.
+``verify_written(prompt_text, target_text)`` parses the prompt (any ``decision.render_layout`` layout) into the scene
+it shows, recomputes every tag on that scene, and redoes the audit in exact rational arithmetic on the printed
+numbers. It never sees the decision object, so a prompt that does not show the facts behind the target disagrees.
+
+It shares no code with ``causal_tags`` or ``reward`` beyond the engine primitives that define the physics: the
+engine's own label (``Engine.label``) and shot choice (``Engine._shot_spread``) say which action is scored; this module
+re-places that launch itself (``place_paths``), cuts it at the goal line, recomputes reach margins one defender and
+one point at a time, and parses the target with its own grammar.
 """
 
 from __future__ import annotations
@@ -16,36 +20,139 @@ from fractions import Fraction
 
 import numpy as np
 
-from halo_sport.causal_tags import CLEAR_MARGIN, OPEN_CONTROL, SHOT_SPEED, THREAT_X
+from halo_sport.causal_tags import CLEAR_MARGIN, OPEN_CONTROL, THREAT_X
+from halo_sport.gate1a_movement import label_engine
 from halo_sport.kscev import (
     BALL_TYPES,
     BOX_DEPTH,
     BOX_HALF_WIDTH,
+    GOAL_VALUE,
     GOAL_Y,
     PASS_SAMPLES,
     PITCH_X,
     SAMPLE_TIMES,
+    Option,
     Scene,
     Team,
     attackers_out_of_position,
     candidate_launches,
     evaluate_passes,
     goal_side_targets,
+    launch_table,
     pitch_control_disc,
+    place_paths,
     reach_time_pairs,
     solved_launches,
 )
 
 _LINE = re.compile(r"^(\d+) (\S+) (\S+) (\S+) (-?\d+\.\d\d) (-?\d+\.\d) (-?\d+\.\d) (-?\d+\.\d\d)$")
 _AUDIT = re.compile(r"^audit safe=(\d+) chal=(\d+) p=(\d\.\d\d) p_break=(>1\.00|\d+\.\d\d) verdict=(chal|safe)$")
+_NUM = r"-?\d+\.\d"
+_SPEED = r"(?:[+-]\d+\.\d|\?)"
+_YOU = re.compile(rf"^YOU ({_NUM}) ({_NUM}) ({_SPEED}) ({_SPEED})( GK)?$")
+_ZONES = ("FOCUS (exact)", "PERIPHERAL", "REMEMBERED")
 
 
 @dataclass(frozen=True)
-class Disagreement:
-    option: int | None  # 1-based option ID, ``None`` for the audit and choice lines
-    field: str
-    expected: str
-    written: str
+class ShownPlayer:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    is_gk: bool
+
+
+@dataclass(frozen=True)
+class ShownDecision:
+    """What a prompt prints: the rule, the passer, the listed players by ID and the options in order."""
+
+    offside: bool
+    speeds_hidden: bool
+    you: ShownPlayer
+    players: dict[str, ShownPlayer]
+    options: list[Option]
+
+
+def _speed(text: str) -> float:
+    return 0.0 if text == "?" else float(text)
+
+
+def parse_prompt(text: str) -> ShownDecision:
+    """The facts of a ``render_layout`` prompt in any layout; ``ValueError`` when it is not one."""
+    lines = text.strip().splitlines()
+    if len(lines) < 6 or lines[-1] != "Choose the best option.":
+        raise ValueError("the prompt is not a decision prompt")
+    rule = {"Sport: football (offside applies)": True, "Sport: football (no offside)": False}
+    if lines[0] not in rule:
+        raise ValueError(f"unknown sport line {lines[0]!r}")
+    you = _YOU.match(lines[3])
+    if you is None:
+        raise ValueError(f"no passer line: {lines[3]!r}")
+    hidden = you.group(3) == "?"
+    me = ShownPlayer(float(you.group(1)), float(you.group(2)), _speed(you.group(3)), _speed(you.group(4)),
+                     you.group(5) is not None)  # fmt: skip
+    body = lines[4:-1]
+    at = body.index("OPTIONS")
+    players: dict[str, ShownPlayer] = {}
+    options: list[Option] = []
+    if body[0] in _ZONES:
+        for line in body[:at]:
+            if line in _ZONES:
+                continue
+            head, *pairs = line.split(" ")
+            gk = bool(pairs) and pairs[0] == "GK"
+            f = dict(p.split("=", 1) for p in pairs[1 if gk else 0 :])
+            players[head] = ShownPlayer(float(f["x"]), float(f["y"]), _speed(f["vx"]), _speed(f["vy"]), gk)
+        for k, line in enumerate(body[at + 1 :], start=1):
+            num, *pairs = line.split(" ")
+            f = dict(p.split("=", 1) for p in pairs)
+            if int(num) != k:
+                raise ValueError(f"option {num} out of order")
+            aim = None if f["aim"] == "-" else tuple(float(v) for v in f["aim"].split(","))
+            options.append(Option(f["type"], aim))
+    else:
+        cols: list[str] = []
+        for line in body[:at]:
+            if line in ("TEAMMATES", "OPPONENTS"):
+                continue
+            tokens = line.split(" ")
+            if tokens[0] == "id":
+                cols = tokens[1:]
+                continue
+            f = dict(zip(cols, tokens[1:], strict=True))
+            players[tokens[0]] = ShownPlayer(float(f["x"]), float(f["y"]), _speed(f["vx"]), _speed(f["vy"]),
+                                             f["role"] == "GK")  # fmt: skip
+        cols = body[at + 1].split(" ")[1:]
+        for k, line in enumerate(body[at + 2 :], start=1):
+            tokens = line.split(" ")
+            f = dict(zip(cols, tokens[1:], strict=True))
+            if int(tokens[0]) != k:
+                raise ValueError(f"option {tokens[0]} out of order")
+            aim = None if f["aim_x"] == "-" else (float(f["aim_x"]), float(f["aim_y"]))
+            options.append(Option(f["type"], aim))
+    for name in players:
+        if not re.fullmatch(r"[TO]\d+", name):
+            raise ValueError(f"unknown player ID {name!r}")
+    if not options:
+        raise ValueError("the prompt lists no options")
+    return ShownDecision(rule[lines[0]], hidden, me, players, options)
+
+
+def shown_scene(shown: ShownDecision) -> tuple[Scene, list[str]]:
+    """The scene the prompt shows (the passer first, then teammates and opponents by ID number), and the prompt ID
+    of each defender row."""
+
+    def team(prefix: str, first: tuple[ShownPlayer, ...] = ()) -> tuple[Team, list[str]]:
+        names = sorted((n for n in shown.players if n[0] == prefix), key=lambda n: int(n[1:]))
+        members = [*first, *(shown.players[n] for n in names)]
+        pos = np.array([[q.x, q.y] for q in members], float).reshape(-1, 2)
+        vel = np.array([[q.vx, q.vy] for q in members], float).reshape(-1, 2)
+        gk = next((k for k, q in enumerate(members) if q.is_gk), None)
+        return Team.build(pos, vel, gk=gk), names
+
+    att, _ = team("T", (shown.you,))
+    dfn, names = team("O")
+    return Scene(att, dfn, 0, None if shown.offside else math.inf), names
 
 
 def _bypassed(scene: Scene, arrival: np.ndarray, time: float, consts) -> int:
@@ -64,9 +171,9 @@ def _bypassed(scene: Scene, arrival: np.ndarray, time: float, consts) -> int:
     return n
 
 
-def _parse(target: str) -> tuple[list[tuple], tuple, int]:
+def _parse_target(target: str) -> tuple[list[tuple], tuple, int]:
     lines = target.strip().splitlines()
-    if lines[0] != "<decision>" or lines[-1] != "</decision>":
+    if len(lines) < 4 or lines[0] != "<decision>" or lines[-1] != "</decision>":
         raise ValueError("target is not one decision block")
     body = lines[1:-1]
     opts = [_LINE.match(x) for x in body[:-2]]
@@ -109,52 +216,43 @@ def _obstacle(j: int, margin: float, names: list[str]) -> str:
     return f"{names[j]}:{_dt(margin)}s"
 
 
-def shown_scene(decision) -> tuple[Scene, list[str]]:
-    """The scene the prompt shows, rebuilt from the prompt IDs (the passer first, then teammates and opponents by
-    ID), and the prompt ID of each defender row."""
-    you = decision.perception.you
-    hidden = decision.perception.speeds_hidden
-
-    def team(prefix: str, first=()):
-        names = sorted((n for n in decision.ids if n.startswith(prefix)), key=lambda n: int(n[1:]))
-        players = [*first, *(decision.ids[n] for n in names)]
-        pos = [[q.x, q.y] for q in players]
-        vel = [[0.0, 0.0] if hidden else [q.vx, q.vy] for q in players]
-        gk = next((k for k, q in enumerate(players) if q.is_gk), None)
-        return Team.build(np.array(pos, float).reshape(-1, 2), np.array(vel, float).reshape(-1, 2), gk=gk), names
-
-    att, _ = team("T", (you,))
-    dfn, names = team("O")
-    return Scene(att, dfn, 0, None if decision.offside else math.inf), names
-
-
-def expected_tags(scene, option, label, key_c: float, names: list[str], consts) -> tuple[str, str, str]:
-    """The tags of one option recomputed from the engine's own label on the perceived scene."""
+def _shot_tags(scene: Scene, option: Option, label, names: list[str], engine) -> tuple[str, str, str]:
+    """A shot: the launch the engine scores, re-placed through its aim, read sample by sample up to the goal line."""
+    consts = engine.consts
     ball = BALL_TYPES[option.ball_type]
-    if ball.is_shot:
-        speed = label.launch[0] if label.launch is not None else SHOT_SPEED
-        origin = scene.ball.astype(float)
-        goal = np.array([PITCH_X, GOAL_Y])
-        dist = float(np.linalg.norm(goal - origin))
-        t_end = dist / speed
-        n = int(math.floor(t_end / 0.05 + 1e-9)) + 1
-        ts = [k * 0.05 for k in range(n)]
-        if ts[-1] < t_end - 1e-12:
-            ts.append(t_end)
-        pts = np.array([origin + (goal - origin) * min(1.0, t * speed / dist) for t in ts])
-        j, margin = _tightest(scene, pts, np.zeros(len(ts)), np.array(ts), consts)
-        modes = label.fail_modes or {}
-        fail = sum(modes.values())
-        if Fraction(f"{key_c:.1f}") < 0:
-            down = "net_pos"
-        elif fail > 0 and modes["off_target"] >= 0.5 * fail:
-            down = "dead"
-        else:
-            down = "loss"
-        return _obstacle(j, margin, names), "direct_win", down
+    spread = engine._shot_spread(scene, option, ball)
+    if spread is None or not label.feasible:
+        return "clear", "direct_win", "loss"
+    if label.launch != spread.launch:
+        raise ValueError(f"the label's launch {label.launch} is not the scored launch {spread.launch}")
+    grid, _ = launch_table(ball.name, consts)
+    row = [r for r in range(len(grid)) if (float(grid[r, 0]), float(grid[r, 1])) == spread.launch]
+    if len(row) != 1:
+        raise ValueError(f"{len(row)} launch-table rows match {spread.launch}")
+    origin = scene.ball.astype(float)
+    goal_point = np.array([[PITCH_X, spread.shot.aim[0]]])
+    path = place_paths(ball.name, np.array(row), origin, goal_point, consts).pos[0]
+    n = 0
+    while n < len(path) and path[n, 0] < PITCH_X:
+        n += 1
+    times = np.array([float(SAMPLE_TIMES[s]) for s in range(n)])
+    j, margin = _tightest(scene, path[:n, :2], path[:n, 2], times, consts)
+    modes = label.fail_modes or {}
+    fail = sum(modes.values())
+    if label.c < 0:
+        down = "net_pos"
+    elif fail > 0 and modes["off_target"] >= 0.5 * fail:
+        down = "dead"
+    else:
+        down = "loss"
+    return _obstacle(j, margin, names), "direct_win", down
+
+
+def _pass_tags(scene: Scene, option: Option, label, names: list[str], consts) -> tuple[str, str, str]:
+    """A pass: the engine's chosen launch (the solved launch whose arrival and speed match the label)."""
+    ball = BALL_TYPES[option.ball_type]
     if not label.feasible:
         return "clear", "low", "loss"
-    # The engine's chosen launch: the solved launch whose arrival point and receiver match the label.
     origin = scene.ball.astype(float)
     aim = np.asarray(option.aim, float)
     idx = candidate_launches(ball.name, float(np.hypot(*(aim - origin))), consts)
@@ -186,6 +284,19 @@ def expected_tags(scene, option, label, key_c: float, names: list[str], consts) 
     return _obstacle(j, margin, names), upside, down
 
 
+def expected_tags(shown: ShownDecision, engine) -> list[tuple[str, str, str]]:
+    """``(obstacle, upside, downside)`` of every option, recomputed on the scene the prompt shows."""
+    scene, names = shown_scene(shown)
+    labels = engine.label(scene, shown.options)
+    out = []
+    for option, label in zip(shown.options, labels, strict=True):
+        if BALL_TYPES[option.ball_type].is_shot:
+            out.append(_shot_tags(scene, option, label, names, engine))
+        else:
+            out.append(_pass_tags(scene, option, label, names, engine.consts))
+    return out
+
+
 def expected_audit(p, v, c, ev) -> tuple[str, str, str, str, str]:
     """``safe chal p p_break verdict`` from the printed numbers, in exact rational arithmetic."""
     p, v, c, ev = ([Fraction(x) for x in col] for col in (p, v, c, ev))
@@ -210,42 +321,55 @@ def _fmt2(x: Fraction) -> str:
     return f"{cents // 100}.{cents % 100:02d}"
 
 
-def verify(decision, row: dict, engine) -> list[Disagreement]:
-    """Every disagreement between ``row``'s target and the second calculation; an empty list is a pass."""
-    from_scene, names = shown_scene(decision)
-    labels = engine.label(from_scene, decision.options)
-    consts = engine.consts
-    lines, audit, choice = _parse(row["target"])
-    out: list[Disagreement] = []
-    if [int(x[0]) for x in lines] != list(range(1, len(decision.options) + 1)):
-        out.append(Disagreement(None, "ids", "1..K", " ".join(x[0] for x in lines)))
-    for k, (line, option, label, key) in enumerate(zip(lines, decision.options, labels, decision.keys, strict=True)):
-        want = expected_tags(from_scene, option, label, key.c, names, consts)
-        for field, w, got in zip(("obstacle", "upside", "downside"), want, line[1:4], strict=True):
-            if w != got:
-                out.append(Disagreement(k + 1, field, w, got))
-        agent = line[1].split(":")[0]
-        if ":" in line[1] and agent not in decision.ids:
-            out.append(Disagreement(k + 1, "obstacle agent listed", "listed", agent))
-        p, v, c = (f"{x:.{d}f}".replace("-0.0", "0.0") if f"{x:.{d}f}" in ("-0.0", "-0.00") else f"{x:.{d}f}"
-                   for x, d in ((key.p, 2), (key.v, 1), (key.c, 1)))  # fmt: skip
-        ev = Fraction(p) * Fraction(v) - (1 - Fraction(p)) * Fraction(c)
-        for field, w, got in (("p", p, line[4]), ("v", v, line[5]), ("c", c, line[6]), ("ev", _fmt2s(ev), line[7])):
-            if w != got:
-                out.append(Disagreement(k + 1, field, w, got))
-    cols = list(zip(*[(x[4], x[5], x[6], x[7]) for x in lines], strict=True))
-    want = expected_audit(*cols)
-    for field, w, got in zip(("safe", "chal", "p", "p_break", "verdict"), want, audit, strict=True):
-        if w != got:
-            out.append(Disagreement(None, f"audit {field}", w, got))
-    picked = int(want[1] if want[4] == "chal" else want[0])
-    best = int(np.argmax([key.ev for key in decision.keys])) + 1
-    if choice != picked or choice != best:
-        out.append(Disagreement(None, "choice", f"verdict {picked}, best {best}", str(choice)))
-    return out
-
-
 def _fmt2s(x: Fraction) -> str:
     """Signed, two decimals; a value that rounds to zero prints ``0.00``, never ``-0.00``."""
     body = _fmt2(abs(x))
     return ("-" if x < 0 and body != "0.00" else "") + body
+
+
+def _number_checks(k: int, line: tuple, is_shot: bool) -> list[str]:
+    """The printed numbers of one option line: ``ev`` from ``p v c`` exactly, ``p`` in [0, 1], ``v`` and a pass's
+    ``c`` not negative, and a shot's ``v`` the goal value."""
+    p, v, c, ev = (Fraction(x) for x in line[4:8])
+    out = []
+    if _fmt2s(p * v - (1 - p) * c) != line[7]:
+        out.append(f"option {k}: ev expected {_fmt2s(p * v - (1 - p) * c)} written {line[7]}")
+    if not 0 <= p <= 1:
+        out.append(f"option {k}: p {line[4]} outside [0, 1]")
+    if v < 0 or (c < 0 and not is_shot):
+        out.append(f"option {k}: negative v or pass c ({line[5]}, {line[6]})")
+    if is_shot and v != Fraction(f"{GOAL_VALUE:.1f}"):
+        out.append(f"option {k}: shot v expected {GOAL_VALUE:.1f} written {line[5]}")
+    return out
+
+
+def verify_written(prompt_text: str, target_text: str, engine=None) -> list[str]:
+    """Every disagreement between the target and a second calculation from the printed prompt; an empty list is a
+    pass. A prompt or target that does not parse is a disagreement. ``engine`` defaults to the label engine."""
+    if engine is None:
+        engine = label_engine()
+    try:
+        shown = parse_prompt(prompt_text)
+        lines, audit, choice = _parse_target(target_text)
+    except (ValueError, KeyError, IndexError) as exc:
+        return [f"unparseable: {exc}"]
+    if [int(x[0]) for x in lines] != list(range(1, len(shown.options) + 1)):
+        return [f"option IDs {' '.join(x[0] for x in lines)} are not 1..{len(shown.options)}"]
+    out: list[str] = []
+    want = expected_tags(shown, engine)
+    for k, (line, option, tags) in enumerate(zip(lines, shown.options, want, strict=True), start=1):
+        for field, w, got in zip(("obstacle", "upside", "downside"), tags, line[1:4], strict=True):
+            if w != got:
+                out.append(f"option {k}: {field} expected {w} written {got}")
+        out += _number_checks(k, line, BALL_TYPES[option.ball_type].is_shot)
+    cols = list(zip(*[(x[4], x[5], x[6], x[7]) for x in lines], strict=True))
+    want_audit = expected_audit(*cols)
+    for field, w, got in zip(("safe", "chal", "p", "p_break", "verdict"), want_audit, audit, strict=True):
+        if w != got:
+            out.append(f"audit {field} expected {w} written {got}")
+    picked = int(want_audit[1] if want_audit[4] == "chal" else want_audit[0])
+    evs = [Fraction(x[7]) for x in lines]
+    best = [k for k, e in enumerate(evs, start=1) if e == max(evs)]
+    if choice != picked or best != [choice]:
+        out.append(f"choice expected verdict {picked} and the one best ev {best} written {choice}")
+    return out
