@@ -434,3 +434,17 @@ def test_a_failure_that_mostly_ends_in_a_restart_is_dead(row_id, slot):
     *_, tags = _written_scene_tags(row_id)
     assert tags[slot - 1].downside == "dead"
     assert tags[slot - 1].restart_share >= 0.5
+
+
+def test_a_pass_nobody_reaches_is_tagged_alike_in_any_listing_order():
+    # Check 11 row 1986691:16306 option 4: nobody reaches the pass, so the engine's receiver is the first teammate
+    # listed; the generator (perception order) and the verifier (ID order) timed O6 against different receivers.
+    scene, names, options, _ = _written_scene_tags("1986691:16306:m:2177")
+    engine = label_engine()
+    att = scene.attackers
+    order = np.r_[0, np.arange(len(att) - 1, 0, -1)]
+    gk = int(np.flatnonzero(order == np.argmax(att.is_gk))[0])
+    flipped = Scene(Team.build(att.pos[order], att.vel[order], gk=gk), scene.defenders, 0, scene.offside_line)
+    a = pass_tags(scene, options[3], names, engine.consts)
+    b = pass_tags(flipped, options[3], names, engine.consts)
+    assert a.margin < 0 and (a.obstacle, a.upside, a.downside) == (b.obstacle, b.upside, b.downside)

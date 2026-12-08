@@ -319,16 +319,22 @@ def _pass_tags(scene: Scene, option: Option, label, names: list[str], consts, re
     idx, placed, speeds = solved_launches(ball.name, idx, origin, aim, consts)
     arrival = np.array(label.arrival)
     k_arr = int(round(label.arrival_time / 0.05))
+    angles = launch_table(ball.name, consts)[0][idx, 1]
+    # Speed and angle name the launch: a pass nobody reaches arrives at the kick (sample 0) on every launch.
     rows = [r for r in range(len(idx)) if abs(speeds[r] - label.launch[0]) < 1e-9
+            and abs(float(angles[r]) - label.launch[1]) < 1e-9
             and np.allclose(placed.pos[r, k_arr, :2], arrival, atol=1e-9)]  # fmt: skip
     if len(rows) != 1:
         raise ValueError(f"{len(rows)} launches match the engine's label of {option}")
     path = placed.pos[rows[0]]
     receiver = int(label.receiver)
-    t_contest = np.array([float(SAMPLE_TIMES[s]) for s in range(k_arr + 1)])
-    t_recv = float(reach_time_pairs(scene.attackers, np.array([receiver]), arrival[None], consts.reaction)[0])
-    t_contest[-1] = max(t_contest[-1], t_recv)
-    j, margin = _tightest(scene, path[: k_arr + 1, :2], path[: k_arr + 1, 2], t_contest, consts)
+    # Arrival at the kick means nobody reaches the ball: the whole path is contested, with no receiver to wait for.
+    end = k_arr + 1 if k_arr > 0 else len(path)
+    t_contest = np.array([float(SAMPLE_TIMES[s]) for s in range(end)])
+    if k_arr > 0:
+        t_recv = float(reach_time_pairs(scene.attackers, np.array([receiver]), arrival[None], consts.reaction)[0])
+        t_contest[-1] = max(t_contest[-1], t_recv)
+    j, margin = _tightest(scene, path[:end, :2], path[:end, 2], t_contest, consts)
     beaten = _bypassed(scene, arrival, label.arrival_time, consts)
     control = pitch_control_disc(scene, arrival, consts)
     upside = f"high:{beaten}" if beaten >= 1 else ("open" if control >= OPEN_CONTROL else "low")
@@ -520,7 +526,8 @@ def _number_checks(k: int, line: tuple, is_shot: bool) -> list[str]:
 
 def verify_written(prompt_text: str, target_text: str, engine=None) -> list[str]:
     """Every disagreement between the target and a second calculation from the printed prompt; an empty list is a
-    pass. A prompt or target that does not parse is a disagreement. ``engine`` defaults to the label engine."""
+    pass. A prompt or target that does not parse is a disagreement, and so is a prompt whose scored action the second
+    calculation cannot place (``expected_tags`` raises). ``engine`` defaults to the label engine."""
     if engine is None:
         engine = label_engine()
     try:
@@ -531,7 +538,10 @@ def verify_written(prompt_text: str, target_text: str, engine=None) -> list[str]
     if [int(x[0]) for x in lines] != list(range(1, len(shown.options) + 1)):
         return [f"option IDs {' '.join(x[0] for x in lines)} are not 1..{len(shown.options)}"]
     out: list[str] = [f"option {k}: {e}" for k, e in enumerate(expected_targets(shown), start=1) if e]
-    want = expected_tags(shown, engine)
+    try:
+        want = expected_tags(shown, engine)
+    except ValueError as exc:  # the second calculation cannot place the scored action: a disagreement, not a crash
+        return [*out, f"unverifiable: {exc}"]
     for k, (line, option, tags) in enumerate(zip(lines, shown.options, want, strict=True), start=1):
         for field, w, got in zip(("obstacle", "upside", "downside"), tags, line[1:4], strict=True):
             if w != got:

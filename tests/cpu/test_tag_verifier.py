@@ -209,3 +209,17 @@ def test_a_keeper_behind_the_shooter_is_not_named():
 def test_a_written_loss_that_mostly_ends_in_a_restart_disagrees(row_id, slot):
     # Codex round 3: a pass at 98.98% restart, one at 98.50% and a shot at 88.09% (after contact) passed as ``loss``.
     assert f"option {slot}: downside expected dead written loss" in _written(row_id)
+
+
+def test_a_pass_nobody_reaches_is_verified_on_its_own_launch():
+    # Codex round 3 (Check 11): option 4 of this mirrored row is a pass nobody reaches; it arrives at the kick on all
+    # 8 launches of its speed and the verifier raised instead of verifying. Speed and angle name the scored launch.
+    row = ROUND3["1986691:16306:m:2177"]
+    assert len(expected_tags(parse_prompt(row["prompt"]), label_engine())) == 7
+    assert isinstance(verify_written(row["prompt"], row["target"]), list)
+
+
+def test_a_scored_action_the_verifier_cannot_place_is_a_disagreement_not_a_crash(rows):
+    _, row = rows[0]
+    with patch("halo_sport.tag_verifier.expected_tags", side_effect=ValueError("2 launches match")):
+        assert verify_written(row["prompt"], row["target"]) == ["unverifiable: 2 launches match"]

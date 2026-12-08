@@ -152,13 +152,18 @@ def pass_tags(
     if nominal is None:
         return OptionTags("clear", "low", "loss")
     k = nominal.arrival
-    xy, z = nominal.path[: k + 1, :2], nominal.path[: k + 1, 2]
-    t_contest = SAMPLE_TIMES[: k + 1].copy()
     receiver = scene.attackers.pos[nominal.receiver]
-    t_receiver = float(reach_time(scene.attackers, xy[-1:], consts.reaction)[nominal.receiver, 0])
-    t_contest[-1] = max(t_contest[-1], t_receiver)
+    arrival = nominal.path[k, :2]
+    if k > 0:
+        xy, z = nominal.path[: k + 1, :2], nominal.path[: k + 1, 2]
+        t_contest = SAMPLE_TIMES[: k + 1].copy()
+        t_receiver = float(reach_time(scene.attackers, xy[-1:], consts.reaction)[nominal.receiver, 0])
+        t_contest[-1] = max(t_contest[-1], t_receiver)
+    else:
+        # Nobody reaches the pass: it "arrives" at the kick and its receiver is a tie-break of the listing order.
+        # The contest is the whole ball path, with no receiver to wait for.
+        xy, z, t_contest = nominal.path[:, :2], nominal.path[:, 2], SAMPLE_TIMES[: len(nominal.path)]
     obstacle, blocker, margin = _obstacle(_margins(scene, xy, z, t_contest, consts), names)
-    arrival = xy[-1]
     beaten = bypassed(scene, arrival, float(SAMPLE_TIMES[k]), consts)
     control = pitch_control_disc(scene, arrival, consts)
     upside = f"high:{beaten}" if beaten >= 1 else ("open" if control >= OPEN_CONTROL else "low")
