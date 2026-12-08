@@ -385,7 +385,7 @@ def decision_gap(keys: list[KeyLabel], antithetic: bool = False, se_mult: float 
 
     ``g_min`` is the larger of 0.08 and ``se_mult`` (3, Task 1A) x the Monte Carlo standard error of
     ``EV_best - EV_second`` over the hidden-state samples, as a share of the EV range. Antithetic samples are not independent, so their standard
-    error comes from the pair means.
+    error comes from the pair means. Fewer than 2 samples (or pairs) raise ``ValueError``: no standard error exists.
     """
     evs = np.array([k.ev for k in keys])
     order = np.argsort(evs)[::-1]
@@ -395,7 +395,12 @@ def decision_gap(keys: list[KeyLabel], antithetic: bool = False, se_mult: float 
     diff = np.array(keys[order[0]].ev_samples) - np.array(keys[order[1]].ev_samples)
     if antithetic:
         diff = diff.reshape(-1, 2).mean(axis=1)
-    se = diff.std(ddof=1) / math.sqrt(len(diff)) if len(diff) > 1 else 0.0
+    if len(diff) < 2:
+        # One sample (or one antithetic pair) has no spread to estimate the standard error from; a zero would let
+        # any gap pass the floor.
+        unit = "antithetic pairs" if antithetic else "hidden-state samples"
+        raise ValueError(f"the standard error of the decision gap needs at least 2 {unit}; got {len(diff)}")
+    se = diff.std(ddof=1) / math.sqrt(len(diff))
     return float((evs[order[0]] - evs[order[1]]) / spread), float(max(0.08, se_mult * se / spread))
 
 

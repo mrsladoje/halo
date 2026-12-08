@@ -11,6 +11,7 @@ from halo_sport.decision import (
     LAYOUTS,
     SPORT_LINE,
     Frame,
+    KeyLabel,
     PerceptionConstants,
     PromptOption,
     aggregate_samples,
@@ -305,3 +306,14 @@ def test_a_remembered_players_current_velocity_lies_inside_the_stated_radius():
             assert p.vel_err == pytest.approx(np.hypot(p.vx, p.vy) + PerceptionConstants().memory_top_speed)
     assert seen
 
+
+def test_one_antithetic_pair_or_one_sample_has_no_standard_error_and_raises():
+    keys = [KeyLabel(0, 0, 0, ev, False, samples) for ev, samples in [(2.0, (-100.0, 104.0)), (0.0, (0.0, 0.0)),
+                                                                      (-8.0, (-8.0, -8.0))]]  # fmt: skip
+    with pytest.raises(ValueError, match="at least 2"):
+        decision_gap(keys, antithetic=True)
+    with pytest.raises(ValueError, match="at least 2"):
+        decision_gap([KeyLabel(0, 0, 0, ev, False, (ev,)) for ev in (2.0, 0.0, -8.0)])
+    four = [KeyLabel(0, 0, 0, ev, False, s + s) for ev, s in [(2.0, (-100.0, 104.0)), (0.0, (0.0, 0.0)),
+                                                              (-8.0, (-8.0, -8.0))]]  # fmt: skip
+    assert decision_gap(four, antithetic=True) == (pytest.approx(0.2), pytest.approx(0.08))
