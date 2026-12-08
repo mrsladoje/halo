@@ -336,7 +336,7 @@ Physics executes every movement. A learned model only chooses where each player 
   | Saved and parried | palm deflection, then the race | race outcome |
 
   - Held or parried: the held share is a logistic function of shot speed and height, fitted on the calibration shots (start value 0.45 at every speed and height).
-- `C` of a shot: the mass-weighted mean of the branch costs. It can be negative: a failed shot near goal often still gains, through a corner or a rebound that an attacker reaches. The measured outcome shares (off target to corner; blocked and saved to an attacker, split by attackers within 11 m of goal) and the rebound goal rate are not inputs. They are checks (Validation, below).
+- `C` of a shot: the mass-weighted mean of the branch costs, floored at 0, as pass `C` is. A single branch can still gain, through a corner or a rebound that an attacker reaches, and it lowers the cost; but a failed shot as a whole never counts as a gain, so a shot cannot win on its failures. The measured outcome shares (off target to corner; blocked and saved to an attacker, split by attackers within 11 m of goal) and the rebound goal rate are not inputs. They are checks (Validation, below).
 - **Contact physics (at most 2 fitted constants per contact type).**
 
   | Contact | Model | Fitted constants (start value) |
@@ -966,7 +966,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Train/test format gap on SportD | SportD has one frozen frame, visible players only, no speeds | 15% hidden-speed rows; SportD converted to our layout; option counts matched to SportD; Gate 2 checks the hidden-speed development rows before GRPO |
 | Shortcut learning | The model learns "pick riskiest", "go forward", "shoot", or "pick option 1" | Balanced traps; random option order; 5-rule and position-rule check and the learned shortcut check, which finds lazy rules nobody wrote down (Gate 1b, §6.6); `R_vc` supervises `V` and `C` directly |
 | Reward hacking | GRPO raises `R` without skill: parser gaps, hedged `p`, growing free text, or engine errors the model learns to use | Strict parser; hack test (Gate 1b); training monitors with stop rules, including the real-pass monitor set (§6.3); Gate 3 needs no open alarm |
-| Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot event tree with contact physics, a loose-ball race, and the keeper state machine; `C` of a shot can be negative; the measured outcome shares are checks (§6.1) |
+| Shots undervalued | A failed shot that gives a corner or a rebound for us counts as a pure loss, so the model learns to pass instead | Shot event tree with contact physics, a loose-ball race, and the keeper state machine; corners and rebounds lower the shot `C` (floored at 0); the measured outcome shares are checks (§6.1) |
 | Defence shape wrong after the kick | A frozen frame or straight runs give a defence that recovers better or worse than real defences; xT is an average and does not see this defence | Learned intents executed by measured kinematics; normalized `DefendersBeaten` term in `V`, capped below a goal; oracle test, movement accuracy, realism classifier, and ghost test (§6.1); `V` checked against SkillCorner EPV (§6.2) |
 | Blurry average shapes | A regression model predicts the mean of possible futures, which no real team plays | Joint scene modes, spreads, one sampled future per hidden-state sample; realism classifier and ghost test (§6.1) |
 | Anticipation leak | A movement model that sees the future ball path learns that players "know" where a played pass goes, and applies it to unplayed passes | Causal reveal with `τ_obs`; causality unit test; anticipation probe; blind counterfactual review (§6.1) |
@@ -1058,7 +1058,7 @@ Prices come from `hf jobs hardware`. Environmental GRPO uses 3× H200, so its GR
 | Probe on generator decisions, never SportD | SportD stays a clean held-out test |
 | Spin capped at 50% of the professional maximum | A typical player does not reach the maximum |
 | Measured per-player acceleration, not role guesses | Tracking data gives the real values |
-| Shot cost over simulated failure branches, sign allowed; measured shares as checks | Corners and rebounds make some failed shots a gain; a cost that is never negative would push the model away from good shots; fixed shares cannot see a striker on the parry line or a keeper on the ground |
+| Shot cost over simulated failure branches, floored at 0; measured shares as checks | Corners and rebounds lower the cost of a failed shot; a negative total could let a shot win on its failures alone, so the floor prevents it; fixed shares cannot see a striker on the parry line or a keeper on the ground |
 | Movement by learned intents executed by measured kinematics | Every predicted position is reachable by construction; the network learns only decisions, which change between teams and scenes; intents can be drawn and judged |
 | Causal ball reveal | A player reacts only to ball motion he has seen, so a model trained on played passes cannot anticipate an unplayed one |
 | One body, one plan | A defender who contests the ball in `P` stands where his chase put him in the scene that `V` and `C` read |
