@@ -793,10 +793,21 @@ def test_a_pass_cost_stays_within_the_value_cap(monkeypatch):
         att_gk=4,
         def_gk=2,
     )
-    monkeypatch.setattr(event_trees, "race_cost", lambda *a, **k: 100.0)
-    monkeypatch.setattr(event_trees.branch_costs, "cost_opp", lambda f, pts, *a, **k: np.full(len(pts), 100.0))
+    # Codex round 2: this test patched race_cost and cost_opp, which sent pass_costs down a separate test-only
+    # branch; a broken production cost (-999, clipped to 0) still passed. pass_costs now has one path, and the test
+    # drives it through the batch it calls: every opponent ball costs far beyond the cap.
+    calls = []
+
+    def huge(futures, pts, *a, **k):
+        calls.append(len(pts))
+        return np.full(len(pts), 1e6)
+
+    monkeypatch.setattr(event_trees.branch_costs, "cost_opp_multi", huge)
     label = tree_engine().label_option(scene, Option("ground", (45.0, 34.0)))
-    assert label.c == pytest.approx(EngineConstants().value_cap)
+    assert calls and label.c == pytest.approx(EngineConstants().value_cap)
+    assert event_trees.conditional_cost(1e6, 2.0, 95.0) == 95.0
+    assert event_trees.conditional_cost(-5.0, 2.0, 95.0) == 0.0
+    assert event_trees.conditional_cost(5.0, 0.0, 95.0) == 0.0
 
 
 def test_a_pass_with_no_defender_in_view_is_labelled():

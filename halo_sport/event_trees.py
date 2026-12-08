@@ -407,10 +407,6 @@ def race_cost(race: LooseBallRace, kind: str, consts, model) -> float:
     return (rest_cost + net_cost) / (rest_mass + net_mass)
 
 
-_ORIG_RACE_COST = race_cost
-_ORIG_COST_OPP = branch_costs.cost_opp
-
-
 @dataclass(frozen=True)
 class LooseBalls:
     """A batch of loose-ball paths to race: positions ``(m, R, 3)`` at absolute times ``(m, R)``, the start time of
@@ -876,28 +872,6 @@ class PassTrees:
     race: LooseBallRace
 
 
-def _clearance_exits(future: SceneFuture, trees: PassTrees, rows: np.ndarray) -> LooseBallRace:
-    """The clearances ``rows`` of ``trees`` as a race nobody plays: every ball leaves the pitch, the opponent's touch
-    last."""
-    n = int(rows.sum())
-    none = np.zeros(0)
-    return LooseBallRace(
-        future,
-        np.zeros((0, 2)),
-        none,
-        none,
-        none,
-        none,
-        np.zeros(0, int),
-        trees.clear_points[rows],
-        trees.clear_times[rows],
-        trees.clear_mass[rows],
-        trees.clear_line[rows],
-        np.zeros(n, bool),
-        np.arange(n),
-    )
-
-
 @dataclass(frozen=True)
 class ShotTree:
     """The failure branches of one shot. ``settled``: ``(name, mass, cost)`` of the branches that end without a race
@@ -907,6 +881,12 @@ class ShotTree:
     settled: list[tuple[str, float, float]]
     loose: list[tuple[str, int, int, float]]
     race: LooseBallRace | None
+
+
+def conditional_cost(cost: float, mass: float, cap: float) -> float:
+    """``C`` of a pass: its branches' mass-weighted cost over their mass (the failure mass), held to ``[0, cap]``;
+    zero without failure mass."""
+    return min(cap, max(0.0, cost / mass)) if mass > 1e-12 else 0.0
 
 
 @dataclass
@@ -949,30 +929,6 @@ class EventTrees:
                 *(trees.clear_times[clear_side & (trees.clear_owner == j)] for j in range(n_opts)),
             ],
         )
-
-        if race_cost is not _ORIG_RACE_COST or branch_costs.cost_opp is not _ORIG_COST_OPP:
-            cost_clean = np.zeros(len(trees.clean_mass))
-            for j in range(n_opts):
-                mine = trees.clean_owner == j
-                cost_clean[mine] = branch_costs.cost_opp(
-                    futures[j], trees.clean_points[mine], trees.clean_times[mine], consts, model
-                )
-            out = np.zeros(n_opts)
-            for j in range(n_opts):
-                mine = trees.clean_owner == j
-                total = trees.clean_mass[mine].sum()
-                cost = float(trees.clean_mass[mine] @ cost_clean[mine])
-                cleared = trees.clear_owner == j
-                m_clear = float(trees.clear_mass[cleared].sum())
-                if m_clear > 1e-9:
-                    cost += m_clear * race_cost(_clearance_exits(futures[j], trees, cleared), "pass", consts, model)
-                    total += m_clear
-                loose = sum(trees.loose_mass[j])
-                if loose > 1e-9:
-                    cost += loose * race_cost(race.rows(*trees.spans[j]), "pass", consts, model)
-                    total += loose
-                out[j] = min(consts.value_cap, max(0.0, cost / total)) if total > 1e-12 else 0.0
-            return out
 
         # Single batched cost_opp across ALL options' clean interceptions, opponent-won race points, and opp throw-ins!
         n_clean = len(trees.clean_mass)
@@ -1099,7 +1055,7 @@ class EventTrees:
                 if r_m > 1e-12:
                     cost += loose * (race_val[j] / r_m)
                 total += loose
-            out[j] = min(consts.value_cap, max(0.0, cost / total)) if total > 1e-12 else 0.0
+            out[j] = conditional_cost(cost, total, consts.value_cap)
         return out
 
     def pass_trees(
