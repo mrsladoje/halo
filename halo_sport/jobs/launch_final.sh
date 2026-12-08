@@ -234,29 +234,30 @@ EOF
     # `vllm serve` on stock vLLM. Raw answers go into the job log (gzip+base64) and the bucket; the CPU filter runs
     # on the laptop (general_onpolicy.py filter). No weights are written.
     ONPOL=${ONPOL:-$REPLAY/onpolicy_v3}
-    [ -f "$ONPOL/prompts.jsonl" ] || { echo "no $ONPOL/prompts.jsonl: run general_onpolicy.py prompts first" >&2; exit 1; }
-    N_PROMPTS=$(wc -l < "$ONPOL/prompts.jsonl" | tr -d ' ')
+    GEN_NAME=${GEN_NAME:-prompts}  # a top-up batch: GEN_NAME=prompts_b (general_onpolicy.py prompts --name prompts_b --skip ...)
+    [ -f "$ONPOL/$GEN_NAME.jsonl" ] || { echo "no $ONPOL/$GEN_NAME.jsonl: run general_onpolicy.py prompts first" >&2; exit 1; }
+    N_PROMPTS=$(wc -l < "$ONPOL/$GEN_NAME.jsonl" | tr -d ' ')
     GEN_TIMEOUT=${GEN_TIMEOUT:-45m}
     echo "estimate $CAND general: $N_PROMPTS prompts x <= 1536 tokens; model download + ~4.5 min vLLM start + ~5-10 min" \
       "generation; job ~20 min ~ \$$(calc "20 / 60 * $PRICE_H200"); timeout $GEN_TIMEOUT caps it at" \
       "\$$(calc "${GEN_TIMEOUT%m} / 60 * $PRICE_H200")"
     [ "$MODE" = --detach ] && snapshot general
     JOBIN=$ONPOL/_job  # only the prompts, never the downloaded dataset
-    mkdir -p "$JOBIN" && cp "$ONPOL/prompts.jsonl" "$ONPOL/prompts_manifest.json" "$JOBIN/"
+    mkdir -p "$JOBIN" && cp "$ONPOL/$GEN_NAME.jsonl" "$ONPOL/prompts_manifest.json" "$JOBIN/"
     run_job "fin-general-$CAND" --flavor h200 --timeout "$GEN_TIMEOUT" --secrets HF_TOKEN --label "final=$ENG8-general" \
       -e HF_HOME=/tmp/hf -v "$CODE/halo_sport:/src/halo_sport:ro" -v "$JOBIN:/onpol:ro" -v "$BUCKET:/outputs" \
       "$VLLM_IMAGE" -- bash -lc "set -euo pipefail
         test -f /src/halo_sport/jobs/general_onpolicy.py || { echo 'halo_sport not mounted at /src/halo_sport' >&2; exit 97; }
-        test -f /onpol/prompts.jsonl || { echo 'prompts not mounted at /onpol' >&2; exit 97; }
-        R=/tmp/gen; mkdir -p \$R $OUT/general; cd /src; sha256sum /onpol/prompts.jsonl
-        python3 -m halo_sport.jobs.general_onpolicy generate --prompts /onpol/prompts.jsonl --model $MODEL --out \$R/raw.jsonl
+        test -f /onpol/$GEN_NAME.jsonl || { echo 'prompts not mounted at /onpol' >&2; exit 97; }
+        R=/tmp/gen; mkdir -p \$R $OUT/general; cd /src; sha256sum /onpol/$GEN_NAME.jsonl
+        python3 -m halo_sport.jobs.general_onpolicy generate --prompts /onpol/$GEN_NAME.jsonl --model $MODEL --out \$R/raw.jsonl
         echo GEN_RAW_B64_BEGIN; gzip -c \$R/raw.jsonl | base64 -w 0; echo; echo GEN_RAW_B64_END
-        cp \$R/raw.jsonl $OUT/general/raw_$CAND.jsonl || true
-        hf buckets cp \$R/raw.jsonl $BUCKET/final/$ENG8/$CAND/general/raw_$CAND.jsonl || true
+        cp \$R/raw.jsonl $OUT/general/raw_${CAND}_$GEN_NAME.jsonl || true
+        hf buckets cp \$R/raw.jsonl $BUCKET/final/$ENG8/$CAND/general/raw_${CAND}_$GEN_NAME.jsonl || true
         sync; sleep 30"
     if [ "$MODE" = --detach ]; then
       check_jobs "$JOB_ID"
-      echo "after it ends: decode GEN_RAW_B64 from the log into $ONPOL/raw.jsonl, then general_onpolicy.py filter"
+      echo "after it ends: decode GEN_RAW_B64 from the log into $ONPOL/raw_$GEN_NAME.jsonl, then general_onpolicy.py filter"
     else
       echo "dry run: nothing submitted. SUBMIT=1 ENGINE_COMMIT=$ENGINE_COMMIT $0 general $CAND submits 1x h200." >&2
     fi

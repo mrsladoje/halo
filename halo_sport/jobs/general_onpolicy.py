@@ -172,10 +172,14 @@ def cli_prompts(args) -> None:
     shard = read_jsonl(Path(args.shard))
     excl_recs = read_jsonl(Path(args.exclude))
     excl = Exclusions(excl_recs)
+    skip: set[str] = set()
+    for f in args.skip:  # a top-up batch: never a prompt an earlier batch already holds
+        skip |= {r["id"].split(":", 1)[1] for r in read_jsonl(Path(f))}
+    shard = [r for r in shard if r["prompt_id"] not in skip]
     recs, facts = select_prompts(shard, excl, args.n, args.seed)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "prompts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+    (out / f"{args.name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
     manifest = {
         "stage": "prompts",
         "dataset": GENERAL_DATASET,
@@ -190,9 +194,10 @@ def cli_prompts(args) -> None:
         "seed": args.seed,
         "single_turn": True,
         **facts,
-        "prompts_sha256": file_sha(out / "prompts.jsonl"),
+        "skipped_earlier_batches": {"files": list(args.skip), "prompt_ids": len(skip)},
+        "prompts_sha256": file_sha(out / f"{args.name}.jsonl"),
     }
-    (out / "prompts_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    (out / f"{args.name}_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     print(json.dumps(manifest, indent=1))
 
 
@@ -278,6 +283,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--n", type=int, default=2500)
     p.add_argument("--seed", type=int, default=SEED)
     p.add_argument("--out", required=True)
+    p.add_argument("--name", default="prompts", help="output file stem (a top-up batch: prompts_b)")
+    p.add_argument("--skip", nargs="*", default=[], help="earlier prompt files whose prompts this batch must not reuse")
     g = sub.add_parser("generate")
     g.add_argument("--prompts", required=True)
     g.add_argument("--model", default="google/gemma-4-26B-A4B-it")
