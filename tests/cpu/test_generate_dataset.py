@@ -103,9 +103,18 @@ def test_drop_counts_per_filter_with_shares():
     reasons = [None, "fewer_than_2_options", "infeasible_option", "g_below_g_min", "g_below_g_min", "class_neither", None,
                "engine_answer_not_exact"]  # fmt: skip
     counts = gd.drop_counts(reasons, balance_dropped=1)
-    assert [counts[f]["count"] for f in (*gd.FILTERS, gd.BALANCE_CAP)] == [1, 1, 2, 1, 1, 1]
+    assert [counts[f]["count"] for f in (*gd.FILTERS, gd.BALANCE_CAP)] == [1, 0, 1, 2, 1, 1, 1]
     assert counts["g_below_g_min"]["share"] == 2 / 8
     assert gd.drop_reason(None) == "fewer_than_2_options"
+
+
+def test_a_printed_disc_that_misses_the_tracked_state_drops_the_decision():
+    """decision.perceive records a disc that misses its tracked state; such a prompt states a wrong fact."""
+    miss = SimpleNamespace(perception=SimpleNamespace(disc_misses=(("T3", 0, "position"),)))
+    assert gd.drop_reason(miss) == gd.OUTSIDE_STATED_DISC == "tracked_state_outside_stated_disc"
+    assert gd.OUTSIDE_STATED_DISC in gd.FILTERS
+    counts = gd.drop_counts([None, gd.OUTSIDE_STATED_DISC])
+    assert counts[gd.OUTSIDE_STATED_DISC] == {"unit": "moment", "count": 1, "share": 0.5}
 
 
 def _rows(n: int, seed: int) -> list[dict]:

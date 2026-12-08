@@ -37,6 +37,7 @@ from halo_sport.decision import (
     ATTACKERS,
     DEFENDERS,
     LAYOUTS,
+    OUTSIDE_STATED_DISC,
     Frame,
     KeyLabel,
     Perception,
@@ -424,7 +425,9 @@ def label_frame(m: Moment, frame: Frame, seed: int, consts: PerceptionConstants,
     return Decision(m, perception, ids, shown, options, keys, tags, offside, g, g_min, balance_class(keys), band_of(g))
 
 
-FILTERS = ("fewer_than_2_options", "infeasible_option", "g_below_g_min", "class_neither", "engine_answer_not_exact")
+# ``OUTSIDE_STATED_DISC``: a printed uncertainty disc misses the tracked state (``Perception.disc_misses``).
+FILTERS = ("fewer_than_2_options", OUTSIDE_STATED_DISC, "infeasible_option", "g_below_g_min", "class_neither",
+           "engine_answer_not_exact")  # fmt: skip
 TAG_C_SIGN = "tag_c_sign_mismatch"  # a downside tag disagrees with the sign of the printed C (``tag_c_sign_ok``)
 VERIFIER = "verifier_disagreement"  # the written row fails tag_verifier.verify_written (``_job``)
 MOMENT_FILTERS = (*FILTERS, TAG_C_SIGN, VERIFIER)
@@ -451,14 +454,16 @@ def drop_reason(d: Decision | None) -> str | None:
     true best option."""
     if d is None:
         return FILTERS[0]
+    if d.perception.disc_misses:
+        return OUTSIDE_STATED_DISC
     if not all(k.feasible for k in d.keys):
-        return FILTERS[1]
+        return "infeasible_option"
     if d.g < d.g_min:
-        return FILTERS[2]
+        return "g_below_g_min"
     if d.kind == "neither":
-        return FILTERS[3]
+        return "class_neither"
     if not engine_answer_is_exact(d.truth()):
-        return FILTERS[4]
+        return "engine_answer_not_exact"
     if not tag_c_sign_ok(d):
         return TAG_C_SIGN
     return None
