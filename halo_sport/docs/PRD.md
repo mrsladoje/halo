@@ -199,7 +199,7 @@ Pure Python standard library and NumPy. No SciPy, no scikit-learn. The movement 
 
 **Player kinematics**
 
-- Measured from the 7 IDSSE matches (optical, every player visible, 25 fps): top speed, maximum acceleration, maximum deceleration (95th percentile of smoothed values). The answer key gives every player the IDSSE population values, because the prompt shows no player capability and the label depends only on what the prompt shows (§6.2).
+- Population values for every player: top speed 8.0 m/s, maximum acceleration 5.0 m/s², maximum deceleration 7.0 m/s². The answer key gives every player these population values, because the prompt shows no player capability and the label depends only on what the prompt shows (§6.2).
 - Reaction delay τ, fitted on the 7 IDSSE matches (start value 0.25 s, DEFAULT).
 - Time to reach a point: after τ, the player keeps his current velocity, then brakes with at most his maximum deceleration and accelerates toward the point with at most his maximum acceleration, capped at his top speed. Simulated at 0.05 s steps, or a closed form if a unit test shows less than 0.1 s difference from the simulation.
 - A field player can play a ball at height `z ≤ 2.0 m`. A goalkeeper in his own penalty area can play it at `z ≤ 2.6 m` (DEFAULTS).
@@ -264,7 +264,11 @@ For each aim point and type, the engine picks the launch values in the range tha
 
 `P = P(on target) × P(not blocked) × P(not saved)`, using the same flight and execution-error machinery. On target comes from the spread over the goal mouth.
 
-- **Shot calibration map:** a calibration map with a distance term turns this product into the shot `P`. It is fitted on the calibration shots with outer match folds, and the shot check (Validation, below) reports goal rate against `P` by distance band.
+- **Shot calibration map:** a calibration map with a distance term turns this product into the `P` of a taken shot. It is fitted on the calibration shots with outer match folds, and the shot check (Validation, below) reports goal rate against this `P` by distance band.
+- **Selection correction:** players shoot when the chance is better than the engine sees, so the map overrates a shot at a decision moment. The label `P` is the map's `P` × `ρ(d)`, with `ρ(d) = q(d) / Φ(σ + Φ⁻¹(q(d)))`, between 0 and 1.
+  - `q(d)`: the share of real kick moments within 35 m that are shots, as a logistic fit on the distance `d` to the goal centre.
+  - `σ`: the standard deviation of ln(provider xG / engine `P`) over the IDSSE foot shots from 15 m or farther. It measures the shot quality that the engine does not see.
+  - Both are fitted on the calibration matches only (`halo_sport/fit_shot_selection.py`). The shot fit and the shot check use `P` without the correction, because real shots are taken shots.
 
 - **Blocks** have their own model, because a block is a reflex, not a run to the ball. A defender blocks when his body or leg reaches the ball path in time: reach 0.9 m from his position to the path, reaction time 0.15 s (defenders expect the shot), and their own logistic timing scale. All three are fitted on the blocked shots in the calibration matches (ASSUMPTION: the event files mark blocked shots). Passes keep the pass reaction time and timing scale.
 - **Saves:** the goalkeeper does not run to the ball. After a reaction time of about 0.2 s he takes one side step (about 0.5 m), then dives. His reach grows to about 2.5–3.0 m to the side, and up to the crossbar, at about 0.55 s after the shot (ASSUMPTION start values, from published goalkeeper dive measurements). He starts at his tracked position, usually several metres off his line. A save needs his reach to cover the point where the ball crosses his own line (parallel to the goal line, through his tracked position) before the ball gets there; a ball above his reach there, such as a chip, is not saved, with the same logistic timing curve. The constants are fitted on the real save rate of the calibration shots.
@@ -353,7 +357,7 @@ Physics executes every movement. A learned model only chooses where each player 
     2. *Landing zones:* by simulation, the contact model and the ball flight must reproduce the zones of the next action after blocked shots (Wyscout tag 2101) and save attempts in the Wyscout open events, without World Cup 2018 and Euro 2016.
   - The IDSSE matches hold only 171 shots, so the second layer carries most of the shot contacts.
 - **Loose-ball race.** The "receiver arrives first" code runs for both teams on the deflected ball path, from the positions and velocities in `Ŝ(t_contact)`. Every player races. Per playable point `r`, it gives the chance that each team wins the ball there, and the chance that the ball leaves the pitch first. Each loose-ball branch draws 8 deflection samples (DEFAULT). Outcomes:
-  - Our team wins at `r`: pass `C` gets `−100 × xT(r)` for that share; shot `C` gets `−max(100 × P_shot(r), 100 × xT(r))`, where `P_shot(r)` is the engine's shot `P` from `r` against `Ŝ(t_r)` and the keeper's current state. One level only: a rebound of a rebound is not simulated.
+  - Our team wins at `r`: pass `C` gets `−100 × xT(r)` for that share; shot `C` gets `−max(100 × P_shot(r), 100 × xT(r))`, where `P_shot(r)` is the engine's shot `P` from `r` against `Ŝ(t_r)` and the keeper's current state, with the selection correction. One level only: a rebound of a rebound is not simulated.
   - The opponent wins at `r` at time `t_r`: `cost_opp(r, t_r)`.
   - The ball crosses the opponent's goal line: a corner, `−100 × corner_goal_rate`, if a defender or the keeper touched it last; a goal kick otherwise.
   - The ball crosses a side line: a throw-in, `−100 × xT(r)` for us or `cost_opp(r, t_r)` for the opponent.
@@ -424,7 +428,7 @@ xT values a pass by what average teams do next from its cell. The lookahead valu
 - A 15 m/s ground pass loses speed faster in its first second than in its last.
 - A lofted ball into space can be received after its second bounce, with `P` > 0, when no player reaches it earlier.
 - At the same speed, a shot at the goalkeeper's body is saved more often than a shot 3 m to his side.
-- A central shot from 30 m has `P` < 0.10; an unblocked central shot from 8 m has `P` > 0.30 (DEFAULT bounds).
+- A central taken shot (no selection correction) from 30 m has `P` < 0.10; an unblocked central taken shot from 8 m has `P` > 0.30 (DEFAULT bounds).
 - The same shot with 2 attackers within 11 m of goal has a lower `C` than with none.
 - `C` of a pass is never negative; `C` of a shot from 8 m with 2 attackers near goal is negative.
 - `V` of a pass rises when a defender who was goal-side of the arrival point is moved out of reach.
