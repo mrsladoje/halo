@@ -3,7 +3,7 @@
 - ``decision``: our system prompt and the ``<decision>`` contract (PRD §6.3); the SFT, GRPO full and GRPO choice-only
   models. Graded with ``reward.parse_answer`` / ``evaluate.grade``.
 - ``factored``: the base model's factored ``(P, V, C)`` prompt (PRD §5.2 item 8). The wording is the frozen Task 1C
-  pilot wording (``sportd_pilot``: its system prompt, ``FACTORED``, ``DEFS`` and ``FORMAT``), the only base prompt
+  pilot wording (``sportd_pilot``: its system prompt, ``FACTORED``, ``DEFS`` and ``FORMAT``; locked by the lead Dec 8), the only base prompt
   text committed before GRPO; the decision layout stays as it is. Answers are one ``<id> p=.. v=.. c=..`` line per
   option and ``choice <id>`` (``sportd_pilot.parse``). Its ``v`` and ``c`` are on a 0-1 scale, not the engine unit, so
   only the choice, ``p`` and the model's own ``ev`` are compared with the engine.

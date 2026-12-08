@@ -16,7 +16,8 @@ seeds, the sha256 of every file), ``m1.jsonl``, ``m1_layout.jsonl``, ``m1_plain.
 A manifest naming any held-out match is sealed: ``plan``, ``run`` and ``score`` refuse it without
 ``--final-sealed-run`` and ``HALO_FINAL_EVAL=1``.
 
-Sampling: temperature 0.8 (the probe and GRPO sampling temperature, DEFAULT), seed ``s + k`` for item ``k``, the
+Sampling: temperature 0.8 (the probe and GRPO sampling temperature, DEFAULT) for the decision sets, T = 0 once for
+M6 (``GREEDY_SETS``, copied to every seed file), seed ``s + k`` for item ``k``, the
 item's own token cap; the chat render and the thinking-off assistant prefix are ``evaluate.render_text`` (the SFT and
 GRPO render). Prompt modes: ``decision`` (our system prompt and contract) for SFT and both GRPO arms, ``factored``
 (base, PRD §5.2 item 8) for the base model (``eval/prompts.py``).
@@ -38,6 +39,10 @@ from halo_sport.eval import stats as st
 
 SEEDS = (42, 43, 44)
 TEMPERATURE = 0.8
+# M6 (MMLU, GSM8K, IFEval, leakage) is greedy, as Gate 2: sampled once at T = 0 with the first seed, and that file is
+# reused for the other seeds (identical by construction). Lead decision Dec 8: T = 0.8 x 3 seeds for the decision
+# sets (the GRPO rollout temperature), T = 0 for M6 and Gate 2.
+GREEDY_SETS = frozenset({"general"})
 EDIT_SEED = 42
 SET_FILES = {
     "m1": "m1.jsonl",
@@ -231,7 +236,7 @@ def plan(inputs: Path, final_sealed_run: bool) -> dict:
     return {"matches": man.get("matches"), "items": counts, "items_total": n, "completions_per_model": n * len(SEEDS),
             "max_new_tokens_upper_bound_per_model": sum(caps.values()) * len(SEEDS),
             "p3_trace_edits_upper_bound": 2 * counts.get("p3_base", 0), "models": MODELS, "seeds": SEEDS,
-            "temperature": TEMPERATURE}  # fmt: skip
+            "temperature": TEMPERATURE, "greedy_sets_T0": sorted(GREEDY_SETS)}  # fmt: skip
 
 
 def run(args) -> None:
@@ -252,9 +257,15 @@ def run(args) -> None:
         with core.Server(args.model, args.tokenizer, args.serve_args, args.port, None, name="final") as srv:
             times["server_start_s"] = srv.seconds_start
             for name, items in sets.items():
+                greedy = None
                 for seed in seeds:
                     t = time.time()
-                    comps = sample_set(srv, tok, stop, items, args.mode, seed, args.concurrency, args.temperature)
+                    if name in GREEDY_SETS and greedy is not None:
+                        comps = [c | {"seed": seed, "greedy_copy_of_seed": seeds[0]} for c in greedy]
+                    else:
+                        temp = 0.0 if name in GREEDY_SETS else args.temperature
+                        comps = sample_set(srv, tok, stop, items, args.mode, seed, args.concurrency, temp)
+                        greedy = comps if name in GREEDY_SETS else None
                     _write(raw / f"{name}.seed{seed}.jsonl", comps)
                     times[f"{name}.seed{seed}_s"] = round(time.time() - t, 1)
                     sys.stdout.write(
@@ -277,7 +288,7 @@ def run(args) -> None:
         sys.stdout.write(f"FE {args.name} SAMPLING FAILED: {times['error']}\n")
     times["wall_s"] = round(time.time() - t0, 1)
     summary = {"name": args.name, "model": args.model, "mode": args.mode, "times": times, "seeds": seeds,
-               "temperature": args.temperature, "scores": score_raw(inputs, raw, args.mode, args.final_sealed_run)}  # fmt: skip
+               "temperature": args.temperature, "greedy_sets_T0": sorted(GREEDY_SETS), "scores": score_raw(inputs, raw, args.mode, args.final_sealed_run)}  # fmt: skip
     (raw.parent / f"summary_{args.name}.json").write_text(json.dumps(summary, indent=1, default=float) + "\n")
     tag = args.name.upper()
     sys.stdout.write(f"{BEGIN.format(tag)}\n{json.dumps(brief(summary), default=float)}\n{END.format(tag)}\n")
