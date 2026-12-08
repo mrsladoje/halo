@@ -21,9 +21,13 @@ row; its other rows are used nowhere. Scenes are ordered by SHA-256 of ``seed:sc
 Refusals (exit 1): a match outside the calibration matches (development, held-out or unknown), a band that cannot fill
 its share of the pool, or any overlap.
 
-Not built here (PRD §6.4 Stage 1, gaps): the 1,200 plain football rows without the system prompt and the 3,400 general
-Apache-2.0 instruction rows. The repo has no builder for either; this script writes only the football rows. The phase 1
-pre-filter (2x candidates answered 16 times by the SFT model, choice spread >= 0.05) also runs later, on GPU.
+Replay rows (PRD §6.4 Stage 1, optional): ``--plain`` (plain_answers.py output, or make_replay.py's
+plain_template.jsonl as the fallback) and ``--general`` (make_replay.py general.jsonl). With N football SFT rows, the
+first round(N x 1200/24000) plain and round(N x 3400/24000) general rows are spliced into ``sft.jsonl`` at even
+spacing; every row carries ``source`` (football, plain_football, general). A plain row whose decision or scene is in
+the pool, a short file, or a replay row with format syntax is refused. The manifest records each file's path, SHA-256,
+rows used, and the hash of the rows used. The phase 1 pre-filter (2x candidates answered 16 times by the SFT model,
+choice spread >= 0.05) runs later, on GPU.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ from pathlib import Path
 
 from halo_sport.env import grpo_record
 from halo_sport.jobs.gate1d_split import calibration_matches, conversation, mix, order, units
+from halo_sport.jobs.replay_syntax import leaks, scaled
 
 PHASE1_MIX = {"easy": 0.30, "medium": 0.50, "hard": 0.20}  # PRD §6.4 difficulty curve, phase 1 (DEFAULT)
 PROMPTS_PER_STEP = 16
@@ -106,6 +111,52 @@ def split(rows: list[dict], seed: int, n_pool: int, band_mix: dict[str, float] =
     return pool, sft, facts
 
 
+def load_replay(path: Path, k: int, source: str, pool_rows: list[dict]) -> tuple[list[dict], dict]:
+    """The first ``k`` rows of a replay file, checked: no system message, no format syntax, no pool decision or scene."""
+    raw = path.read_bytes()
+    recs = [json.loads(ln) for ln in raw.decode().splitlines() if ln.strip()]
+    if len(recs) < k:
+        raise ValueError(f"{path}: {len(recs)} rows, need {k}")
+    used = recs[:k]
+    pool_ids = {r["id"] for r in pool_rows}
+    pool_groups = {r["group"] for r in pool_rows}
+    pool_pairs = {r["pair_id"] for r in pool_rows if r.get("pair_id")}
+    for r in used:
+        if r.get("source") != source:
+            raise ValueError(f"{path}: row {r.get('id')} has source {r.get('source')}, expected {source}")
+        if any(m["role"] == "system" for m in r["messages"]):
+            raise ValueError(f"{path}: row {r['id']} has a system message")
+        if any(leaks(m["content"]) for m in r["messages"]):
+            raise ValueError(f"{path}: row {r['id']} carries decision-format syntax")
+        if r.get("decision_id") in pool_ids or r.get("group") in pool_groups or (r.get("pair_id") and r["pair_id"] in pool_pairs):
+            raise ValueError(f"{path}: row {r['id']} comes from a GRPO pool scene")
+    rows = [{"messages": r["messages"], "id": r["id"], "layout": r.get("layout"), "source": source} for r in used]
+    facts = {
+        "path": str(path),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "rows_in_file": len(recs),
+        "rows_used": k,
+        "rows_used_sha256": hashlib.sha256("".join(json.dumps(r) + "\n" for r in rows).encode()).hexdigest(),
+    }
+    if source == "plain_football":
+        facts["answer_by"] = dict(Counter(r.get("answer_by", "?") for r in used))
+    return rows, facts
+
+
+def splice(main_rows: list[dict], extra: list[dict], seed: int) -> list[dict]:
+    """``extra`` (in a seeded order) inserted into ``main_rows`` at even spacing; the order of each list is kept."""
+    extra = sorted(extra, key=lambda r: hashlib.sha256(f"{seed}:replay:{r['id']}".encode()).hexdigest())
+    n, m = len(main_rows), len(extra)
+    at: dict[int, list[dict]] = {}
+    for j, r in enumerate(extra):
+        at.setdefault((j + 1) * n // (m + 1), []).append(r)  # before main row (j+1) n / (m+1)
+    out = []
+    for i, r in enumerate(main_rows):
+        out += at.get(i, [])
+        out.append(r)
+    return out + at.get(n, [])
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--rows", type=Path, required=True, help="corpus rows.jsonl (calibration matches only)")
@@ -116,6 +167,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--passes", type=int, default=PASSES)
     ap.add_argument("--manifest", type=Path, default=None, help="corpus manifest.json (default: next to --rows)")
     ap.add_argument("--engine-commit", default=None, help="refuse a corpus whose manifest names another commit")
+    ap.add_argument("--plain", type=Path, default=None, help="plain football replay rows (plain_answers.py or template)")
+    ap.add_argument("--general", type=Path, default=None, help="general instruction replay rows (make_replay.py)")
     args = ap.parse_args(argv)
 
     raw = args.rows.read_bytes()
@@ -144,9 +197,26 @@ def main(argv: list[str] | None = None) -> None:
     if any(facts["overlap"].values()):
         sys.exit(f"SFT and pool overlap: {facts['overlap']}")
 
+    football = [conversation(rows[i]) | {"source": "football"} for i in sft]
+    k_plain, k_general = scaled(len(sft))
+    replay, replay_facts = [], {"N_football_sft": len(sft), "plain_needed": k_plain, "general_needed": k_general}
+    for flag, path, k, source in (("plain", args.plain, k_plain, "plain_football"), ("general", args.general, k_general, "general")):
+        if path is None:
+            replay_facts[flag] = None
+            continue
+        try:
+            got, f = load_replay(path, k, source, [rows[i] for i in pool])
+        except ValueError as e:
+            sys.exit(str(e))
+        replay += got
+        replay_facts[flag] = f
+    sft_rows_all = splice(football, replay, args.seed) if replay else football
+    if len({r["id"] for r in sft_rows_all}) != len(sft_rows_all):
+        sys.exit("duplicate IDs in sft.jsonl")
+
     args.out.mkdir(parents=True, exist_ok=True)
     outputs = {
-        "sft.jsonl": [conversation(rows[i]) for i in sft],
+        "sft.jsonl": sft_rows_all,
         "grpo.jsonl": [grpo_record(rows[i]) for i in pool],
     }
     for name, records in outputs.items():
@@ -171,13 +241,17 @@ def main(argv: list[str] | None = None) -> None:
         "pool_mix": mix(pool_rows),
         **facts,
         "outputs": {n: hashlib.sha256((args.out / n).read_bytes()).hexdigest() for n in outputs},
-        "gaps": ["plain football rows without the system prompt (PRD 6.4 Stage 1, 1,200): no builder in the repo",
-                 "general Apache-2.0 instruction rows (PRD 6.4 Stage 1, 3,400): no builder in the repo",
-                 "phase 1 pre-filter with the SFT model (choice spread >= 0.05): runs after SFT, not here"],
+        "sft_rows_total": len(sft_rows_all),
+        "sft_sources": dict(Counter(r["source"] for r in sft_rows_all)),
+        "replay": replay_facts,
+        "gaps": [g for g in ("plain football replay rows not given (--plain)" if args.plain is None else None,
+                             "general instruction replay rows not given (--general)" if args.general is None else None,
+                             "phase 1 pre-filter with the SFT model (choice spread >= 0.05): runs after SFT, not here")
+                 if g],
     }  # fmt: skip
     (args.out / "final_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     sys.stdout.write(
-        f"sft {len(sft)} rows, pool {len(pool)} rows {manifest['pool_bands']} (size {n_pool} = {args.steps} steps x "
+        f"sft {len(sft_rows_all)} rows ({manifest['sft_sources']}), pool {len(pool)} rows {manifest['pool_bands']} (size {n_pool} = {args.steps} steps x "
         f"{args.prompts_per_step} / {args.passes}), overlap {facts['overlap']} -> {args.out}\n"
     )
 

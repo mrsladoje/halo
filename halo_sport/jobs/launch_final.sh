@@ -2,6 +2,9 @@
 # Final SFT (PRD §6.4 Stage 1) and GRPO phase 1 (§6.4 Stage 2) on Hugging Face Jobs, for one candidate per call.
 #
 #   ROWS=<corpus rows.jsonl> STEPS=<n> DATA=<dir> ENGINE_COMMIT=<sha> launch_final.sh data          # CPU, this machine
+#   ENGINE_COMMIT=<sha> [REPLAY=<dir>]        launch_final.sh plain  <gemma4|qwen36>   # 1x H200: base model writes
+#                                                               the plain football answers (vLLM), filter, push to a repo
+#   ENGINE_COMMIT=<sha> [REPLAY=<dir>]        launch_final.sh plain-fetch <cand>        # laptop: verify, download
 #   DATA=<dir> ENGINE_COMMIT=<sha>            launch_final.sh sft    <gemma4|qwen36>   # 1x H200: SFT, merge, push
 #   DATA=<dir> ENGINE_COMMIT=<sha> STEPS=<n>  launch_final.sh grpo   <gemma4|qwen36>   # 2x 1x H200: vLLM + trainer
 #   DATA=<dir> ENGINE_COMMIT=<sha> [STEPS=n]  launch_final.sh verify <gemma4|qwen36>   # laptop: list repos, check sizes
@@ -20,17 +23,22 @@
 # The GRPO server and trainer load the merged SFT model from the SFT repo at the revision of its seal, never from the
 # bucket mount; `grpo` refuses an SFT repo without _verified.json (dry run: warns and uses main).
 #
-# Env: DATA (required), ENGINE_COMMIT (required), STEPS (data, grpo), ROWS (data), SEED (data), SUBMIT=1, FORCE=1
+# Replay rows (PRD §6.4 Stage 1): `data` takes PLAIN=<plain rows> and GENERAL=<general.jsonl> (optional; make_replay.py
+# builds them in REPLAY, default /Users/admin/Projects/white/data/replay). PLAIN is the `plain` stage's output
+# ($REPLAY/plain_answers_<cand>.jsonl, from `plain-fetch`), or $REPLAY/plain_template.jsonl if that stage fails.
+# Env: DATA (required except plain), ENGINE_COMMIT (required), STEPS (data, grpo), ROWS (data), SEED (data), SUBMIT=1, FORCE=1
 # (replace a sealed repo), SFT_TIMEOUT / GRPO_TIMEOUT (default: from the measured step times below), HF, PY.
 set -euo pipefail
 
-STAGE=${1:?stage: data, sft, grpo or verify}
+STAGE=${1:?stage: data, plain, plain-fetch, sft, grpo or verify}
 CAND=${2:-}
 HF=${HF:-/Users/admin/.venvs/hfjobs/bin/hf}
 PY=${PY:-/Users/admin/.venvs/halo-movement/bin/python}
 HUBPY=${HUBPY:-$(dirname "$HF")/python}  # has huggingface_hub; runs hub_sync.py verify on this machine
 NS=${HF_NAMESPACE:-mrsladoje}
 BUCKET="hf://buckets/$NS/halo-runs"
+REPLAY=${REPLAY:-/Users/admin/Projects/white/data/replay}
+case "$STAGE" in plain|plain-fetch) DATA=${DATA:-$REPLAY} ;; esac
 DATA=${DATA:?set DATA to the final data dir (sft.jsonl, grpo.jsonl, final_manifest.json)}
 ENGINE_COMMIT=${ENGINE_COMMIT:?set ENGINE_COMMIT to the engine commit the corpus was generated at}
 ENG8=${ENGINE_COMMIT:0:8}
@@ -58,6 +66,7 @@ case "$CAND" in
 esac
 SFT_REPO=$NS/halo-final-$CAND-sft-$ENG8
 GRPO_REPO=$NS/halo-final-$CAND-grpo1-$ENG8
+PLAIN_REPO=$NS/halo-final-$CAND-plain-$ENG8
 OUT=/outputs/final/$ENG8/$CAND
 RL_FLAGS=(--port 8000 --dtype auto --weight-transfer-config '{"backend":"nccl"}' --return-tokens-as-token-ids
   --logprobs-mode processed_logprobs --enable-prefix-caching --max-model-len 4096)
@@ -141,7 +150,8 @@ case "$STAGE" in
     STEPS=${STEPS:?set STEPS to the planned GRPO phase 1 steps (pool = STEPS x 16 / 2)}
     mkdir -p "$DATA"
     "$PY" -m halo_sport.jobs.make_final_data --rows "$ROWS" --steps "$STEPS" --engine-commit "$ENGINE_COMMIT" \
-      ${SEED:+--seed "$SEED"} --out "$DATA"
+      ${SEED:+--seed "$SEED"} ${PLAIN:+--plain "$PLAIN"} ${GENERAL:+--general "$GENERAL"} --out "$DATA"
+    [ -n "${PLAIN:-}" ] && [ -n "${GENERAL:-}" ] || echo "WARNING: PLAIN or GENERAL not set: sft.jsonl lacks that replay (PRD 6.4 Stage 1)" >&2
     "$PY" - "$DATA/run.json" "$ROWS" "$ENGINE_COMMIT" "$(git rev-parse HEAD)" "$STEPS" <<'EOF'
 import json, sys, time
 out, rows, engine, repo, steps = sys.argv[1:]
@@ -151,9 +161,64 @@ EOF
     echo "data -> $DATA (not uploaded; the sft and grpo jobs mount it read-only)"
     ;;
 
+  plain)
+    # The chosen base model writes the plain football answers with the engine's best option as a hint (PRD §6.4
+    # Stage 1), on stock vLLM (offline LLM.chat, thinking off). The job filters them (plain_answers.py filter),
+    # prints the summary and the kept rows (gzip+base64) into its log, and pushes them to a private repo with
+    # hub_sync (upload, list, size and SHA-256 check, seal). Small files only; no weights.
+    [ -f "$REPLAY/plain_prompts.jsonl" ] || { echo "no $REPLAY/plain_prompts.jsonl: run make_replay.py first" >&2; exit 1; }
+    N_PROMPTS=$(wc -l < "$REPLAY/plain_prompts.jsonl" | tr -d ' ')
+    PLAIN_TIMEOUT=${PLAIN_TIMEOUT:-40m}
+    LLM_KW=${PLAIN_LLM_KWARGS:-'{"moe_backend": "triton", "gpu_memory_utilization": 0.9}'}
+    echo "estimate $CAND plain: $N_PROMPTS prompts x <= 160 tokens; model download + ~4.5 min vLLM start + ~2-4 min" \
+      "generation; job ~15 min ~ \$$(calc "15 / 60 * $PRICE_H200"); timeout $PLAIN_TIMEOUT caps it at" \
+      "\$$(calc "${PLAIN_TIMEOUT%m} / 60 * $PRICE_H200"). Output repo $PLAIN_REPO"
+    [ "$MODE" = --detach ] && snapshot plain
+    JOBIN=$REPLAY/_plain_job  # mount only the two small inputs, never the downloaded dataset next to them
+    mkdir -p "$JOBIN" && cp "$REPLAY/plain_prompts.jsonl" "$REPLAY/manifest.json" "$JOBIN/"
+    run_job "fin-plain-$CAND" --flavor h200 --timeout "$PLAIN_TIMEOUT" --secrets HF_TOKEN --label "final=$ENG8-plain" \
+      -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -v "$CODE/halo_sport:/src/halo_sport:ro" -v "$JOBIN:/replay:ro" -v "$BUCKET:/outputs" \
+      "$VLLM_IMAGE" -- bash -lc "set -euo pipefail
+        test -f /src/halo_sport/jobs/plain_answers.py || { echo 'halo_sport not mounted at /src/halo_sport' >&2; exit 97; }
+        test -f /replay/plain_prompts.jsonl || { echo 'replay dir not mounted at /replay' >&2; exit 97; }
+        R=/tmp/plain; mkdir -p \$R/out $OUT/plain; cd /src
+        python3 -m halo_sport.jobs.hub_sync preflight --repo $PLAIN_REPO $FORCE_FLAG
+        cp /replay/manifest.json \$R/out/replay_manifest.json
+        sha256sum /replay/plain_prompts.jsonl | tee \$R/out/plain_prompts.sha256
+        python3 -m halo_sport.jobs.plain_answers generate --model $MODEL --prompts /replay/plain_prompts.jsonl \
+          --out \$R/out/raw_answers.jsonl --llm-kwargs '$LLM_KW'
+        python3 -m halo_sport.jobs.plain_answers filter --prompts /replay/plain_prompts.jsonl \
+          --answers \$R/out/raw_answers.jsonl --model $MODEL --out \$R/out/plain_answers_$CAND.jsonl --summary \$R/out/summary.json
+        echo PLAIN_SUMMARY_BEGIN; cat \$R/out/summary.json; echo PLAIN_SUMMARY_END
+        head -5 \$R/out/plain_answers_$CAND.jsonl
+        echo PLAIN_ROWS_B64_BEGIN; gzip -c \$R/out/plain_answers_$CAND.jsonl | base64 -w 0; echo; echo PLAIN_ROWS_B64_END
+        cp \$R/out/summary.json \$R/out/plain_answers_$CAND.jsonl $OUT/plain/ || true
+        python3 -m halo_sport.jobs.hub_sync push --repo $PLAIN_REPO --dir \$R/out
+        python3 -m halo_sport.jobs.hub_sync seal --repo $PLAIN_REPO --meta stage=plain --meta candidate=$CAND \
+          --meta engine_commit=$ENGINE_COMMIT --meta base=$MODEL --out \$R/verified.json
+        sync"
+    if [ "$MODE" = --detach ]; then
+      check_jobs "$JOB_ID"
+      echo "after it ends: ENGINE_COMMIT=$ENGINE_COMMIT $0 plain-fetch $CAND   (writes $REPLAY/plain_answers_$CAND.jsonl)"
+    else
+      echo "dry run: nothing submitted. SUBMIT=1 ENGINE_COMMIT=$ENGINE_COMMIT $0 plain $CAND submits 1x h200." >&2
+    fi
+    ;;
+
+  plain-fetch)
+    # Laptop: check the sealed plain repo, download the kept rows into $REPLAY, print the filter summary.
+    PYTHONPATH=. "$HUBPY" -m halo_sport.jobs.hub_sync verify --repo "$PLAIN_REPO" --require-sealed \
+      --expect "plain_answers_$CAND.jsonl" summary.json _verified.json
+    "$HF" download "$PLAIN_REPO" "plain_answers_$CAND.jsonl" summary.json --local-dir "$REPLAY/plain_$CAND"
+    cp "$REPLAY/plain_$CAND/plain_answers_$CAND.jsonl" "$REPLAY/plain_answers_$CAND.jsonl"
+    cat "$REPLAY/plain_$CAND/summary.json"
+    echo "next: PLAIN=$REPLAY/plain_answers_$CAND.jsonl GENERAL=$REPLAY/general.jsonl ROWS=... STEPS=... DATA=... $0 data"
+    ;;
+
   sft)
     need_data
-    SFT_ROWS=$(manifest_get sft_rows)
+    SFT_ROWS=$("$PY" -c "import json; m=json.load(open('$DATA/final_manifest.json')); print(m.get('sft_rows_total', m['sft_rows']))")  # football + replay rows
     SFT_STEPS=$(( (SFT_ROWS + ROWS_PER_SFT_STEP - 1) / ROWS_PER_SFT_STEP ))
     TRAIN_MIN=$(minutes "$SFT_STEPS * $SFT_S / 60")
     SFT_TIMEOUT=${SFT_TIMEOUT:-$(minutes "$TRAIN_MIN * 1.3 + 45")m}  # + model load, merge, ~50-70 GB upload
@@ -291,5 +356,5 @@ except Exception as e:
     "$HF" buckets ls "${BUCKET#hf://buckets/}/final/$ENG8/$CAND" -R 2>&1 || true
     exit $RC
     ;;
-  *) echo "unknown stage $STAGE (data, sft, grpo, verify)" >&2; exit 2 ;;
+  *) echo "unknown stage $STAGE (data, plain, plain-fetch, sft, grpo, verify)" >&2; exit 2 ;;
 esac
