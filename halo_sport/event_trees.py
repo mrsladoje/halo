@@ -90,7 +90,9 @@ class MeasuredShares:
     recovery among in-play loose balls after a failed pass; the attackers' recovery after a block or a parried save,
     by whether an attacker other than the shooter stands near the goal (``NEAR_GOAL_M``); the goal rate of the
     rebound shots after the attackers recover a block or a parry; a goal after a defending touch (a loose ball of the
-    blocked or parried branch into the net) among all failures of a shot. ``None``: the trees simulate that share."""
+    blocked or parried branch into the net) per unit of that branch's mass: the measured goals after a touch among
+    the shots blocked or parried into play (``touch_k / touch_n`` in ``measured_shares.json``). ``None``: the trees
+    simulate that share."""
 
     loose_recovery_own: float | None = None
     attacker_recovery_block_near: float | None = None
@@ -102,11 +104,15 @@ class MeasuredShares:
 
     @classmethod
     def load(cls, path: Path = MEASURED_SHARES) -> MeasuredShares | None:
-        """The shares of ``measured_shares.json``, each its count ``k / n``; ``None`` without the file."""
+        """The shares of ``measured_shares.json``, each its count ``k / n`` (``touch_k / touch_n`` where given);
+        ``None`` without the file."""
         if not path.exists():
             return None
         shares = json.loads(path.read_text())["shares"]
-        return cls(**{name: s["k"] / s["n"] for name, s in shares.items()})
+        # The goal after a defending touch is an input per blocked or parried branch: its rate per such shot.
+        return cls(
+            **{name: s["touch_k"] / s["touch_n"] if "touch_n" in s else s["k"] / s["n"] for name, s in shares.items()}
+        )
 
 
 @dataclass(frozen=True)
@@ -867,37 +873,41 @@ def with_goal_mass(race: LooseBallRace, rows: np.ndarray, exits: np.ndarray, goa
     return replace(race, p_us=p_us, p_them=p_them, exit_mass=mass)
 
 
-def with_goal_share(race: LooseBallRace, branches: list[tuple[np.ndarray, np.ndarray]], goal: float) -> LooseBallRace:
-    """``race`` with the goal mass (``goal_for``) of the loose-ball ``branches`` (each its points and its exits) set to
-    ``goal`` in all. Every branch keeps its total mass (``with_goal_mass``): its goal mass scales by one factor
-    common to the branches, a branch capped at its own total, and the rest of its paths take the difference. A branch
-    without a path into the goal stays as it is; without any, so does the race."""
-    rows = [(p, e) for p, e in branches if p.any() or e.any()]
-    into = [e & (race.exit_line == "goal_for") for _, e in rows]
-    now = np.array([float(race.exit_mass[i].sum()) for i in into])
-    total = np.array([float(race.p_us[p].sum() + race.p_them[p].sum() + race.exit_mass[e].sum()) for p, e in rows])
-    live = now > 1e-12
-    if not live.any():
+def with_touch_goal(race: LooseBallRace, lo: int, hi: int, start: np.ndarray, rate: float) -> LooseBallRace:
+    """``race`` with ``rate`` of the mass of the loose-ball branch of paths ``lo`` to ``hi - 1`` going into the goal
+    (``goal_for``), the measured goal after a defending touch. The branch keeps its total: every other entry of it
+    gives up the same share. Where the branch has paths into the goal, their goal mass scales to it
+    (``with_goal_mass``), so the race still decides where the ball goes in. Where none has, each path gets a goal
+    exit at the goal centre, at its start time ``start[row - lo]``, with ``rate`` of the path's own mass."""
+    points = (race.point_row >= lo) & (race.point_row < hi)
+    exits = (race.exit_row >= lo) & (race.exit_row < hi)
+    total = float(race.p_us[points].sum() + race.p_them[points].sum() + race.exit_mass[exits].sum())
+    if total <= 1e-12:
         return race
-    cap = np.where(live, total, 0.0)
-    goal = min(goal, float(cap.sum()))
-    # The common factor: the branches that reach their cap take it, the others share what is left in proportion.
-    new = np.zeros(len(rows))
-    free = live.copy()
-    left = goal
-    while free.any():
-        f = left / now[free].sum()
-        over = free & (now * f >= cap)
-        if not over.any():
-            new[free] = now[free] * f
-            break
-        new[over] = cap[over]
-        left -= float(cap[over].sum())
-        free &= ~over
-    for (p, e), g, ok in zip(rows, new, live, strict=True):
-        if ok:
-            race = with_goal_mass(race, p, e, float(g))
-    return race
+    goal = rate * total
+    if float(race.exit_mass[exits & (race.exit_line == "goal_for")].sum()) > 1e-12:
+        return with_goal_mass(race, points, exits, goal)
+    rows = np.arange(lo, hi)
+    own = np.bincount(race.point_row[points] - lo, race.p_us[points] + race.p_them[points], minlength=hi - lo)
+    own += np.bincount(race.exit_row[exits] - lo, race.exit_mass[exits], minlength=hi - lo)
+    keep = 1.0 - rate
+    p_us, p_them, mass = race.p_us.copy(), race.p_them.copy(), race.exit_mass.copy()
+    p_us[points] *= keep
+    p_them[points] *= keep
+    mass[exits] *= keep
+    live = own > 0
+    n = int(live.sum())
+    return replace(
+        race,
+        p_us=p_us,
+        p_them=p_them,
+        exit_points=np.concatenate([race.exit_points, np.tile([PITCH_X, GOAL_Y], (n, 1))]),
+        exit_times=np.concatenate([race.exit_times, np.asarray(start, float)[live]]),
+        exit_mass=np.concatenate([mass, rate * own[live]]),
+        exit_line=np.concatenate([race.exit_line.astype(str), np.full(n, "goal_for")]),
+        exit_last_us=np.concatenate([race.exit_last_us, np.zeros(n, bool)]),
+        exit_row=np.concatenate([race.exit_row, rows[live]]),
+    )
 
 
 def near_goal(scene: Scene) -> bool:
@@ -1542,15 +1552,11 @@ class EventTrees:
         # and side, the rebound goal rate after a recovery, and the goal after a defending touch.
         measured = tc.measured or MeasuredShares()
         if measured.goal_deflection is not None:
-            # A goal after a defending touch: only the blocked and parried branches carry it (the woodwork is no
-            # touch), and each keeps its branch total.
-            failures = sum(m for _, m, _ in settled) + sum(m for *_, m in loose)
-            touched = [
-                ((race.point_row >= lo) & (race.point_row < hi), (race.exit_row >= lo) & (race.exit_row < hi))
-                for name, lo, hi, _ in loose
-                if name in DEFENDING_TOUCH
-            ]
-            race = with_goal_share(race, touched, measured.goal_deflection * failures)
+            # A goal after a defending touch: the measured rate per blocked or parried shot, of each of those branches
+            # (the woodwork is no touch); each branch keeps its total.
+            for name, lo, hi, _ in loose:
+                if name in DEFENDING_TOUCH:
+                    race = with_touch_goal(race, lo, hi, every.start[lo:hi], measured.goal_deflection)
         side = "near" if near_goal(scene) else "far"
         rebound_rows = {}
         for name, lo, hi, _ in loose:

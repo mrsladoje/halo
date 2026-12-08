@@ -252,7 +252,41 @@
      1,
      14
     ]
-   }
+   },
+   "touch_k": 6,
+   "touch_n": 46,
+   "touch_rate": 0.13043478260869565,
+   "touch_by_match": {
+    "J03WMX": [
+     0,
+     4
+    ],
+    "J03WN1": [
+     1,
+     7
+    ],
+    "J03WOH": [
+     1,
+     4
+    ],
+    "J03WOY": [
+     2,
+     6
+    ],
+    "J03WPY": [
+     0,
+     9
+    ],
+    "J03WQQ": [
+     1,
+     10
+    ],
+    "J03WR9": [
+     1,
+     6
+    ]
+   },
+   "touch_rule": "the tree input: goals after a defending touch among the shots blocked or parried into play (FailedShot branch blocked, or saved and not held; the goals after a touch included), so the goal mass of a shot is touch_rate times its blocked plus parried mass; k / n, per shot over all failure-tree shots, stays the check 5 share"
   }
  }
 }
