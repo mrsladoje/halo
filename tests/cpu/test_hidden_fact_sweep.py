@@ -36,8 +36,8 @@ def _mutant(kind: str):
     orig = gd.label_frame
     ref = _frame()
 
-    def label_frame(m, frame, seed, consts, offside=None):
-        d = orig(m, frame, seed, consts, offside)
+    def label_frame(m, frame, seed, consts, *args, **kwargs):
+        d = orig(m, frame, seed, consts, *args, **kwargs)
         if d is None:
             return None
         k, hidden = d.keys[0], float(frame.att_pos[7, 1])

@@ -162,10 +162,10 @@ class _Labeller:
         self.leak = None
         self.inner = gd.label_frame
 
-    def __call__(self, m, frame, seed, consts, offside=None):
-        key = hashlib.sha256(pickle.dumps((m, frame, seed, consts, offside))).hexdigest()
+    def __call__(self, m, frame, seed, consts, *args, **kwargs):
+        key = hashlib.sha256(pickle.dumps((m, frame, seed, consts, args, sorted(kwargs.items())))).hexdigest()
         if key not in self.cache:
-            self.cache[key] = self.inner(m, frame, seed, consts, offside)
+            self.cache[key] = self.inner(m, frame, seed, consts, *args, **kwargs)
         d = self.cache[key]
         return d if d is None or self.leak is None else self.leak(d, frame, consts)
 
