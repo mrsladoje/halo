@@ -1,0 +1,189 @@
+{
+ "rule": "PRD \u00a76.1, Gate 1a check 5 fallback: the contact constants were refitted; these shares were still outside the measured 95% CI, so the measured shares replace the simulated ones as inputs to the event trees (event_trees.MeasuredShares). share = k / n; ci is the match-cluster bootstrap 95% CI of check 5.",
+ "source": "python -m halo_sport.event_shares --refit (calibration matches only: SkillCorner passes, IDSSE shots), output event_shares.json, revision 51c2bcd7e5317b3601fbded40486363f94940088",
+ "revision": "51c2bcd7e5317b3601fbded40486363f94940088",
+ "record_sha256": "9fd9e9290906be51b1b6a68517a36285daece330b002e0bf1ef7216fcf00baaa",
+ "passes": 1210,
+ "shots": 63,
+ "matches": [
+  "1874553",
+  "1886347",
+  "1899585",
+  "1925299",
+  "1927964",
+  "1953632",
+  "1959846",
+  "1986691",
+  "1996435",
+  "1996436",
+  "2006229",
+  "J03WMX",
+  "J03WN1",
+  "J03WOH",
+  "J03WOY",
+  "J03WQQ",
+  "J03WR9"
+ ],
+ "shares": {
+  "loose_recovery_own": {
+   "k": 131,
+   "n": 923,
+   "share": 0.1419284940411701,
+   "ci": [
+    0.1171644511377424,
+    0.16667109458023377
+   ],
+   "simulated_after_refit": 0.20164567335048125,
+   "by_match": {
+    "1874553": [
+     12,
+     91
+    ],
+    "1886347": [
+     14,
+     87
+    ],
+    "1899585": [
+     7,
+     83
+    ],
+    "1925299": [
+     17,
+     95
+    ],
+    "1927964": [
+     10,
+     72
+    ],
+    "1953632": [
+     8,
+     62
+    ],
+    "1959846": [
+     15,
+     87
+    ],
+    "1986691": [
+     5,
+     66
+    ],
+    "1996435": [
+     13,
+     97
+    ],
+    "1996436": [
+     8,
+     84
+    ],
+    "2006229": [
+     22,
+     99
+    ]
+   }
+  },
+  "attacker_recovery_block_near": {
+   "k": 0,
+   "n": 1,
+   "share": 0.0,
+   "ci": [
+    0.0,
+    0.0
+   ],
+   "simulated_after_refit": 0.15804508014546076,
+   "by_match": {
+    "J03WN1": [
+     0,
+     1
+    ]
+   }
+  },
+  "attacker_recovery_block_far": {
+   "k": 3,
+   "n": 4,
+   "share": 0.75,
+   "ci": [
+    0.25,
+    1.0
+   ],
+   "simulated_after_refit": 0.1408378376986983,
+   "by_match": {
+    "J03WOH": [
+     1,
+     1
+    ],
+    "J03WOY": [
+     1,
+     1
+    ],
+    "J03WQQ": [
+     0,
+     1
+    ],
+    "J03WR9": [
+     1,
+     1
+    ]
+   }
+  },
+  "attacker_recovery_save_near": {
+   "k": 0,
+   "n": 6,
+   "share": 0.0,
+   "ci": [
+    0.0,
+    0.0
+   ],
+   "simulated_after_refit": 0.17587342214771995,
+   "by_match": {
+    "J03WMX": [
+     0,
+     1
+    ],
+    "J03WOH": [
+     0,
+     1
+    ],
+    "J03WOY": [
+     0,
+     1
+    ],
+    "J03WQQ": [
+     0,
+     2
+    ],
+    "J03WR9": [
+     0,
+     1
+    ]
+   }
+  },
+  "rebound_goal": {
+   "k": 0,
+   "n": 4,
+   "share": 0.0,
+   "ci": [
+    0.0,
+    0.0
+   ],
+   "simulated_after_refit": 0.1564482309370989,
+   "by_match": {
+    "J03WOH": [
+     0,
+     1
+    ],
+    "J03WOY": [
+     0,
+     1
+    ],
+    "J03WQQ": [
+     0,
+     1
+    ],
+    "J03WR9": [
+     0,
+     1
+    ]
+   }
+  }
+ }
+}

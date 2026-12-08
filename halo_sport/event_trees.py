@@ -62,6 +62,12 @@ from halo_sport.kscev import (
 from halo_sport.scene_future import FrameFuture, GridFuture, SceneFuture, prefetch_each
 
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
+# PRD §6.1 fallback for Gate 1a check 5: the event shares still outside the measured CI after the contact refit,
+# with their calibration counts. The trees take these measured shares as inputs in place of the simulated ones.
+MEASURED_SHARES = Path(__file__).parent / "fitted" / "measured_shares.json"
+# Attackers other than the shooter this close to the goal centre make a shot "near" (PRD §6.1; the same rule as
+# ``event_shares.NEAR_GOAL_M``, which a test keeps equal).
+NEAR_GOAL_M = 11.0
 # The race reads a loose ball every 0.15 s for 2.4 s after the contact, then every 0.5 s to 5 s and every 1 s to
 # 15 s; a ball nobody has reached by its last point goes to the team first there.
 RACE_SAMPLES = np.concatenate([np.arange(0, 48, 3), np.arange(48, 100, 10), np.arange(100, 301, 20)])
@@ -73,6 +79,29 @@ RACE_POINTS = 2
 # A rebound shot: the speed of a placed shot and the height it crosses the goal line, aimed 0.6 m inside a post.
 REBOUND_RANGE = 35.0
 _erf = np.vectorize(math.erf)
+
+
+@dataclass(frozen=True)
+class MeasuredShares:
+    """Measured event shares the trees take as inputs in place of the simulated ones (PRD §6.1 fallback): our
+    recovery among in-play loose balls after a failed pass; the attackers' recovery after a block or a parried save,
+    by whether an attacker other than the shooter stands near the goal (``NEAR_GOAL_M``); the goal rate of the
+    rebound shots after the attackers recover a block or a parry. ``None``: the trees simulate that share."""
+
+    loose_recovery_own: float | None = None
+    attacker_recovery_block_near: float | None = None
+    attacker_recovery_block_far: float | None = None
+    attacker_recovery_save_near: float | None = None
+    attacker_recovery_save_far: float | None = None
+    rebound_goal: float | None = None
+
+    @classmethod
+    def load(cls, path: Path = MEASURED_SHARES) -> MeasuredShares | None:
+        """The shares of ``measured_shares.json``, each its count ``k / n``; ``None`` without the file."""
+        if not path.exists():
+            return None
+        shares = json.loads(path.read_text())["shares"]
+        return cls(**{name: s["k"] / s["n"] for name, s in shares.items()})
 
 
 @dataclass(frozen=True)
@@ -93,16 +122,19 @@ class TreeConstants:
     clearance: tuple[float, float, float, float] | None = None
     # The fitted race share ``(a, b, c)`` of ``race_share``; ``None``: the arrival logistic.
     race: tuple[float, float, float] | None = None
+    # Measured shares that replace the simulated ones as inputs; ``None``: every share is simulated.
+    measured: MeasuredShares | None = None
 
     @classmethod
-    def fitted(cls, path: Path = FITTED) -> TreeConstants:
-        """The fitted values under ``event_trees`` in ``constants.json``; the start values where none is fitted."""
+    def fitted(cls, path: Path = FITTED, measured: Path | None = MEASURED_SHARES) -> TreeConstants:
+        """The fitted values under ``event_trees`` in ``constants.json``; the start values where none is fitted. The
+        measured shares of ``measured`` (none when ``None``) replace the simulated ones."""
         data = json.loads(path.read_text()).get("event_trees", {}) if path.exists() else {}
         contacts = ContactConstants(**data.pop("contacts", {}))
         for key in ("q_ctrl", "held", "clearance", "race"):
             if key in data:
                 data[key] = tuple(data[key])
-        return cls(contacts=contacts, **data)
+        return cls(contacts=contacts, measured=MeasuredShares.load(measured) if measured else None, **data)
 
 
 def q_ctrl(speed, height, tc: TreeConstants) -> np.ndarray:
@@ -778,6 +810,45 @@ def loose_ball_race(
     )
 
 
+def with_recovery_share(race: LooseBallRace, rows: np.ndarray, share: float) -> LooseBallRace:
+    """``race`` with our share of the in-play mass on the points of ``rows`` set to the measured ``share``. The race
+    still decides where the ball is won and what leaves the pitch: the in-play mass of those points keeps its total,
+    our points scale to ``share`` of it and theirs to the rest. Where one team wins none of it, each point splits by
+    ``share``."""
+    p = rows
+    us, them = float(race.p_us[p].sum()), float(race.p_them[p].sum())
+    if us + them <= 1e-12:
+        return race
+    p_us, p_them = race.p_us.copy(), race.p_them.copy()
+    if us > 1e-12 and them > 1e-12:
+        p_us[p] *= share * (us + them) / us
+        p_them[p] *= (1 - share) * (us + them) / them
+    else:
+        total = p_us[p] + p_them[p]
+        p_us[p], p_them[p] = share * total, (1 - share) * total
+    return replace(race, p_us=p_us, p_them=p_them)
+
+
+def rebound_goal_rate(p_us: np.ndarray, shot_p: np.ndarray, rate: float) -> np.ndarray:
+    """``shot_p`` scaled so its mean over our won mass ``p_us`` is the measured ``rate``: the engine still decides
+    which rebound shot is better. Where every ``P`` is 0, each point our team wins gets ``rate``."""
+    us = float(p_us.sum())
+    if us <= 1e-12:
+        return shot_p
+    now = float(p_us @ shot_p) / us
+    if now > 1e-12:
+        return np.minimum(1.0, shot_p * (rate / now))
+    return np.where(p_us > 1e-6, rate, 0.0)
+
+
+def near_goal(scene: Scene) -> bool:
+    """An attacker other than the shooter (``scene.passer``) within ``NEAR_GOAL_M`` of the goal centre."""
+    mates = np.arange(len(scene.attackers.pos)) != scene.passer
+    pos = scene.attackers.pos[mates]
+    pos = pos[np.isfinite(pos).all(axis=1)]
+    return bool((np.linalg.norm(pos - (PITCH_X, GOAL_Y), axis=1) <= NEAR_GOAL_M).any())
+
+
 # --------------------------------------------------------------------------------------------------------------------
 # Rebound shots
 # --------------------------------------------------------------------------------------------------------------------
@@ -1205,6 +1276,11 @@ class EventTrees:
             spans.append((start_row, start_row + 2 * n_def + 1))
             start_row += 2 * n_def + 1
 
+        race = loose_ball_race(futures[0], LooseBalls.concat(balls), consts, tc.race)
+        share = tc.measured.loose_recovery_own if tc.measured is not None else None
+        if share is not None:
+            for lo, hi in spans:
+                race = with_recovery_share(race, (race.point_row >= lo) & (race.point_row < hi), share)
         return PassTrees(
             np.concatenate(clean_pts),
             np.concatenate(clean_t),
@@ -1218,7 +1294,7 @@ class EventTrees:
             clearable,
             branch_mass,
             spans,
-            loose_ball_race(futures[0], LooseBalls.concat(balls), consts, tc.race),
+            race,
         )
 
     # ---------------------------------------------------------------- shots
@@ -1399,9 +1475,28 @@ class EventTrees:
             return ShotTree(settled, loose, None)
         every = LooseBalls.concat(balls)
         race = loose_ball_race(frame, every, consts, tc.race)
+        # Measured shares replace the simulated ones (PRD §6.1 fallback): the attackers' recovery per rebound branch
+        # and side, and the rebound goal rate after a recovery.
+        measured = tc.measured or MeasuredShares()
+        side = "near" if near_goal(scene) else "far"
+        rebound_rows = {}
+        for name, lo, hi, _ in loose:
+            if name not in ("blocked", "parried"):
+                continue
+            rows = (race.point_row >= lo) & (race.point_row < hi)
+            rebound_rows[name] = rows
+            share = getattr(measured, f"attacker_recovery_{'block' if name == 'blocked' else 'save'}_{side}")
+            if share is not None:
+                race = with_recovery_share(race, rows, share)
+        goal_rate = measured.rebound_goal
         # Each point our team wins is a rebound shot against the scene at its recovery time and its own path's keeper.
         shot_p = np.zeros(len(race.p_us))
-        won = np.flatnonzero(race.p_us > 1e-6)
+        won = race.p_us > 1e-6
+        if goal_rate == 0.0:
+            # A measured rate of 0: no rebound shot of these branches scores, so none needs its P.
+            for rows in rebound_rows.values():
+                won &= ~rows
+        won = np.flatnonzero(won)
         prefetch_each(
             [race.path_futures[r] if race.path_futures else frame for r in race.point_row[won]], race.times[won]
         )
@@ -1410,6 +1505,9 @@ class EventTrees:
             keeper = every.keeper[race.point_row[i]]
             fut = race.path_futures[race.point_row[i]] if race.path_futures else frame
             shot_p[i] = rebound_shot_p(engine, fut.at(t), race.points[i], t, keeper)
+        if goal_rate is not None:
+            for rows in rebound_rows.values():
+                shot_p[rows] = rebound_goal_rate(race.p_us[rows], shot_p[rows], goal_rate)
         return ShotTree(settled, loose, replace(race, shot_p=shot_p))
 
 
