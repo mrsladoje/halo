@@ -240,5 +240,93 @@
     "event_shares.json": "a3f46a004734763235ff754f69f088087fead88e434e275f6862a91edf1d4708"
    }
   }
+ },
+ "shot_selection": {
+  "shot_select_logit": [
+   3.2907017604648603,
+   -0.21294182859453353
+  ],
+  "shot_select_sigma": 0.6565146934625503
+ },
+ "shot_selection_provenance": {
+  "rule": "q(d): logistic shot share of real kick moments within SHOT_RANGE; sigma: SD of ln(provider xG / engine P) on IDSSE foot shots from 15 m, engine P without the correction",
+  "command": "python -m halo_sport.fit_shot_selection",
+  "matches": [
+   "1874553",
+   "1886347",
+   "1899585",
+   "1925299",
+   "1927964",
+   "1953632",
+   "1959846",
+   "1986691",
+   "1996435",
+   "1996436",
+   "2006229",
+   "J03WMX",
+   "J03WN1",
+   "J03WOH",
+   "J03WOY",
+   "J03WPY",
+   "J03WQQ",
+   "J03WR9"
+  ],
+  "kick_moments": 1189,
+  "kick_shots": 175,
+  "foot_shots": 391,
+  "sigma_shots": 88,
+  "args": {
+   "out": "../out_k1"
+  },
+  "revision": "faed87c8e9f6cf3f6fa55edbe7e6ccbe359c0931",
+  "sha256": {
+   "inputs": {
+    "skillcorner_1874553_105x68.npz": "05ce43333e2ae10cdd1029c21b382edd11bc19350eec6a42602c268672337a30",
+    "releases/1874553.json": "72037a63a117a28183c8b92b77dcc1c4b25fc3e50d1a1959d4526a676281676c",
+    "skillcorner_1886347_105x68.npz": "afd0d2b3a48d948460912f282136c90f0aa961b7d1d394b56b1feff1bb3d274b",
+    "releases/1886347.json": "8fd3c4d035ab639971196056a2e6e3068f68d794a6d373104dce5c2bc011aa3d",
+    "skillcorner_1899585_105x68.npz": "2b7481dc3596c0d706f73047d948b75f6c55511ca92aaf902ffd31bd39b7718b",
+    "releases/1899585.json": "50550bbbc358ebca43e6822da04a3693f4cc09767a5e3bc47353503e7d97bd18",
+    "skillcorner_1925299_105x68.npz": "3affc905827bcc6544655e8bb7a81af5169a820e57a3e8e6a2ab6ccd1dc823e0",
+    "releases/1925299.json": "97c32d4e9fca914ac0c19408d9f77499cd76f2ee35751f0f1680b0ff427be752",
+    "skillcorner_1927964_105x68.npz": "6dc2c10250533147672ca2077a362fd3fdd7eb57982664ca78e2c5cb05979793",
+    "releases/1927964.json": "15b5b408e278b796d6b8ebcf907bbb9eded96513084cd7019c7361a420951938",
+    "skillcorner_1953632_105x68.npz": "81482933587911c3dbc4291335b346270bf92b8b0d227db096164b1704566eca",
+    "releases/1953632.json": "42f4a1e1f617c9708c1540bf49451bd018b1bd84035edb9cb48d9e491be7904a",
+    "skillcorner_1959846_105x68.npz": "2f75d83ed147cd4e510700bd9e2bda27bc80cbfaac223410fb82d196aebce1da",
+    "releases/1959846.json": "617ed22a0377f96cd96de04a3c737c430777164fed7438b29e60ee31c7e966f0",
+    "skillcorner_1986691_105x68.npz": "53336b92b6a7d1eef28a5aa31a7e24d04aec4ec6900a07bc4c92dc33abe98c2f",
+    "releases/1986691.json": "75140d4e6e1dd383cf36cbdca55d7dbb0a492c6ccbdfd1c40282ef88b55143cf",
+    "skillcorner_1996435_105x68.npz": "5186857d77b34a1fd7d44a455fdf6b856202f28ca472bff3f8efa4cf6f15d958",
+    "releases/1996435.json": "49ca9d745c3a388baed99425255ade768f152bc9ad334a8bf453c2731158fc65",
+    "skillcorner_1996436_105x68.npz": "ad495432c35056ebf332dffe8d0ff44568fde433b6455c84e9d896bf37e963a9",
+    "releases/1996436.json": "f93e39bbfac3d2993bbac3efb0cc559404e334ca3de6817517197d262386238b",
+    "skillcorner_2006229_105x68.npz": "fd3295b25cab85c667794a8e2a4341c0b52ac4ce0c72c3ac3edbdadd55a7b844",
+    "releases/2006229.json": "df44f62b0d38d6c5517954f9fc552015ee909f58de5661f1fc149e6469f2dae6",
+    "idsse_J03WMX.npz": "d0830025b01b495c0bec8c9e6f7f9a5243359d46b003d8ff59b71a8268ba5c61",
+    "releases/J03WMX.json": "b57c7c20c00c4b747c5201cce3891feb03b50de0919dfef350f2c4327ff20d38",
+    "idsse_J03WN1.npz": "6a950d15d90e6220fb2349e205a01495db55c432163027a010cda35c28e1fa05",
+    "releases/J03WN1.json": "257295df96e0222cf521759af17dd2621a776710e21dac753cce633997c04f2a",
+    "idsse_J03WOH.npz": "a295d8feb0e60855b9c38c81c0754e352133795885d8200aa567d1ece61d49d5",
+    "releases/J03WOH.json": "25f23d3b7baf52399f4781b7ef9c6a119f903e1ef12c477d370efeaa0902eceb",
+    "idsse_J03WOY.npz": "4f62993d553a010d80af26ab85f2165f3600fd0d71a46d67e5c22e62a28404c8",
+    "releases/J03WOY.json": "d58ab2a7c0a86292a6b8eb3a5225545a3a080151cd8eaf377ad0bcece51628a3",
+    "idsse_J03WPY.npz": "aa6d22b1ded4d2f723e1a929fde2c3f2214c30b09ce9f35b16c4df18b5c47685",
+    "releases/J03WPY.json": "8197b43f591a154b3eeed45bc7f657e2affad27fa6ac2983e523e8b2b9063ca0",
+    "idsse_J03WQQ.npz": "2a31a0d9314b0cb14fa4bcb2624cf4a409ba0f91680a9cff70c61e8152d53759",
+    "releases/J03WQQ.json": "91015c3449f9ffc2e48ec2e34e1219ea2b92f0b403ce886cc186f0f5198cca06",
+    "idsse_J03WR9.npz": "7db4f49aac4e94cb1abcb7668e7e63113fbd87cd32b005e6db348490173fa4ba",
+    "releases/J03WR9.json": "0a5f9a5089b98f23c1b403dfe930fffebd8c500b57c67cb7dd87b623998a5247",
+    "constants.json without shot_selection": "f93110f25f8a4afa656a88a7f5070f5262a25dda1a246aedd045443288e42371"
+   },
+   "code": {
+    "fit_shot_selection.py": "e7e20664bd34af27b288b5c5c0730fe7ba3f809c75b29893c344602ff0028b9c",
+    "fit_shots.py": "b06ecf04f119b9e09f92f9aba9be589d4a0921d5cedebc7ecf1e4fc57d18603e",
+    "kscev.py": "5168e7056cc3375576a9e7d2fb981dc748439586e754fa0f5d2b5f7871a99ede",
+    "generate_dataset.py": "f0f2070056250a03fc30497c4a774fbf5af38ca7c1c5c4d76b2bb3997ee37dce",
+    "tracking_data.py": "d26a0fa76e991fcd292f161b568d77c86ba5befeeccf9ea328e4a4644119f107",
+    "calibration.py": "d301a30847170d712c5c076685848efb5c6163b5296663a7f8bbd01b82806e9f"
+   }
+  }
  }
 }

@@ -2,6 +2,7 @@
 
 import math
 import time
+from dataclasses import replace
 from statistics import NormalDist
 
 import numpy as np
@@ -734,13 +735,29 @@ def test_one_decision_with_eight_options_is_fast(engine):
 
 
 def test_fitted_engine_shot_curve_falls_smoothly_with_distance():
-    engine = Engine(load_fitted_constants())
+    """The bounds are on a taken shot's ``P`` (the shot map), so the selection correction is off."""
+    engine = Engine(replace(load_fitted_constants(), shot_select_sigma=0.0))
     ps = []
     for d in (8, 12, 16, 20, 25, 30):
         scene = _scene([(PITCH_X - d, GOAL_Y), FAR], [(20.0, 60.0), (104.0, GOAL_Y)], def_gk=1)
         ps.append(engine.label_option(scene, Option("shot:placed")).p)
     assert all(a > b for a, b in zip(ps, ps[1:], strict=False))
     assert 0.2 < ps[0] < 0.5 and 0.01 < ps[-1] < 0.08
+
+
+def test_the_decision_shot_curve_is_the_taken_shot_curve_scaled_down():
+    """At a decision moment the fitted selection correction scales each ``P`` of the taken-shot curve down by a
+    factor that falls with distance; ``P`` stays above 0 and still falls."""
+    fitted = load_fitted_constants()
+    taken, decision = Engine(replace(fitted, shot_select_sigma=0.0)), Engine(fitted)
+    ratios, ps = [], []
+    for d in (8, 12, 16, 20, 25, 30):
+        scene = _scene([(PITCH_X - d, GOAL_Y), FAR], [(20.0, 60.0), (104.0, GOAL_Y)], def_gk=1)
+        p = decision.label_option(scene, Option("shot:placed")).p
+        ratios.append(p / taken.label_option(scene, Option("shot:placed")).p)
+        ps.append(p)
+    assert all(a > b for a, b in zip(ps, ps[1:], strict=False)) and ps[-1] > 0
+    assert all(1 >= a > b > 0 for a, b in zip(ratios, ratios[1:], strict=False))
 
 
 if __name__ == "__main__":
