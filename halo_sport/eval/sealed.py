@@ -12,11 +12,11 @@ import argparse
 import os
 from collections.abc import Iterable
 
-from halo_sport import tracking_data as td
-
-HELD_OUT = tuple(td.SC_HELD_OUT)
-DEVELOPMENT = tuple(td.SC_DEVELOPMENT)
-CALIBRATION = tuple(td.IDSSE_MATCHES + td.SC_CALIBRATION)
+# Standard library only, so the vLLM venv imports it; tests check these against ``tracking_data``.
+HELD_OUT = ("2010085", "2011166", "2013725", "2015213", "2016236", "2017461")
+DEVELOPMENT = ("2006363", "2007448", "2007721")
+CALIBRATION = ("J03WMX", "J03WN1", "J03WOH", "J03WOY", "J03WPY", "J03WQQ", "J03WR9", "1874553", "1886347", "1899585",
+               "1925299", "1927964", "1953632", "1959846", "1986691", "1996436", "1996435", "2006229")  # fmt: skip
 ENV_FLAG = "HALO_FINAL_EVAL"
 CLI_FLAG = "--final-sealed-run"
 MATCH_SETS = {"development": DEVELOPMENT, "calibration": CALIBRATION, "held_out": HELD_OUT}

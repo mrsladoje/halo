@@ -362,16 +362,33 @@ def grade_m1(row: Mapping, comp: Mapping, mode: str = "decision") -> dict:
     return g
 
 
+def parse_options(prompt: str) -> list[dict]:
+    """``make_replay.parse_options`` (copied: the vLLM venv scores without the engine) that also reads a plain-words
+    prompt: the printed options of a prompt in any of the 3 layouts, ``id``, ``target``, ``type``."""
+    lines = prompt.split("\nOPTIONS\n", 1)[1].splitlines()
+    lines = [ln for ln in lines if ln.strip() and not ln.startswith("Choose")]
+    out = []
+    if "=" in lines[0]:
+        for ln in [x for x in lines if x.split()[0].isdigit()]:  # a plain-words question ends the list
+            head, *kv = ln.split()
+            d = dict(x.split("=", 1) for x in kv)
+            out.append({"id": int(head), "target": d["target"], "type": d["type"]})
+    else:
+        cols = lines[0].split()
+        for ln in [x for x in lines[1:] if x.split()[0].isdigit()]:
+            d = dict(zip(cols, ln.split(), strict=False))
+            out.append({"id": int(d["id"]), "target": d["target"], "type": d["type"]})
+    return out
+
+
 _OPTION_WORD = re.compile(r"\boption\s*#?\s*(\d+)", re.I)
 
 
 def prose_choice(prompt: str, text: str) -> int | None:
     """The 1-based option a plain-words answer picks: the only option number it names, else the only printed target
     (``T5``, ``ahead:T5`` by its player, ``goal`` by shoot/shot) it names; ``None`` when it names none or several."""
-    from halo_sport.jobs import make_replay as mr  # noqa: PLC0415
-
     text = re.sub(r"<\|channel>.*?<channel\|>|<think>.*?</think>", "", text, flags=re.S)
-    opts = mr.parse_options(prompt)
+    opts = parse_options(prompt)
     named = {int(k) for k in _OPTION_WORD.findall(text)} & {o["id"] for o in opts}
     if len(named) == 1:
         return named.pop()

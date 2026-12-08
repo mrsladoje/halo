@@ -36,10 +36,20 @@ from pathlib import Path
 
 import numpy as np
 
-from halo_sport import sportd_text as sdt
 from halo_sport.eval import prompts
 from halo_sport.eval import stats as st
 from halo_sport.reward import SYSTEM_PROMPT, InvalidAnswer, OptionTruth, parse_answer
+
+SHOOT = "SHOOT"
+GENDERS = ("men", "women")
+
+
+def _sdt():
+    """``sportd_text`` (the engine's prompt layout); only the item builders need it, scoring reads the items alone."""
+    from halo_sport import sportd_text  # noqa: PLC0415
+
+    return sportd_text
+
 
 DATA = Path(os.environ.get("HALO_SPORT_DATA", Path.home() / "Projects/white/data"))
 REPO = DATA / "sportd/repo"
@@ -100,6 +110,7 @@ def _seed(uid: str) -> int:
 
 def load_all(repo: Path = REPO, sb_dir: Path = SB_DIR) -> tuple[dict, dict, dict[str, str]]:
     """``(decisions, ground-truth rows, failures)`` of every SportD decision with options (both genders)."""
+    sdt = _sdt()
     gts, uids = {}, []
     for gender in sdt.GENDERS:
         gt, truth = sdt.load_tables(repo, gender)
@@ -116,10 +127,11 @@ def load_all(repo: Path = REPO, sb_dir: Path = SB_DIR) -> tuple[dict, dict, dict
     return decs, gts, fails
 
 
-def roster(repo: Path, dec: sdt.SportdDecision, gt: Mapping) -> str:
+def roster(repo: Path, dec, gt: Mapping) -> str:
     """SportD's ``Event.roster_text``: ``letter team x y`` rows, answerable teammates and every opponent. Men's from
     the SportD player map CSV as printed; women's rebuilt in SportD's fixed frame from the 360 frame (letters after
     the teammates' letters)."""
+    sdt = _sdt()
     lines = ["letter  team  x    y"]
     answerable = {a for a in dec.truth if a != sdt.SHOOT}
     if dec.gender == "men":
@@ -144,7 +156,7 @@ def frontier_subset(gts: Mapping[str, Mapping], decs: Mapping, pilot: Mapping | 
     rng = np.random.default_rng(SUBSET_SEED + 1)
     out: dict = {"seed": SUBSET_SEED + 1, "rule": "per gender 100 by stratum (largest remainder) containing the Task "
                  "1C pilot 40; remaining picks default_rng(1211).choice over sorted uids, strata sorted"}  # fmt: skip
-    for gender in sdt.GENDERS:
+    for gender in GENDERS:
         pool = sorted(u for u in decs if gts[u]["gender"] == gender)
         keep = [u for u in (pilot or {}).get(gender, []) if u in decs]
         strata = sorted({gts[u]["stratum"] for u in pool})
@@ -165,21 +177,28 @@ def frontier_subset(gts: Mapping[str, Mapping], decs: Mapping, pilot: Mapping | 
 _ID = re.compile(r"^\s*([TO]\d+)\s", re.M)
 
 
-def m3_item(dec: sdt.SportdDecision, gt: Mapping) -> dict:
-    layout, id_map = sdt.render(dec, seed=_seed(dec.uid))
+def truth_of(dec) -> dict:
+    """The options-table truth an item carries, so scoring needs no SportD file."""
+    return {
+        a: {"p_succ": o.p_succ, "v_plus": o.v_plus, "ev": o.ev, "is_shot": o.is_shot} for a, o in dec.truth.items()
+    }
+
+
+def m3_item(dec, gt: Mapping) -> dict:
+    layout, id_map = _sdt().render(dec, seed=_seed(dec.uid))
     return {"id": dec.uid, "set": "m3", "system": SYSTEM_PROMPT, "prompt": layout, "max_tokens": MAX_TOKENS,
             "sportd": True, "gender": dec.gender, "stratum": dec.stratum, "id_map": {str(k): a for k, a in id_map.items()},
-            "is_shot": [id_map[k] == sdt.SHOOT for k in sorted(id_map)], "listed_ids": sorted(set(_ID.findall(layout))),
-            "human": dec.human}  # fmt: skip
+            "is_shot": [id_map[k] == SHOOT for k in sorted(id_map)], "listed_ids": sorted(set(_ID.findall(layout))),
+            "human": dec.human, "truth": truth_of(dec)}  # fmt: skip
 
 
-def m4_items(repo: Path, dec: sdt.SportdDecision, gt: Mapping) -> list[dict]:
-    acts = sorted(a for a in dec.truth if a != sdt.SHOOT) + ([sdt.SHOOT] if sdt.SHOOT in dec.truth else [])
+def m4_items(repo: Path, dec, gt: Mapping) -> list[dict]:
+    acts = sorted(a for a in dec.truth if a != SHOOT) + ([SHOOT] if SHOOT in dec.truth else [])
     context = CONTEXT_TEXT.format(roster=roster(repo, dec, gt), actor_x=gt["actor_x"], actor_y=gt["actor_y"],
                                   attack_sentence=attack_sentence(gt["attack_dir"]), actions=", ".join(acts))  # fmt: skip
     return [{"id": f"{dec.uid}|{q}", "uid": dec.uid, "set": "m4", "question": q, "system": None, "fixed_prompt": True,
              "prompt": SPORTD_SYSTEM + "\n\n" + context + "\n\n" + text, "max_tokens": BELIEF_MAX_TOKENS,
-             "gender": dec.gender} for q, (text, _) in QUESTIONS.items()]  # fmt: skip
+             "gender": dec.gender, "truth": truth_of(dec)} for q, (text, _) in QUESTIONS.items()]  # fmt: skip
 
 
 def build(repo: Path, sb_dir: Path, out: Path) -> dict:
@@ -196,8 +215,8 @@ def build(repo: Path, sb_dir: Path, out: Path) -> dict:
     (out / "frontier_subset_200.json").write_text(json.dumps(sub, indent=1, ensure_ascii=False) + "\n")
     info = {"decisions": len(decs), "men": sum(d.gender == "men" for d in decs.values()),
             "women": sum(d.gender == "women" for d in decs.values()), "failures": fails, "m3_items": len(m3),
-            "m4_items": len(m4), "subset": {g: len(sub[g]) for g in sdt.GENDERS},
-            "pilot_in_subset": sum(u in in_sub for g in sdt.GENDERS for u in (pilot or {}).get(g, []))}  # fmt: skip
+            "m4_items": len(m4), "subset": {g: len(sub[g]) for g in GENDERS},
+            "pilot_in_subset": sum(u in in_sub for g in GENDERS for u in (pilot or {}).get(g, []))}  # fmt: skip
     (out / "build_manifest.json").write_text(json.dumps(info, indent=1) + "\n")
     return info
 
@@ -250,8 +269,7 @@ def answer_m3(item: Mapping, text: str, finish_reason: str | None, mode: str) ->
     }
 
 
-def score_m3(items: Sequence[Mapping], decs: Mapping, comps_by_seed: Mapping[int, Sequence[Mapping]],
-             mode: str) -> dict:  # fmt: skip
+def score_m3(items: Sequence[Mapping], comps_by_seed: Mapping[int, Sequence[Mapping]], mode: str) -> dict:
     """Skill and top-1 (SportD rule), men's and women's apart, seed means per item with 95% bootstrap CIs; the
     model's own per-decision ρ(p, ev) and ρ(p, v) (passes only, as the pilot) next to the truth."""
     by_id = {r["id"]: r for r in items}
@@ -262,21 +280,21 @@ def score_m3(items: Sequence[Mapping], decs: Mapping, comps_by_seed: Mapping[int
                 per.setdefault(c["id"], {})[seed] = answer_m3(by_id[c["id"]], c["text"], c.get("finish_reason"), mode)
     rows = []
     for u, by_seed in per.items():
-        t = decs[u].truth
-        evs = {a: o.ev for a, o in t.items()}
+        t = by_id[u]["truth"]
+        evs = {a: o["ev"] for a, o in t.items()}
         sc = [score_event(r["action"], evs) for r in by_seed.values()]
-        passes = [a for a in t if not t[a].is_shot and t[a].v_plus is not None]
+        passes = [a for a in t if not t[a]["is_shot"] and t[a]["v_plus"] is not None]
         acts = sorted(t)
         rho_pev = [
             st.spearman([r["p"][a] for a in acts], [r["ev"][a] for a in acts]) for r in by_seed.values() if r["p"]
         ]
         rho_pv = [st.spearman([r["p"][a] for a in passes], [r["v"][a] for a in passes])
                   for r in by_seed.values() if r["p"]]  # fmt: skip
-        rows.append({"uid": u, "gender": decs[u].gender, "skill": st.nanmean(s["skill"] for s in sc),
+        rows.append({"uid": u, "gender": by_id[u]["gender"], "skill": st.nanmean(s["skill"] for s in sc),
                      "top1": st.nanmean(s["top1"] for s in sc), "valid": st.nanmean(float(s["valid"]) for s in sc),
                      "rho_p_ev": st.nanmean(rho_pev), "rho_p_v": st.nanmean(rho_pv),
-                     "truth_rho_p_ev": st.spearman([t[a].p_succ for a in acts], [t[a].ev for a in acts]),
-                     "truth_rho_p_v": st.spearman([t[a].p_succ for a in passes], [t[a].v_plus for a in passes])})  # fmt: skip
+                     "truth_rho_p_ev": st.spearman([t[a]["p_succ"] for a in acts], [t[a]["ev"] for a in acts]),
+                     "truth_rho_p_v": st.spearman([t[a]["p_succ"] for a in passes], [t[a]["v_plus"] for a in passes])})  # fmt: skip
     out: dict = {"n": len(rows), "mode": mode, "seeds": sorted(comps_by_seed)}
     for part, sel in (("all", rows), ("men", [r for r in rows if r["gender"] == "men"]),
                       ("women", [r for r in rows if r["gender"] == "women"])):  # fmt: skip
@@ -287,18 +305,17 @@ def score_m3(items: Sequence[Mapping], decs: Mapping, comps_by_seed: Mapping[int
     return out
 
 
-def baselines(decs: Mapping, uids: Sequence[str]) -> dict:
-    """Always shoot (when offered) and the real player, SportD rule, on ``uids``."""
+def baselines(items: Sequence[Mapping]) -> dict:
+    """Always shoot (when offered) and the real player, SportD rule, on the M3 ``items``."""
     out = {}
-    for name, pick in (("always_shoot", lambda d: sdt.SHOOT if sdt.SHOOT in d.truth else None),
-                       ("real_player", lambda d: d.human)):  # fmt: skip
+    for name, pick in (("always_shoot", lambda d: SHOOT if SHOOT in d["truth"] else None),
+                       ("real_player", lambda d: d["human"])):  # fmt: skip
         sk, t1 = [], []
-        for u in uids:
-            d = decs[u]
+        for d in items:
             a = pick(d)
-            if a not in d.truth:
+            if a not in d["truth"]:
                 continue
-            s = score_event(a, {k: v.ev for k, v in d.truth.items()})
+            s = score_event(a, {k: v["ev"] for k, v in d["truth"].items()})
             sk.append(s["skill"])
             t1.append(s["top1"])
         out[name] = {"skill": st.boot_ci(sk), "top1": st.boot_ci(t1), "n": len(sk)}
@@ -325,7 +342,7 @@ def _to_dict(lst: list, key: str) -> dict[str, float]:
     return out
 
 
-def score_m4(items: Sequence[Mapping], decs: Mapping, comps_by_seed: Mapping[int, Sequence[Mapping]]) -> dict:
+def score_m4(items: Sequence[Mapping], comps_by_seed: Mapping[int, Sequence[Mapping]]) -> dict:
     """SportD ρ: per decision and seed, Spearman(q1 prob, q3 ev) over the actions in both (>= 3), the seed mean per
     decision, then the mean over decisions with a 95% bootstrap CI; ground truth ρ(p_succ, EV) on the same decisions."""
     by_id = {r["id"]: r for r in items}
@@ -340,6 +357,7 @@ def score_m4(items: Sequence[Mapping], decs: Mapping, comps_by_seed: Mapping[int
             ans.setdefault(it["uid"], {}).setdefault(seed, {})[it["question"]] = (
                 None if lst is None else _to_dict(lst, key)
             )
+    meta = {r["uid"]: r for r in items}
     model, truth, parsed = {}, {}, 0
     for u, by_seed in ans.items():
         rs = []
@@ -352,12 +370,14 @@ def score_m4(items: Sequence[Mapping], decs: Mapping, comps_by_seed: Mapping[int
             if len(acts) >= 3:
                 rs.append(st.spearman([pr[a] for a in acts], [ev[a] for a in acts]))
         model[u] = st.nanmean(rs)
-        t = decs[u].truth
+        t = meta[u]["truth"]
         acts = sorted(t)
-        truth[u] = st.spearman([t[a].p_succ for a in acts], [t[a].ev for a in acts]) if len(acts) >= 3 else math.nan
+        truth[u] = (
+            st.spearman([t[a]["p_succ"] for a in acts], [t[a]["ev"] for a in acts]) if len(acts) >= 3 else math.nan
+        )
     out = {"n_decisions": len(ans), "parsed_pairs": parsed}
-    for part, sel in (("all", list(model)), ("men", [u for u in model if decs[u].gender == "men"]),
-                      ("women", [u for u in model if decs[u].gender == "women"])):  # fmt: skip
+    for part, sel in (("all", list(model)), ("men", [u for u in model if meta[u]["gender"] == "men"]),
+                      ("women", [u for u in model if meta[u]["gender"] == "women"])):  # fmt: skip
         out[part] = {"rho": st.boot_ci([model[u] for u in sel]), "truth_rho": st.boot_ci([truth[u] for u in sel]),
                      "n_finite": int(sum(math.isfinite(model[u]) for u in sel))}  # fmt: skip
     out["in_band_-0.16_0.00"] = (
@@ -377,7 +397,7 @@ def pilot_check(pilot_dir: Path = PILOT, repo: Path = REPO, sb_dir: Path = SB_DI
     factored mode, on the pilot's own prompts and option maps; the point estimates must equal ``results.json``."""
     sel = json.loads((pilot_dir / "sportd40.json").read_text())
     uids = sel["men"] + sel["women"]
-    decs = sdt.load_decisions(repo, uids, sb_dir)
+    decs = _sdt().load_decisions(repo, uids, sb_dir)
     prompts_rows = [json.loads(x) for x in (pilot_dir / "prompts.jsonl").read_text().splitlines()]
     recs = {}
     for line in (pilot_dir / "raw_responses.jsonl").read_text().splitlines():
@@ -387,10 +407,12 @@ def pilot_check(pilot_dir: Path = PILOT, repo: Path = REPO, sb_dir: Path = SB_DI
     out = {}
     for cell, want in ref.items():
         model, kind = cell.split("/")
-        items = [{"id": p["uid"], "id_map": p["id_map"], "is_shot": []} for p in prompts_rows if p["prompt"] == kind]
+        items = [{"id": p["uid"], "id_map": p["id_map"], "is_shot": [], "gender": decs[p["uid"]].gender,
+                  "truth": truth_of(decs[p["uid"]]), "human": decs[p["uid"]].human}
+                 for p in prompts_rows if p["prompt"] == kind]  # fmt: skip
         comps = [{"id": u, "text": recs[(model, u, kind)]["raw"]["text"], "finish_reason": "stop"}
                  for u in uids if (model, u, kind) in recs]  # fmt: skip
-        got = score_m3(items, decs, {0: comps}, "factored")
+        got = score_m3(items, {0: comps}, "factored")
         mine = {"skill": got["all"]["skill"][0], "top1": got["all"]["top1"][0], "skill_men": got["men"]["skill"][0],
                 "skill_women": got["women"]["skill"][0], "rho_p_ev": got["all"]["rho_p_ev"][0],
                 "rho_p_v": got["all"]["rho_p_v"][0]}  # fmt: skip
@@ -399,7 +421,8 @@ def pilot_check(pilot_dir: Path = PILOT, repo: Path = REPO, sb_dir: Path = SB_DI
                   "rho_p_v": want["rho_p_v_mean_per_item"][0]}  # fmt: skip
         out[cell] = {"ours": mine, "results_json": theirs,
                      "max_abs_diff": max(abs(mine[k] - theirs[k]) for k in mine)}  # fmt: skip
-    out["baselines_ours"] = {k: {m: v[m][0] for m in ("skill", "top1")} for k, v in baselines(decs, uids).items()}
+    m3_items = [{"truth": truth_of(decs[u]), "human": decs[u].human} for u in uids]
+    out["baselines_ours"] = {k: {m: v[m][0] for m in ("skill", "top1")} for k, v in baselines(m3_items).items()}
     return out
 
 
@@ -433,19 +456,18 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "pilot-check":
         res = pilot_check()
     else:
-        decs, _, _ = load_all(args.repo, args.statsbomb)
         res = {}
         for name in ("m3", "m3_subset"):
             comps = _read_comps(args.completions, name)
             if comps:
                 items = [json.loads(x) for x in (args.items / f"{name}.jsonl").read_text().splitlines()]
-                res[name] = score_m3(items, decs, comps, args.mode)
-                res[name]["baselines"] = baselines(decs, [r["id"] for r in items])
+                res[name] = score_m3(items, comps, args.mode)
+                res[name]["baselines"] = baselines(items)
         for name in ("m4", "m4_subset"):
             comps = _read_comps(args.completions, name)
             if comps:
                 items = [json.loads(x) for x in (args.items / f"{name}.jsonl").read_text().splitlines()]
-                res[name] = score_m4(items, decs, comps)
+                res[name] = score_m4(items, comps)
         args.out.write_text(json.dumps(res, indent=1, default=float) + "\n")
     brief = {k: v for k, v in res.items() if k != "per_item"} if isinstance(res, dict) else res
     sys.stdout.write(json.dumps(brief, indent=1, default=float, ensure_ascii=False)[:20000] + "\n")
