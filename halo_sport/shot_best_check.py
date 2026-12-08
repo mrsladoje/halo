@@ -70,6 +70,8 @@ DEFAULT_DECISIONS = 1500
 DEFAULT_SEED = 0
 HACK_TEST = "tests/cpu/test_reward_hacks.py::test_always_shoot_earns_no_choice_credit"
 RECORD = "shot_best.json"
+# A row the written-row verifier raises on (it cannot recompute its tags): dropped and counted, never kept.
+VERIFIER_ERROR = "verifier_error"
 FORBIDDEN = set(td.SC_DEVELOPMENT) | {"2010085", "2011166", "2013725", "2015213", "2016236", "2017461"}
 MONOTONE_RULE = (
     f"bands {list(BANDS)}; a band with >= {MIN_BAND_N} decisions is tested; >= {MIN_TESTED_BANDS} tested bands; "
@@ -220,8 +222,11 @@ def _job(args) -> dict:
     reason = gd.drop_reason(d)
     if reason is None:
         row = gd.render_row(d, LAYOUTS[seed % len(LAYOUTS)], seed)
-        if tag_verifier.verify_written(row["prompt"], row["target"]):
-            reason = gd.VERIFIER
+        try:
+            if tag_verifier.verify_written(row["prompt"], row["target"]):
+                reason = gd.VERIFIER
+        except ValueError as e:  # the verifier cannot recompute the row: the generator writes no such row
+            reason, out["verifier_error"] = VERIFIER_ERROR, str(e)
     best = int(np.argmax([k.ev for k in d.keys]))
     return out | {
         "offered": any(k.is_shot for k in d.keys),

@@ -177,3 +177,10 @@ def test_a_job_out_of_range_is_not_labelled_and_a_kept_one_reads_the_generator(m
     assert got["best"] == 1
     monkeypatch.setattr(sb.tag_verifier, "verify_written", lambda p, t: ["mismatch"])
     assert sb._job((m, 7))["dropped"] == sb.gd.VERIFIER
+
+    def broken(p, t):
+        raise ValueError("8 launches match the engine's label")
+
+    monkeypatch.setattr(sb.tag_verifier, "verify_written", broken)
+    got = sb._job((m, 7))
+    assert got["dropped"] == sb.VERIFIER_ERROR and "8 launches" in got["verifier_error"]
