@@ -20,6 +20,7 @@ import itertools
 import json
 import sys
 import time
+import xml.etree.ElementTree as ET
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -43,7 +44,7 @@ from halo_sport.event_trees import (
     race_claims,
     race_share,
 )
-from halo_sport.fit_event_trees import first_touch, idsse_shots, is_kept, kick_row, touch_threshold
+from halo_sport.fit_event_trees import IDSSE_FIRST_FRAME, first_touch, idsse_shots, is_kept, kick_row, touch_threshold
 from halo_sport.kscev import (
     GOAL_Y,
     GRAVITY,
@@ -245,7 +246,10 @@ class FailedShot:
     """A real shot without a goal and what followed it. ``branch``: ``blocked`` (first contact an outfield
     defender), ``saved`` (the keeper) or ``missed`` (no defender contact). ``held``: the keeper's possession starts
     at once. ``corner``: the shot or its deflection went out for a corner. ``attacker_recovery``: after a block or
-    a parry that stayed in play, the attackers had the next possession; ``rebound_goal``: they then scored."""
+    a parry that stayed in play, the attackers had the next possession; ``rebound_goal``: they then scored.
+    ``deflected_goal``: a goal after a defender's or the keeper's touch (``deflected_goals``), the event the trees
+    give to a loose ball that crosses the goal line in the mouth (``goal_for``); its branch is ``blocked`` (an
+    outfield defender's touch) or ``saved`` (the keeper's), and it takes no recovery."""
 
     match_id: str
     frame: int
@@ -259,6 +263,25 @@ class FailedShot:
     corner: bool
     attacker_recovery: bool | None
     rebound_goal: bool | None
+    deflected_goal: bool = False
+
+
+def deflected_goals(match_id: str) -> dict[int, str]:
+    """The IDSSE goals scored after a defending touch, by tracking row of the shot event (as ``idsse_shots``): a
+    ``SuccessfulShot`` with ``DeflectionPlayer`` (an outfield defender touched it: ``blocked``) or ``DeflectionKeeper``
+    (the keeper touched it: ``saved``). The other goals beat every defender and take no failure tree."""
+    out = {}
+    root = ET.parse(next(td.IDSSE.glob(f"DFL_03_02_*{match_id}.xml"))).getroot()
+    for ev in root.iter("Event"):
+        shot, frame = ev.find("ShotAtGoal"), ev.get("CalculatedFrame")
+        goal = shot.find("SuccessfulShot") if shot is not None else None
+        if goal is None or frame is None:
+            continue
+        if goal.get("DeflectionPlayer"):
+            out[int(frame) - IDSSE_FIRST_FRAME] = "blocked"
+        elif goal.get("DeflectionKeeper"):
+            out[int(frame) - IDSSE_FIRST_FRAME] = "saved"
+    return out
 
 
 def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[float, float]] | None:
@@ -336,7 +359,8 @@ def _recovery(
 
 
 def failed_shots(match_id: str, track: td.Tracking) -> list[FailedShot]:
-    """Every IDSSE shot without a goal. The branch comes from the tags (``BlockedShot``, ``SavedShot`` and its
+    """Every IDSSE shot that takes the failure tree: the shots without a goal, and the goals after a defending touch
+    (``deflected_goals``). The branch comes from the tags (``BlockedShot``, ``SavedShot`` and its
     ``SaveResult``, else missed); the shot frame from ``CalculatedFrame``, since the event clock runs late. After a
     block or a parry, the tracking gives who reaches the ball first while it is alive; the first restart event gives
     a corner, and a goal event of the attackers before the next restart within ``REBOUND_GOAL_S`` a rebound goal."""
@@ -344,9 +368,12 @@ def failed_shots(match_id: str, track: td.Tracking) -> list[FailedShot]:
     clock = idsse_clock(match_id, track)
     events = idsse_events(match_id, track, clock)
     col = column_of(track)
+    deflected = deflected_goals(match_id)
     out = []
     for shot in idsse_shots(match_id):
-        if shot.shooter not in col or shot.result in ("SuccessfulShot", "OtherShot"):
+        if shot.shooter not in col or shot.result == "OtherShot":
+            continue
+        if shot.result == "SuccessfulShot" and shot.row not in deflected:
             continue
         shooter = col[shot.shooter]
         row = kick_row(track, shot.row, KICK_SEARCH_S)
@@ -355,9 +382,10 @@ def failed_shots(match_id: str, track: td.Tracking) -> list[FailedShot]:
         if aim is None:
             continue
         team = int(track.team[shooter])
-        branch = {"BlockedShot": "blocked", "SavedShot": "saved"}.get(shot.result, "missed")
-        held = shot.save_result == "held" if branch == "saved" else None
-        rebound = branch == "blocked" or (branch == "saved" and not held)
+        goal_after_touch = shot.result == "SuccessfulShot"
+        branch = deflected.get(shot.row) or {"BlockedShot": "blocked", "SavedShot": "saved"}.get(shot.result, "missed")
+        held = (shot.save_result == "held" and not goal_after_touch) if branch == "saved" else None
+        rebound = not goal_after_touch and (branch == "blocked" or (branch == "saved" and not held))
         recovery, goal = None, None
         if rebound and shot.other in col:
             contact = _contact_frame(track, row, col[shot.other])
@@ -389,9 +417,14 @@ def failed_shots(match_id: str, track: td.Tracking) -> list[FailedShot]:
                 branch,
                 held,
                 bool((np.linalg.norm(xy[mates] - (PITCH_X, GOAL_Y), axis=1) <= NEAR_GOAL_M).any()),
-                restart is not None and restart.tags[0] == "CornerKick" and restart.team == team and not recovery,
+                not goal_after_touch
+                and restart is not None
+                and restart.tags[0] == "CornerKick"
+                and restart.team == team
+                and not recovery,
                 recovery,
                 goal,
+                goal_after_touch,
             )
         )
     return out
@@ -467,11 +500,12 @@ def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
 
 
 def shot_shares(tree: ShotTree) -> dict[str, float | None]:
-    """Simulated shares of one shot: a corner among all failures; per rebound branch (``blocked``, ``parried``) the
-    attackers' recovery and the rebound goal rate among their recoveries; ``branch_<name>``, each branch's share of
-    the failures (a diagnostic)."""
+    """Simulated shares of one shot: a corner among all failures; a goal after a defending touch (a loose ball into
+    the mouth, ``goal_for``) among all failures; per rebound branch (``blocked``, ``parried``) the attackers' recovery
+    and the rebound goal rate among their recoveries; ``branch_<name>``, each branch's share of the failures (a
+    diagnostic)."""
     total = sum(m for _, m, _ in tree.settled) + sum(m for *_, m in tree.loose)
-    corner = 0.0
+    corner = goal = 0.0
     out: dict[str, float | None] = {}
     for name, mass, _ in tree.settled:
         out[f"branch_{name}"] = mass / total if total > MIN_BRANCH else None
@@ -480,10 +514,12 @@ def shot_shares(tree: ShotTree) -> dict[str, float | None]:
         race = tree.race.rows(lo, hi)
         us, them, c, _ = _race_split(race)
         corner += c
+        goal += float(race.exit_mass[race.exit_line == "goal_for"].sum())
         if name in ("blocked", "parried") and mass > MIN_BRANCH and us + them > MIN_BRANCH:
             out[f"recovery_{name}"] = us / (us + them)
             out[f"rebound_goal_{name}"] = float(race.p_us @ race.shot_p) / us if us > MIN_BRANCH else None
     out["corner_after_shot"] = corner / total if total > MIN_BRANCH else None
+    out["goal_deflection"] = goal / total if total > MIN_BRANCH else None
     return out
 
 
@@ -541,7 +577,10 @@ SHOT_SHARES = (
     "attacker_recovery_save_far",
     "corner_after_shot",
     "rebound_goal",
+    "goal_deflection",
 )
+# The shot shares a refit of the contact constants scores: the rebound goal rate reads the engine's shot P, not them.
+SHOT_REFIT_SHARES = tuple(name for name in SHOT_SHARES if name != "rebound_goal")
 # The contact constants each refit searches (PRD §6.1: a share outside its CI refits the contact constants).
 PASS_GRID = {
     "leg_restitution": (0.2, 0.4, 0.6, 0.8),
@@ -623,6 +662,10 @@ def summarize(passes: list[tuple[dict, dict]], shots: list[tuple[dict, dict]]) -
     for real, sim in shots:
         if sim.get("corner_after_shot") is not None:
             pick["corner_after_shot"].append((real["corner"], sim["corner_after_shot"], real["match_id"]))
+        if sim.get("goal_deflection") is not None:
+            pick["goal_deflection"].append(
+                (real.get("deflected_goal", False), sim["goal_deflection"], real["match_id"])
+            )
         if real["attacker_recovery"] is None:
             continue
         tree_branch = "blocked" if real["branch"] == "blocked" else "parried"
@@ -694,7 +737,7 @@ def refit(pass_spec: str | None, shot_spec: str | None, workers: int) -> tuple[d
     report: dict = {}
     for kind, grid, tcs, names in (
         ("pass", PASS_GRID, pass_tcs, PASS_SHARES[1:]),
-        ("shot", SHOT_GRID, shot_tcs, SHOT_SHARES[:-1]),
+        ("shot", SHOT_GRID, shot_tcs, SHOT_REFIT_SHARES),
     ):
         scores = []
         for i, tc in enumerate(tcs):

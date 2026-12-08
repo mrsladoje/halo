@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from halo_sport import event_shares as es
 from halo_sport import gate1a_bars as bars
 from halo_sport import gate1a_movement as g
 from halo_sport import generate_dataset as gd
@@ -16,9 +17,20 @@ from halo_sport import options as opts
 from halo_sport import tracking_data as td
 from halo_sport.calibration import auc
 from halo_sport.event_shares import PASS_SHARES, SHOT_SHARES
-from halo_sport.event_trees import TreeConstants
+from halo_sport.event_trees import LooseBalls, ShotTree, TreeConstants, loose_ball_race
 from halo_sport.fit_value_shape import load_value_shape
-from halo_sport.kscev import PITCH_X, PITCH_Y, Engine, EngineConstants, Scene, Team, under_pressure, with_constants
+from halo_sport.kscev import (
+    GOAL_Y,
+    PITCH_X,
+    PITCH_Y,
+    Engine,
+    EngineConstants,
+    Scene,
+    Team,
+    under_pressure,
+    with_constants,
+)
+from halo_sport.scene_future import FrameFuture
 from halo_sport.validation_stats import auc_gain, paired_bootstrap, safe_auc, wilson
 
 FPS = 10.0
@@ -360,6 +372,53 @@ def test_check_5_needs_every_match_and_the_ci_its_counts_give():
     assert g.decide_event_shares(one_match, SHARE_MATCHES)[0] == g.INVALID
     wide = {**good, "rebound_goal": _share(0.62, 60, 100, [0.0, 1.0])}
     assert g.decide_event_shares(wide, SHARE_MATCHES)[0] == g.INVALID  # not the CI of its counts
+
+
+def test_check_5_requires_the_goal_by_deflection_share():
+    assert "goal_deflection" in g.REQUIRED_EVENT_SHARES
+    good = {name: _share(0.62, 60, 100) for name in g.REQUIRED_EVENT_SHARES}
+    without = {k: v for k, v in good.items() if k != "goal_deflection"}
+    assert g.decide_event_shares(without, SHARE_MATCHES)[0] == g.INVALID
+    # The refit scores every shot share the contact constants move, the goal by deflection too.
+    assert tuple(n for n in SHOT_SHARES if n != "rebound_goal") == es.SHOT_REFIT_SHARES
+    assert "goal_deflection" in es.SHOT_REFIT_SHARES
+
+
+def test_a_block_into_the_mouth_is_a_goal_by_deflection_share():
+    scene = Scene(Team.build([(90.0, 34.0), (60.0, 10.0)]), Team.build([(30.0, 60.0), (95.0, 10.0)], gk=1), 0)
+    pos = np.stack([np.linspace(100.0, 108.0, 17), np.full(17, GOAL_Y), np.full(17, 1.0)], -1)[None]
+    balls = LooseBalls(pos, 0.5 + np.arange(17)[None] * 0.1, np.array([0.5]), np.array([0.25]), np.array([False]),
+                       [None])  # fmt: skip
+    race = loose_ball_race(FrameFuture(scene), balls, EngineConstants())
+    got = es.shot_shares(ShotTree([("wide", 0.75, 0.0)], [("blocked", 0, 1, 0.25)], race))
+    assert got["goal_deflection"] == pytest.approx(0.25, abs=1e-3)  # nobody reaches it before it crosses the line
+    assert got["corner_after_shot"] == pytest.approx(0.0, abs=1e-3)
+    assert es.shot_shares(ShotTree([("wide", 1.0, 0.0)], [], None))["goal_deflection"] == 0.0
+
+
+def test_summarize_counts_a_goal_after_a_touch_among_all_failed_shots():
+    def shot(match, deflected, corner=False):
+        real = {"match_id": match, "branch": "blocked", "near": True, "corner": corner, "attacker_recovery": None,
+                "rebound_goal": None, "deflected_goal": deflected}  # fmt: skip
+        return real, {"corner_after_shot": 0.1, "goal_deflection": 0.05}
+
+    s = es.summarize([], [shot("a", True), shot("a", False, True), shot("b", False), shot("b", False)])
+    assert (s["goal_deflection"]["measured_k"], s["goal_deflection"]["measured_n"]) == (1, 4)
+    assert s["goal_deflection"]["simulated"] == pytest.approx(0.05)
+    assert s["goal_deflection"]["by_match"] == {"a": [1, 2], "b": [0, 2]}
+    assert (s["corner_after_shot"]["measured_k"], s["corner_after_shot"]["measured_n"]) == (1, 4)
+
+
+def test_deflected_goals_read_the_idsse_deflection_attributes(tmp_path, monkeypatch):
+    xml = """<PutDataRequest>
+      <Event CalculatedFrame="10100"><ShotAtGoal Player="p1"><SuccessfulShot DeflectionPlayer="d1"/></ShotAtGoal></Event>
+      <Event CalculatedFrame="10200"><ShotAtGoal Player="p1"><SuccessfulShot DeflectionKeeper="k1"/></ShotAtGoal></Event>
+      <Event CalculatedFrame="10300"><ShotAtGoal Player="p1"><SuccessfulShot GoalZone="5"/></ShotAtGoal></Event>
+      <Event CalculatedFrame="10400"><ShotAtGoal Player="p1"><BlockedShot Player="d1"/></ShotAtGoal></Event>
+    </PutDataRequest>"""
+    (tmp_path / "DFL_03_02_events_raw_X.xml").write_text(xml)
+    monkeypatch.setattr(es.td, "IDSSE", tmp_path)
+    assert es.deflected_goals("X") == {100: "blocked", 200: "saved"}
 
 
 def test_check_7_refuses_missing_responses_matches_and_ratings(tmp_path, monkeypatch):

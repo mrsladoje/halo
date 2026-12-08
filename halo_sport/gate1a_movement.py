@@ -856,6 +856,7 @@ REQUIRED_EVENT_SHARES = (
     "attacker_recovery_save_far",
     "corner_after_shot",
     "rebound_goal",
+    "goal_deflection",
 )
 
 
