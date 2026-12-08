@@ -123,6 +123,44 @@ def test_shot_aim_reads_the_launch_before_a_vertical_deflection():
     assert z == pytest.approx(0.3 + 3.0 * 0.5 - 4.905 * 0.25, abs=0.15)
 
 
+def _rolled_shot(roll: int, n: int = 40) -> np.ndarray:
+    """A ball rolling at 1 m/s along -y for ``roll`` frames, then struck from there at 20 m/s along +x and 2 m/s along
+    +y, rising at 3 m/s."""
+    ball = np.zeros((n, 3))
+    ball[: roll + 1] = np.stack([np.full(roll + 1, 85.0), 30.0 - np.arange(roll + 1) / FPS, np.zeros(roll + 1)], -1)
+    t = np.arange(n - roll) / FPS
+    x0, y0 = ball[roll, :2]
+    ball[roll:] = np.stack([x0 + 20.0 * t, y0 + 2.0 * t, 3.0 * t - 4.905 * t**2], -1)
+    return ball
+
+
+@pytest.mark.parametrize("roll", [1, 2, 3])
+def test_shot_aim_reads_the_launch_from_the_strike_not_the_roll_before_it(roll):
+    """The kick frame lies a few frames before the strike: the launch is read from the strike on, so the slow roll
+    before it neither turns the launch nor loses the shot."""
+    ball = _rolled_shot(roll)
+    tr = _track(ball, np.full((len(ball), 3, 2), 50.0))
+    aim = es.shot_aim(tr, 0, 1)
+    assert aim is not None
+    speed, (y, z) = aim
+    y0 = ball[roll, 1]
+    t_line = (PITCH_X - 85.0) / 20.0
+    assert y == pytest.approx(y0 + 2.0 * t_line, abs=0.1)
+    assert z == pytest.approx(np.clip(3.0 * t_line - 4.905 * t_line**2, 0.05, 4.0), abs=0.15)
+    assert speed == pytest.approx(np.sqrt(20.0**2 + 2.0**2 + 3.0**2), rel=0.05)
+
+
+def test_shot_aim_reads_past_one_jump_in_the_tracking():
+    """One step of the struck ball jumps 1.5 m sideways (a tracking glitch) and the next comes back: the launch is
+    read from the flight around it, not from the glitch."""
+    ball = _rolled_shot(2)
+    ball[4, 1] += 1.5
+    tr = _track(ball, np.full((len(ball), 3, 2), 50.0))
+    speed, (y, _) = es.shot_aim(tr, 0, 1)
+    assert y == pytest.approx(ball[2, 1] + 2.0 * (PITCH_X - 85.0) / 20.0, abs=0.3)
+    assert speed == pytest.approx(np.sqrt(20.0**2 + 2.0**2 + 3.0**2), rel=0.1)
+
+
 def test_a_share_with_no_real_event_is_reported_unavailable():
     """A branch no real event takes (no rebound goal among the recoveries, say) has no simulated mean or interval;
     the log says so instead of failing."""

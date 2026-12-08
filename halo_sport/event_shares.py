@@ -82,6 +82,11 @@ POWER_SPEED = 25.0
 # A step whose horizontal velocity differs from the first step's by more than this share of its speed is a contact:
 # a shot's launch is read before it.
 LAUNCH_TURN = 0.5
+# The strike lies within this many steps after the kick frame; a step at least KICK_JUMP m/s and KICK_RATIO times
+# faster than the first is the strike, and the steps before it the roll (a deflection of the struck ball is neither).
+STRIKE_STEPS = 4
+KICK_JUMP = 5.0
+KICK_RATIO = 1.5
 OUT_OF_PLAY = frozenset(
     ("throw_in_for", "throw_in_against", "corner_for", "corner_against", "goal_kick_for", "goal_kick_against")
 )
@@ -286,19 +291,38 @@ def deflected_goals(match_id: str) -> dict[int, str]:
 
 def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[float, float]] | None:
     """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its flight under gravity over at most
-    its first 0.3 s, read before the first step that turns the ball in 3D after gravity (``LAUNCH_TURN``): a block
-    or a vertical deflection 0.08 s after the kick leaves the launch, not the rebound. ``None`` when the ball does
-    not move towards the goal."""
+    its first 0.3 s after the kick frame ``frame``.
+
+    The kick frame can lie a few frames before the strike (``fit_event_trees.kick_row`` reads a rise over 3 frames),
+    so the launch starts at the first of the first ``STRIKE_STEPS`` steps at least ``KICK_JUMP`` faster than the first
+    step and ``KICK_RATIO`` times it (the roll before the strike), else at the first step. The launch is the run of steps from there within
+    ``LAUNCH_TURN`` of the median of its first three steps (gravity removed, in 3D), so one tracking jump does not set
+    it, and it ends at the first step that turns the ball: a block or a vertical deflection 0.08 s after the strike
+    leaves the launch, not the rebound. ``None`` when the ball does not move towards the goal."""
     end = min(frame + max(1, round(0.3 * track.fps)), len(track.ball) - 1)
     step = np.diff(track.ball[frame : end + 1].astype(float), axis=0)
     if not len(step) or not np.isfinite(step[0]).all():
         return None
     # In free flight each step falls GRAVITY dt^2 further than the one before; what remains is a contact.
     step[:, 2] += GRAVITY * np.arange(len(step)) / track.fps**2
-    turned = ~np.isfinite(step).all(axis=1) | (
-        np.linalg.norm(step - step[0], axis=1) > LAUNCH_TURN * np.linalg.norm(step[0])
-    )
-    later = frame + (int(np.argmax(turned)) if turned.any() else len(step))
+    speed = np.linalg.norm(step, axis=1) * track.fps
+    jump = np.flatnonzero(speed[:STRIKE_STEPS] >= max(speed[0] + KICK_JUMP, KICK_RATIO * speed[0]))
+    start = int(jump[0]) if len(jump) else 0
+    head = step[start : start + 3]
+    head = head[np.isfinite(head).all(axis=1)]
+    if not len(head):
+        return None
+    ref = np.median(head, axis=0)
+    ok = np.isfinite(step).all(axis=1) & (np.linalg.norm(step - ref, axis=1) <= LAUNCH_TURN * np.linalg.norm(ref))
+    ok[:start] = False
+    first = np.flatnonzero(ok[: start + 3])
+    if not len(first):
+        return None
+    s0 = int(first[0])
+    turned = np.flatnonzero(~ok[s0:])
+    stop = s0 + (int(turned[0]) if len(turned) else len(step) - s0)
+    later = frame + stop
+    frame = frame + s0
     if track.period[later] != track.period[frame] or np.isnan(track.ball[[frame, later]]).any():
         return None
     a, b = track.ball[frame].astype(float), track.ball[later].astype(float)
