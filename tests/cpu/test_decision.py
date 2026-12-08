@@ -1,11 +1,12 @@
 """Perception, answer key, prompt and mirror of PRD §6.2."""
 
 import re
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
 
+from halo_sport.causal_tags import perceived_scene
 from halo_sport.decision import (
     ATTACKERS,
     LAYOUTS,
@@ -25,6 +26,7 @@ from halo_sport.decision import (
 )
 from halo_sport.kscev import Engine, EngineConstants, Option, OptionLabel
 from halo_sport.movement import MovementModel, PassFutures
+from halo_sport.options import decision_options
 from halo_sport.reward import OptionTruth, engine_answer, score
 
 
@@ -123,6 +125,36 @@ def test_no_hidden_fact_leakage():
     hidden_prompt = _prompt(frame, consts=hidden)
     assert "? ?" in hidden_prompt
     assert hidden_prompt == _prompt(faster, consts=hidden)
+
+    # The generated options and every answer-key field must not read a hidden fact either (Codex round 2: a key that
+    # read every hidden speed moved P by 0.073 with the prompt unchanged, and the prompt-only checks above passed).
+    engine = Engine()
+
+    def observed(f: Frame, consts: PerceptionConstants | None = None) -> tuple:
+        rng = np.random.default_rng(11)
+        perception = perceive(f, rng, consts)
+        options, _ = decision_options(perceived_scene(perception), "synthetic", 42)
+        keys = answer_key(perception, options, engine, rng, consts)
+        return render_prompt(perception, OPTIONS, rng)[0], options, [asdict(k) for k in keys]
+
+    # Every unperceived player (behind the passer, not remembered) at a new position and velocity.
+    seen = {(p.team, p.index) for p in perceive(forgotten, np.random.default_rng(11)).players}
+    hidden_att = [i for i in range(1, 8) if (ATTACKERS, i) not in seen]
+    hidden_def = [i for i in range(7) if ("defenders", i) not in seen]
+    assert hidden_att and hidden_def
+    att_pos, def_pos = forgotten.att_pos.copy(), forgotten.def_pos.copy()
+    att_v, def_v = forgotten.att_vel.copy(), forgotten.def_vel.copy()
+    att_pos[hidden_att] += (-4.0, 3.0)
+    def_pos[hidden_def] += (-4.0, -3.0)
+    att_v[hidden_att] = (-3.0, 1.0)
+    def_v[hidden_def] = (5.0, -2.0)
+    elsewhere = replace(forgotten, att_pos=att_pos, def_pos=def_pos, att_vel=att_v, def_vel=def_v)
+    assert observed(forgotten) == observed(elsewhere)
+
+    # With every speed hidden: every true velocity, the passer's own speed included (same direction, same view).
+    hidden_vel = faster.att_vel.copy()
+    hidden_vel[0] *= 1.8
+    assert observed(frame, hidden) == observed(replace(faster, att_vel=hidden_vel), hidden)
 
 
 def test_stated_radii_are_honest():
