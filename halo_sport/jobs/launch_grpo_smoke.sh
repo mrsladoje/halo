@@ -81,7 +81,7 @@ assert sealed and api.file_exists('$SFT_REPO', '_verified.json', revision=sealed
 print(sealed[0].commit_id)")
     [ "${SFT_REV:0:8}" = "$SFT_REV_EXPECTED" ] || { echo "sealed revision $SFT_REV is not $SFT_REV_EXPECTED" >&2; exit 1; }
     TRAIN_WALL=$(( WALL + 3 ))
-    TRAINER_TIMEOUT=$(( TRAIN_WALL + 20 ))  # + SFT download and merge, up to 15 min of server wait
+    TRAINER_TIMEOUT=$(( TRAIN_WALL + 15 ))  # + SFT download and merge, up to 10 min of server wait
     SERVER_TIMEOUT=$(( TRAINER_TIMEOUT + 3 ))
     echo "estimate smoke $RUN: ~8 min setup + ${TRAIN_WALL} min training wall + ~2 min end, 2x H200 ~" \
       "\$$(calc "2 * (8 + $TRAIN_WALL + 2) / 60 * $PRICE_H200"); timeouts ${TRAINER_TIMEOUT}m + ${SERVER_TIMEOUT}m cap it at" \
@@ -97,10 +97,12 @@ print(sealed[0].commit_id)")
     run_job "smoke-grpo-$RUN" --flavor h200 --timeout "${TRAINER_TIMEOUT}m" --label "smoke=$RUN" --network-group "$GROUP" \
       --secrets HF_TOKEN -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
       -e DIST_NCCL_TIMEOUT_MINUTES=60 \
-      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/jinja-templates:ro" \
+      -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
         test -f /data/grpo.jsonl || { echo 'data not mounted at /data' >&2; exit 97; }
+        sha256sum /workspace/jinja-templates/gemma4/gemma4-reasoning-effort.jinja  # the file the server serves
         R=/tmp/run; mkdir -p \$R $OUT; sha256sum /data/grpo.jsonl
         python -m halo_sport.jobs.grpo_smoke config --run $RUN ${EXTRA_JSON:+--extra '$EXTRA_JSON'} --out \$R/cfg.yaml
         python -c \"import json; from huggingface_hub import hf_hub_download as d, snapshot_download as s; m=json.load(open(d('$SFT_REPO', '_verified.json', revision='$SFT_REV'))); print('SEALED', json.dumps(m)[:300]); a=m['adapter']; print(s('$SFT_REPO', revision='$SFT_REV', local_dir='/tmp/run/sft-repo', allow_patterns=[a + '/*'])); open('/tmp/run/adapter_path','w').write('/tmp/run/sft-repo/' + a)\"
@@ -108,8 +110,8 @@ print(sealed[0].commit_id)")
         python scripts/after_training/merge_peft_adapters.py --adapter_dir \$ADAPTER --output_dir \$R/sft-merged --device_map auto
         test -f \$R/sft-merged/config.json || { echo 'merge of base + SFT adapter failed' >&2; exit 1; }
         URL=http://\${HF_NETWORK_GROUP_PREFIX}vllm:8000
-        for i in \$(seq 90); do curl -sf \$URL/health >/dev/null && break; sleep 10; done
-        curl -sf \$URL/health >/dev/null || { echo 'server not healthy after 15 min' >&2; hf jobs cancel $SERVER_ID || true; exit 1; }
+        for i in \$(seq 60); do curl -sf \$URL/health >/dev/null && break; sleep 10; done
+        curl -sf \$URL/health >/dev/null || { echo 'server not healthy after 10 min' >&2; hf jobs cancel $SERVER_ID || true; exit 1; }
         echo SMOKE_TRAIN_START \$(date +%s)
         RC=0
         timeout -s INT -k 60 ${TRAIN_WALL}m torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py \$R/cfg.yaml \
