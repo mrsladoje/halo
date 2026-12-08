@@ -284,3 +284,24 @@ def test_a_goalkeeper_passer_is_marked_on_the_you_line_in_every_layout():
         assert you_a == you_b + " GK"
         assert len(you_b.split()) == 5 and len(you_a.split()) == 6
 
+
+def test_a_remembered_players_current_velocity_lies_inside_the_stated_radius():
+    """Scan velocity +6 m/s, current velocity -1.5 m/s: the stated radius (and so the hidden-state sampler, which draws
+    inside it) must cover the current velocity; the old fixed 2 m/s radius missed 312/1,258 calibration cases."""
+    frame = _frame()
+    past_vel = np.tile([[6.0, 0.0]], (8, 1))
+    remembered = replace(frame, past_att_vel=past_vel, past_def_vel=-past_vel[:7], past_age=1.5)
+    att_vel = np.tile([[-1.5, 0.0]], (8, 1))
+    att_vel[frame.passer] = frame.att_vel[frame.passer]
+    turned = replace(remembered, att_vel=att_vel, def_vel=np.tile([[1.5, 0.0]], (7, 1)))
+    seen = 0
+    for seed in range(5):
+        for p in perceive(turned, np.random.default_rng(seed)).players:
+            if p.age_s == 0:
+                continue
+            seen += 1
+            now = (turned.att_vel if p.team == ATTACKERS else turned.def_vel)[p.index]
+            assert np.hypot(now[0] - p.vx, now[1] - p.vy) <= p.vel_err
+            assert p.vel_err == pytest.approx(np.hypot(p.vx, p.vy) + PerceptionConstants().memory_top_speed)
+    assert seen
+

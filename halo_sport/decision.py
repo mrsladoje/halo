@@ -39,7 +39,6 @@ class PerceptionConstants:
     vel_err_peripheral_edge: float = 2.0
     memory_age: tuple[float, float] = (1.0, 2.0)
     memory_top_speed: float = 8.0
-    memory_vel_err: float = 2.0
     still_speed: float = 1.0
     hidden_speed_share: float = 0.15
     hidden_speed_sigma: float = 2.5
@@ -215,7 +214,6 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
                 # The radius is the farthest he can have run since the scan at top speed, so it is honest by
                 # physics; the shown position is the scan itself and never looks at where he is now.
                 p_err = age * consts.memory_top_speed
-                v_err = consts.memory_vel_err
                 shown_pos = np.asarray(past[i], float)
                 if not np.isfinite(shown_pos).all():
                     continue
@@ -223,6 +221,10 @@ def perceive(frame: Frame, rng: np.random.Generator, consts: PerceptionConstants
                 # still prior inside the stated radius.
                 scan_vel = None if past_vel is None else np.asarray(past_vel[i], float)
                 shown_vel = scan_vel if scan_vel is not None and np.isfinite(scan_vel).all() else np.zeros(2)
+                # His speed now is at most top speed, so his velocity now is within |shown| + top speed of the shown
+                # one: honest by physics like the position radius, read from the shown numbers only, rounded up.
+                shown_speed = math.hypot(round(float(shown_vel[0]), 1), round(float(shown_vel[1]), 1))
+                v_err = math.ceil((shown_speed + consts.memory_top_speed) * 10 - 1e-9) / 10
             seen.append(
                 SeenPlayer(
                     team,
