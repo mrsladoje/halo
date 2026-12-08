@@ -33,6 +33,7 @@ from halo_sport.ball_events import column_of, idsse_clock, idsse_events
 from halo_sport.calibration import GROUND_TYPES, HIGH_TYPES, match_folds, usable
 from halo_sport.contacts import deflected_paths
 from halo_sport.event_trees import (
+    DEFENDING_TOUCH,
     FITTED,
     EventTrees,
     LooseBallRace,
@@ -79,8 +80,8 @@ CONTACT_ACTION_S = 1.0
 REBOUND_GOAL_S = 10.0
 # A real shot leaves at this speed or faster: the power shot type.
 POWER_SPEED = 25.0
-# A step whose horizontal velocity differs from the first step's by more than this share of its speed is a contact:
-# a shot's launch is read before it.
+# A step whose velocity differs from the launch's by more than this share of its speed, or whose unit direction
+# differs from the step before by more than this, can be a contact: a shot's launch is read before it.
 LAUNCH_TURN = 0.5
 # The strike lies within this many steps after the kick frame; a step at least KICK_JUMP m/s and KICK_RATIO times
 # faster than the first is the strike, and the steps before it the roll (a deflection of the struck ball is neither).
@@ -289,16 +290,41 @@ def deflected_goals(match_id: str) -> dict[int, str]:
     return out
 
 
+def _turns(step: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per step: whether its unit direction differs from the step before by more than ``LAUNCH_TURN`` (``turn``), and
+    whether the step after it keeps its direction within ``LAUNCH_TURN`` (``keeps``; false on the last step)."""
+    norm = np.linalg.norm(step, axis=1)
+    unit = step / np.where(norm > 1e-9, norm, np.nan)[:, None]
+    change = np.linalg.norm(np.diff(unit, axis=0), axis=1)
+    turn = np.r_[False, ~(change <= LAUNCH_TURN)]
+    keeps = np.r_[change <= LAUNCH_TURN, False]
+    return turn, keeps
+
+
+def _deflection(start: int, finite: np.ndarray, turn: np.ndarray, keeps: np.ndarray, speed: np.ndarray) -> int:
+    """The first step after ``start`` that is a contact (a turn that keeps the new direction, or leaves the ball
+    slower than the strike step ``start``) or missing; the number of steps when there is none. One tracking jump,
+    which turns and turns back no slower than the strike, is no contact."""
+    for j in range(start + 1, len(finite)):
+        if not finite[j] or (turn[j] and (keeps[j] or j + 1 == len(finite) or speed[j] < speed[start])):
+            return j
+    return len(finite)
+
+
 def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[float, float]] | None:
     """The speed and the goal-line crossing ``(y, z)`` of the real shot, from its flight under gravity over at most
     its first 0.3 s after the kick frame ``frame``.
 
     The kick frame can lie a few frames before the strike (``fit_event_trees.kick_row`` reads a rise over 3 frames),
     so the launch starts at the first of the first ``STRIKE_STEPS`` steps at least ``KICK_JUMP`` faster than the first
-    step and ``KICK_RATIO`` times it (the roll before the strike), else at the first step. The launch is the run of steps from there within
-    ``LAUNCH_TURN`` of the median of its first three steps (gravity removed, in 3D), so one tracking jump does not set
-    it, and it ends at the first step that turns the ball: a block or a vertical deflection 0.08 s after the strike
-    leaves the launch, not the rebound. ``None`` when the ball does not move towards the goal."""
+    step and ``KICK_RATIO`` times it (the roll before the strike), else at the first step. The launch window stops at
+    the first contact after the strike (``_deflection``): a step that turns by more than ``LAUNCH_TURN`` (unit
+    directions, gravity removed, in 3D) and either keeps the new direction on the next step or is slower than the
+    strike. A turn straight after the first launch step that keeps its direction and speeds the ball up is the strike
+    itself (the first step held part of the roll), and the launch starts there. The launch is the run of steps in that
+    window within ``LAUNCH_TURN`` of the median of its first three steps, so one tracking jump does not set it: a block
+    or a vertical deflection 0.04 s or more after the strike leaves the launch, not the rebound. ``None`` when the ball
+    does not move towards the goal."""
     end = min(frame + max(1, round(0.3 * track.fps)), len(track.ball) - 1)
     step = np.diff(track.ball[frame : end + 1].astype(float), axis=0)
     if not len(step) or not np.isfinite(step[0]).all():
@@ -308,14 +334,27 @@ def shot_aim(track: td.Tracking, frame: int, sign: int) -> tuple[float, tuple[fl
     speed = np.linalg.norm(step, axis=1) * track.fps
     jump = np.flatnonzero(speed[:STRIKE_STEPS] >= max(speed[0] + KICK_JUMP, KICK_RATIO * speed[0]))
     start = int(jump[0]) if len(jump) else 0
-    head = step[start : start + 3]
+    finite = np.isfinite(step).all(axis=1)
+    turn, keeps = _turns(step)
+    # The first launch step held part of the roll: the strike's own direction starts on the next step.
+    if (
+        start + 1 < len(step)
+        and finite[start]
+        and turn[start + 1]
+        and keeps[start + 1]
+        and speed[start + 1] > speed[start]
+    ):
+        start += 1
+    end_window = _deflection(start, finite, turn, keeps, speed)
+    head = step[start : min(start + 3, end_window)]
     head = head[np.isfinite(head).all(axis=1)]
     if not len(head):
         return None
     ref = np.median(head, axis=0)
-    ok = np.isfinite(step).all(axis=1) & (np.linalg.norm(step - ref, axis=1) <= LAUNCH_TURN * np.linalg.norm(ref))
+    ok = finite & (np.linalg.norm(step - ref, axis=1) <= LAUNCH_TURN * np.linalg.norm(ref))
     ok[:start] = False
-    first = np.flatnonzero(ok[: start + 3])
+    ok[end_window:] = False
+    first = np.flatnonzero(ok[: min(start + 3, end_window)])
     if not len(first):
         return None
     s0 = int(first[0])
@@ -524,8 +563,9 @@ def pass_shares(trees: PassTrees, j: int = 0) -> dict[str, float | None]:
 
 
 def shot_shares(tree: ShotTree) -> dict[str, float | None]:
-    """Simulated shares of one shot: a corner among all failures; a goal after a defending touch (a loose ball into
-    the mouth, ``goal_for``) among all failures; per rebound branch (``blocked``, ``parried``) the attackers' recovery
+    """Simulated shares of one shot: a corner among all failures; a goal after a defending touch (a loose ball of the
+    blocked or parried branch into the mouth, ``goal_for``; a woodwork rebound into the net is no touch, as in the
+    measured ``deflected_goals``) among all failures; per rebound branch (``blocked``, ``parried``) the attackers' recovery
     and the rebound goal rate among their recoveries; ``branch_<name>``, each branch's share of the failures (a
     diagnostic)."""
     total = sum(m for _, m, _ in tree.settled) + sum(m for *_, m in tree.loose)
@@ -538,7 +578,8 @@ def shot_shares(tree: ShotTree) -> dict[str, float | None]:
         race = tree.race.rows(lo, hi)
         us, them, c, _ = _race_split(race)
         corner += c
-        goal += float(race.exit_mass[race.exit_line == "goal_for"].sum())
+        if name in DEFENDING_TOUCH:
+            goal += float(race.exit_mass[race.exit_line == "goal_for"].sum())
         if name in ("blocked", "parried") and mass > MIN_BRANCH and us + them > MIN_BRANCH:
             out[f"recovery_{name}"] = us / (us + them)
             out[f"rebound_goal_{name}"] = float(race.p_us @ race.shot_p) / us if us > MIN_BRANCH else None

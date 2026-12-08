@@ -158,7 +158,9 @@ def test_the_shot_tree_takes_the_measured_recovery_of_its_side_and_simulates_the
             assert got["recovery_parried"] == pytest.approx(0.05)
         else:  # the save on the far side is not given here: still simulated
             assert got["recovery_parried"] == pytest.approx(sim["recovery_parried"])
-    assert sim["goal_deflection"] > 0 and got["goal_deflection"] == pytest.approx(0.05)
+    # No blocked or parried path of this shot ends in the goal (its simulated goals come off the woodwork, which is no
+    # defending touch): the measured goal share has nothing to scale, and no branch changes its total.
+    assert sim["goal_deflection"] == 0.0 and got["goal_deflection"] == 0.0
     # The branch masses stay the simulated ones.
     for name, value in sim.items():
         if name.startswith("branch_"):
@@ -176,3 +178,136 @@ def test_without_measured_shares_the_shot_tree_is_unchanged():
     assert np.array_equal(a.race.p_us, b.race.p_us) and np.array_equal(a.race.shot_p, b.race.shot_p)
     c = _shot_tree(replace(TreeConstants(), measured=MeasuredShares(loose_recovery_own=0.5)), scene)
     assert np.array_equal(a.race.p_us, c.race.p_us)  # the pass share does not touch shots
+
+
+# -------------------------------------------------------------------- branch totals (review round 4)
+
+ROUND4 = MeasuredShares(
+    loose_recovery_own=131 / 923,
+    attacker_recovery_block_near=2 / 3,
+    attacker_recovery_block_far=4 / 8,
+    attacker_recovery_save_near=0.0,
+    attacker_recovery_save_far=3 / 6,
+    rebound_goal=0.0,
+    goal_deflection=6 / 85,
+)
+EXTREME = MeasuredShares(loose_recovery_own=0.97, attacker_recovery_block_far=0.02, goal_deflection=0.6)
+
+
+def _random_scene(rng: np.random.Generator, shot: bool) -> tuple[Scene, Option]:
+    n_att, n_def = rng.integers(3, 8), rng.integers(3, 8)
+    if shot:
+        shooter = (PITCH_X - rng.uniform(8.0, 28.0), GOAL_Y + rng.uniform(-14.0, 14.0))
+        att = [shooter] + [(rng.uniform(60, PITCH_X - 2), rng.uniform(5, 63)) for _ in range(n_att - 1)]
+        # Defenders between the shooter and the goal, so blocks, saves and parries all happen.
+        dfn = [
+            (rng.uniform(shooter[0] + 1.0, PITCH_X - 2.0), GOAL_Y + rng.uniform(-6.0, 6.0)) for _ in range(n_def - 1)
+        ] + [(PITCH_X - rng.uniform(0.3, 2.0), GOAL_Y + rng.uniform(-1.0, 1.0))]
+        option = Option(
+            str(rng.choice(["shot:placed", "shot:power"])), (GOAL_Y + rng.uniform(-3.4, 3.4), rng.uniform(0.2, 2.2))
+        )
+    else:
+        att = [(rng.uniform(20, 80), rng.uniform(5, 63)) for _ in range(n_att)]
+        dfn = [(rng.uniform(20, 95), rng.uniform(5, 63)) for _ in range(n_def - 1)] + [(104.0, GOAL_Y)]
+        target = att[int(rng.integers(1, n_att))]
+        option = Option(str(rng.choice(["ground", "driven", "lofted:long", "curved:left"])), target)
+    return Scene(Team.build(att), Team.build(dfn, gk=len(dfn) - 1), 0), option
+
+
+def _pass_branch_errors(trees) -> list[float]:
+    errors = []
+    for j, (lo, hi) in enumerate(trees.spans):
+        n = (hi - lo - 1) // 2
+        for parent, a, b in zip(trees.loose_mass[j], (lo, lo + n, lo + 2 * n), (lo + n, lo + 2 * n, hi), strict=True):
+            r = trees.race.rows(a, b)
+            errors.append(abs(float(r.p_us.sum() + r.p_them.sum() + r.exit_mass.sum()) - parent))
+    return errors
+
+
+def _shot_branch_errors(tree) -> list[float]:
+    if tree.race is None:
+        return []
+    errors = []
+    for _, lo, hi, mass in tree.loose:
+        r = tree.race.rows(lo, hi)
+        errors.append(abs(float(r.p_us.sum() + r.p_them.sum() + r.exit_mass.sum()) - mass))
+    return errors
+
+
+@pytest.mark.parametrize("measured", [None, ROUND4, EXTREME], ids=["simulated", "round4", "extreme"])
+def test_every_pass_branch_keeps_its_total_under_the_measured_recovery(measured):
+    """Review round 4: the measured recovery share moved mass between the touched, miscontrolled and unclaimed
+    branches (one touched branch of 0.000757 held children of 0.053691). The share now splits inside each branch."""
+    rng = np.random.default_rng(4)
+    checked = 0
+    for _ in range(60):
+        scene, option = _random_scene(rng, shot=False)
+        trees = es.RecordedTrees(TreeConstants())
+        Engine(EngineConstants(), trees=trees).label_option(scene, option)
+        for inputs in trees.pass_inputs:
+            got = EventTrees(TreeConstants(measured=measured)).pass_trees(*inputs)
+            errors = _pass_branch_errors(got)
+            checked += len(errors)
+            assert max(errors, default=0.0) <= 1e-9
+            if measured is not None:
+                # The measured share holds inside every branch with in-play mass.
+                for lo, hi in got.spans:
+                    n = (hi - lo - 1) // 2
+                    for a, b in ((lo, lo + n), (lo + n, lo + 2 * n), (lo + 2 * n, hi)):
+                        r = got.race.rows(a, b)
+                        us, them = r.p_us.sum(), r.p_them.sum()
+                        if us + them > 1e-9:
+                            assert us / (us + them) == pytest.approx(measured.loose_recovery_own, abs=1e-9)
+    assert checked > 100
+
+
+@pytest.mark.parametrize("measured", [None, ROUND4, EXTREME], ids=["simulated", "round4", "extreme"])
+def test_every_shot_branch_keeps_its_total_under_the_measured_shares(measured):
+    """Review round 4: the measured goal after a defending touch moved mass between branches (up to 7.06 points of
+    failure probability). The goal share now scales inside the blocked and parried branches only."""
+    rng = np.random.default_rng(5)
+    checked = with_goal = 0
+    for _ in range(40):
+        scene, option = _random_scene(rng, shot=True)
+        tree = _shot_tree(TreeConstants(measured=measured), scene, option)
+        errors = _shot_branch_errors(tree)
+        checked += len(errors)
+        assert max(errors, default=0.0) <= 1e-9
+        if tree.race is None:
+            continue
+        sim = es.shot_shares(tree)
+        # A woodwork rebound into the net is no defending touch: its goal mass stays simulated and uncounted.
+        for name, lo, hi, _ in tree.loose:
+            if name == "woodwork":
+                base = _shot_tree(TreeConstants(), scene, option)
+                wood = next(b for b in base.loose if b[0] == "woodwork")
+                assert np.allclose(tree.race.rows(lo, hi).exit_mass, base.race.rows(wood[1], wood[2]).exit_mass)
+        if measured is not None and measured.goal_deflection is not None and sim["goal_deflection"]:
+            touched = sum(m for name, *_, m in tree.loose if name in event_trees.DEFENDING_TOUCH)
+            total = sum(m for _, m, _ in tree.settled) + sum(m for *_, m in tree.loose)
+            target = min(measured.goal_deflection, touched / total)
+            assert sim["goal_deflection"] <= target + 1e-9
+            with_goal += sim["goal_deflection"] == pytest.approx(measured.goal_deflection, abs=1e-9)
+    assert checked > 40
+    if measured is ROUND4:
+        assert with_goal > 0
+
+
+def test_a_goal_share_keeps_each_branch_total_and_caps_a_branch_at_its_own_mass():
+    race = event_trees.LooseBallRace(
+        None, np.zeros((2, 2)), np.zeros(2), np.array([0.2, 0.0]), np.array([0.0, 0.3]), np.zeros(2),
+        np.array([0, 1]), np.zeros((3, 2)), np.zeros(3), np.array([0.05, 0.01, 0.2]),
+        np.array(["goal_for", "goal_for", "far_line"]), np.zeros(3, bool), np.array([0, 1, 1]),
+    )  # fmt: skip
+    a = (race.point_row == 0, race.exit_row == 0)
+    b = (race.point_row == 1, race.exit_row == 1)
+    got = event_trees.with_goal_share(race, [a, b], 0.12)
+    assert got.exit_mass[0] + got.exit_mass[1] == pytest.approx(0.12)
+    assert got.exit_mass[0] / got.exit_mass[1] == pytest.approx(5.0)  # one factor for both branches
+    for p, e in (a, b):
+        assert got.p_us[p].sum() + got.p_them[p].sum() + got.exit_mass[e].sum() == pytest.approx(
+            race.p_us[p].sum() + race.p_them[p].sum() + race.exit_mass[e].sum()
+        )
+    # Branch a holds 0.25 in all: past it, a is all goal and b takes the rest.
+    big = event_trees.with_goal_share(race, [a, b], 0.4)
+    assert big.exit_mass[0] == pytest.approx(0.25) and big.exit_mass[1] == pytest.approx(0.15)

@@ -78,6 +78,9 @@ _PRUNE_MARGIN = 4.0
 RACE_POINTS = 2
 # A rebound shot: the speed of a placed shot and the height it crosses the goal line, aimed 0.6 m inside a post.
 REBOUND_RANGE = 35.0
+# The shot branches that start with a defending touch: a loose ball from them into the goal is a goal after a
+# defending touch (PRD §6.1 ``goal_deflection``). The woodwork is no touch.
+DEFENDING_TOUCH = ("blocked", "parried")
 _erf = np.vectorize(math.erf)
 
 
@@ -86,8 +89,8 @@ class MeasuredShares:
     """Measured event shares the trees take as inputs in place of the simulated ones (PRD §6.1 fallback): our
     recovery among in-play loose balls after a failed pass; the attackers' recovery after a block or a parried save,
     by whether an attacker other than the shooter stands near the goal (``NEAR_GOAL_M``); the goal rate of the
-    rebound shots after the attackers recover a block or a parry; a goal after a defending touch (a loose ball into the
-    net) among all failures of a shot. ``None``: the trees simulate that share."""
+    rebound shots after the attackers recover a block or a parry; a goal after a defending touch (a loose ball of the
+    blocked or parried branch into the net) among all failures of a shot. ``None``: the trees simulate that share."""
 
     loose_recovery_own: float | None = None
     attacker_recovery_block_near: float | None = None
@@ -864,6 +867,39 @@ def with_goal_mass(race: LooseBallRace, rows: np.ndarray, exits: np.ndarray, goa
     return replace(race, p_us=p_us, p_them=p_them, exit_mass=mass)
 
 
+def with_goal_share(race: LooseBallRace, branches: list[tuple[np.ndarray, np.ndarray]], goal: float) -> LooseBallRace:
+    """``race`` with the goal mass (``goal_for``) of the loose-ball ``branches`` (each its points and its exits) set to
+    ``goal`` in all. Every branch keeps its total mass (``with_goal_mass``): its goal mass scales by one factor
+    common to the branches, a branch capped at its own total, and the rest of its paths take the difference. A branch
+    without a path into the goal stays as it is; without any, so does the race."""
+    rows = [(p, e) for p, e in branches if p.any() or e.any()]
+    into = [e & (race.exit_line == "goal_for") for _, e in rows]
+    now = np.array([float(race.exit_mass[i].sum()) for i in into])
+    total = np.array([float(race.p_us[p].sum() + race.p_them[p].sum() + race.exit_mass[e].sum()) for p, e in rows])
+    live = now > 1e-12
+    if not live.any():
+        return race
+    cap = np.where(live, total, 0.0)
+    goal = min(goal, float(cap.sum()))
+    # The common factor: the branches that reach their cap take it, the others share what is left in proportion.
+    new = np.zeros(len(rows))
+    free = live.copy()
+    left = goal
+    while free.any():
+        f = left / now[free].sum()
+        over = free & (now * f >= cap)
+        if not over.any():
+            new[free] = now[free] * f
+            break
+        new[over] = cap[over]
+        left -= float(cap[over].sum())
+        free &= ~over
+    for (p, e), g, ok in zip(rows, new, live, strict=True):
+        if ok:
+            race = with_goal_mass(race, p, e, float(g))
+    return race
+
+
 def near_goal(scene: Scene) -> bool:
     """An attacker other than the shooter (``scene.passer``) within ``NEAR_GOAL_M`` of the goal centre."""
     mates = np.arange(len(scene.attackers.pos)) != scene.passer
@@ -1302,8 +1338,12 @@ class EventTrees:
         race = loose_ball_race(futures[0], LooseBalls.concat(balls), consts, tc.race)
         share = tc.measured.loose_recovery_own if tc.measured is not None else None
         if share is not None:
+            # The measured share splits the in-play mass inside each loose branch (touched, miscontrolled,
+            # unclaimed), so every branch keeps the total the tree gives it.
             for lo, hi in spans:
-                race = with_recovery_share(race, (race.point_row >= lo) & (race.point_row < hi), share)
+                n = (hi - lo - 1) // 2
+                for a, b in ((lo, lo + n), (lo + n, lo + 2 * n), (lo + 2 * n, hi)):
+                    race = with_recovery_share(race, (race.point_row >= a) & (race.point_row < b), share)
         return PassTrees(
             np.concatenate(clean_pts),
             np.concatenate(clean_t),
@@ -1502,13 +1542,15 @@ class EventTrees:
         # and side, the rebound goal rate after a recovery, and the goal after a defending touch.
         measured = tc.measured or MeasuredShares()
         if measured.goal_deflection is not None:
+            # A goal after a defending touch: only the blocked and parried branches carry it (the woodwork is no
+            # touch), and each keeps its branch total.
             failures = sum(m for _, m, _ in settled) + sum(m for *_, m in loose)
-            race = with_goal_mass(
-                race,
-                np.ones(len(race.p_us), bool),
-                np.ones(len(race.exit_mass), bool),
-                measured.goal_deflection * failures,
-            )
+            touched = [
+                ((race.point_row >= lo) & (race.point_row < hi), (race.exit_row >= lo) & (race.exit_row < hi))
+                for name, lo, hi, _ in loose
+                if name in DEFENDING_TOUCH
+            ]
+            race = with_goal_share(race, touched, measured.goal_deflection * failures)
         side = "near" if near_goal(scene) else "far"
         rebound_rows = {}
         for name, lo, hi, _ in loose:

@@ -161,6 +161,32 @@ def test_shot_aim_reads_past_one_jump_in_the_tracking():
     assert speed == pytest.approx(np.sqrt(20.0**2 + 2.0**2 + 3.0**2), rel=0.1)
 
 
+def _struck_then_touched(roll: int, contact: int | None, n: int = 16) -> np.ndarray:
+    """Review round 4 case: a ball rolling 1 m/s along -y for ``roll`` frames from (98, 31), struck at 25 m/s along
+    +x rising at 3 m/s, and ``contact`` frames after the strike turned to 10 m/s along +x and 12 m/s along +y."""
+    k = np.arange(n)
+    contact = 99 if contact is None else contact
+    pre = np.maximum(0, np.minimum(k - roll, contact)) / FPS
+    post = np.maximum(0, k - roll - contact) / FPS
+    return np.c_[
+        98.0 + 25 * pre + 10 * post,
+        31.0 - np.minimum(k, roll) / FPS + 12 * post,
+        0.3 + 3 * (pre + post) - 0.5 * es.GRAVITY * (pre + post) ** 2,
+    ]
+
+
+@pytest.mark.parametrize("roll", [0, 1, 2, 3])
+@pytest.mark.parametrize("contact", [None, 1, 2])
+def test_shot_aim_stops_the_launch_window_at_a_contact_one_step_after_the_strike(roll, contact):
+    """A block 0.04 s after the strike no longer sets the launch: the aim is the strike's (31.00 m, not 38.20 m)."""
+    ball = _struck_then_touched(roll, contact)
+    aim = es.shot_aim(_track(ball, np.full((len(ball), 3, 2), 50.0)), 0, 1)
+    assert aim is not None
+    speed, (y, z) = aim
+    assert y == pytest.approx(31.0 - roll / FPS, abs=1e-6)
+    assert speed == pytest.approx(np.hypot(25.0, 3.0), rel=1e-6)
+
+
 def test_a_share_with_no_real_event_is_reported_unavailable():
     """A branch no real event takes (no rebound goal among the recoveries, say) has no simulated mean or interval;
     the log says so instead of failing."""
