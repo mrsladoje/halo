@@ -516,62 +516,72 @@ def _cell_score(cell: tuple[bool, bool], kept: dict[tuple[bool, bool], int]) -> 
 
 
 def balance(rows: list[dict]) -> tuple[list[dict], int]:
-    """The corpus writer's balance cap (PRD §6.2 Balance, §6.4 "Same balance in every band"): drop rows of the larger
-    class until every difficulty band holds as many traps as safe cases, so the corpus is 50/50 overall too.
+    """The corpus writer's balance cap (PRD §6.2 Balance, §6.4 "Same balance in every band"): drop rows until every
+    difficulty band holds exactly as many traps as safe cases, so the corpus is 50/50 overall too.
 
-    A counterfactual pair (rows sharing ``pair_id``) is kept or dropped as a whole; single rows go first. Inside the
-    larger class the dropped row is the one whose (hidden speeds, no offside) cell is most over its 15% share in that
-    band, so both shares stay near 15%. Returns the kept rows in their input order and the number dropped."""
+    A counterfactual pair (rows sharing ``pair_id``) is kept or dropped whole; every other row is a single. First the
+    pairs: starting from all of them, drop the pair whose loss most raises the rows the corpus keeps (or, while the
+    kept pairs cannot be balanced by dropping singles, most lowers that shortfall), until no drop helps. Then, per
+    band, drop singles of the larger class, each time from the (hidden speeds, no offside) cell most over its 15%
+    share in that band. Every tie goes to the later row in input order, so the result depends on the rows and their
+    order only (not on the hash seed of the process). Returns the kept rows in input order and the number dropped."""
+    bands = [b for b, _ in BANDS]
     units: dict[str, list[int]] = {}
     for i, r in enumerate(rows):
         units.setdefault(r.get("pair_id") or r["id"], []).append(i)
-    alive = set(units)
-    count = {(b, k): 0 for b, _ in BANDS for k in ("trap", "safe")}
-    cells = {b: {(h, o): 0 for h in (False, True) for o in (False, True)} for b, _ in BANDS}
-    singles: dict[tuple, list[str]] = {}
-
-    def cell(r: dict) -> tuple[bool, bool]:
-        return bool(r["speeds_hidden"]), not r["offside"]
-
-    for key, idx in units.items():
-        for i in idx:
-            count[rows[i]["band"], rows[i]["kind"]] += 1
-            cells[rows[i]["band"]][cell(rows[i])] += 1
+    pairs = [k for k, idx in units.items() if len(idx) > 1]
+    single = {b: {"trap": [], "safe": []} for b in bands}
+    for k, idx in units.items():
         if len(idx) == 1:
-            r = rows[idx[0]]
-            singles.setdefault((r["band"], r["kind"], *cell(r)), []).append(key)
+            single[rows[idx[0]]["band"]][rows[idx[0]]["kind"]].append(idx[0])
+    contrib = {k: [(rows[i]["band"], rows[i]["kind"]) for i in units[k]] for k in pairs}
+    in_pairs = {(b, c): 0 for b in bands for c in ("trap", "safe")}
+    for k in pairs:
+        for bc in contrib[k]:
+            in_pairs[bc] += 1
 
-    def drop(key: str) -> None:
-        alive.discard(key)
-        for i in units[key]:
-            count[rows[i]["band"], rows[i]["kind"]] -= 1
-            cells[rows[i]["band"]][cell(rows[i])] -= 1
+    def score(counts: dict) -> tuple[int, int]:
+        """(minus the shortfall the singles cannot fix, the rows kept) for the pair rows ``counts``."""
+        short = kept = 0
+        for b in bands:
+            t, s = counts[b, "trap"] + len(single[b]["trap"]), counts[b, "safe"] + len(single[b]["safe"])
+            short += max(0, counts[b, "trap"] - s) + max(0, counts[b, "safe"] - t)
+            kept += 2 * min(t, s)
+        return -short, kept
 
-    def imbalance() -> int:
-        return sum(abs(count[b, "trap"] - count[b, "safe"]) for b, _ in BANDS)
+    def without(counts: dict, k: str) -> dict:
+        out = dict(counts)
+        for bc in contrib[k]:
+            out[bc] -= 1
+        return out
 
-    for band, _ in BANDS:
-        while count[band, "trap"] != count[band, "safe"]:
-            excess = "trap" if count[band, "trap"] > count[band, "safe"] else "safe"
-            options = [c for c in cells[band] if singles.get((band, excess, *c))]
-            if not options:
-                break
-            best = max(options, key=lambda c: _cell_score(c, cells[band]))
-            drop(singles[band, excess, *best].pop())
-    progress = True
-    while progress and imbalance():
-        progress = False
-        for key in [k for k in alive if len(units[k]) > 1]:
-            before = imbalance()
-            drop(key)
-            if imbalance() < before:
-                progress = True
-            else:
-                alive.add(key)
-                for i in units[key]:
-                    count[rows[i]["band"], rows[i]["kind"]] += 1
-                    cells[rows[i]["band"]][cell(rows[i])] += 1
-    kept = sorted(i for k in alive for i in units[k])
+    kept_pairs = list(pairs)
+    while kept_pairs:
+        now = score(in_pairs)
+        options = [(score(without(in_pairs, k)), j) for j, k in enumerate(kept_pairs)]
+        best, j = max(options)  # ties: the later pair
+        if best <= now and now[0] == 0:
+            break
+        in_pairs = without(in_pairs, kept_pairs.pop(j))
+    alive = {i for k in kept_pairs for i in units[k]}
+    for b in bands:
+        cells = {(h, o): 0 for h in (False, True) for o in (False, True)}
+        for i in [*alive, *single[b]["trap"], *single[b]["safe"]]:
+            if rows[i]["band"] == b:
+                cells[bool(rows[i]["speeds_hidden"]), not rows[i]["offside"]] += 1
+        t, s = in_pairs[b, "trap"], in_pairs[b, "safe"]
+        n_keep = min(t + len(single[b]["trap"]), s + len(single[b]["safe"]))
+        for cls, n_pairs in (("trap", t), ("safe", s)):
+            left = list(single[b][cls])
+            for _ in range(n_pairs + len(left) - n_keep):
+                by_cell = {}
+                for pos, i in enumerate(left):
+                    by_cell[bool(rows[i]["speeds_hidden"]), not rows[i]["offside"]] = pos  # the last row of each cell
+                cell = max(sorted(by_cell), key=lambda c: _cell_score(c, cells))
+                cells[cell] -= 1
+                left.pop(by_cell[cell])
+            alive.update(left)
+    kept = sorted(alive)
     return [rows[i] for i in kept], len(rows) - len(kept)
 
 

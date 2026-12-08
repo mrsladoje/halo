@@ -287,3 +287,50 @@ def test_real_moments_repeat_no_scene():
     found = gd.moments(["J03WPY"])
     groups = [(m.match, m.frame) for m in found]
     assert len(groups) == len(set(groups))
+
+
+def _unit(key: str, kind: str, n: int, band: str = "easy") -> list[dict]:
+    rows = [{"id": f"{key}{i}", "band": band, "kind": kind, "offside": True, "speeds_hidden": False} for i in range(n)]
+    if n == 2:
+        for r in rows:
+            r["pair_id"] = key
+    return rows
+
+
+def test_balance_is_exactly_50_50_when_only_pairs_hold_the_excess():
+    """Codex round 2 fixture: pairs A, X (traps), Y (safe) and one safe single kept 4 traps and 3 safe cases."""
+    rows = _unit("A", "trap", 2) + _unit("s", "safe", 1) + _unit("X", "trap", 2) + _unit("Y", "safe", 2)
+    kept, dropped = gd.balance(rows)
+    kinds = [r["kind"] for r in kept]
+    assert kinds.count("trap") == kinds.count("safe") == 2 and dropped == 3
+    pairs: dict = {}
+    for r in kept:
+        pairs[r.get("pair_id")] = pairs.get(r.get("pair_id"), 0) + 1
+    assert all(n == 2 for k, n in pairs.items() if k)
+
+
+def test_balance_does_not_depend_on_the_hash_seed():
+    """The same rows kept pairs A and C under one PYTHONHASHSEED and B and C under another (Codex round 2)."""
+    import subprocess
+    import sys
+
+    code = ("from halo_sport import generate_dataset as gd\n"
+            "rows=[dict(id=k+str(i),pair_id=k,band='easy',kind=c,offside=True,speeds_hidden=False)"
+            " for k,c in (('A','trap'),('B','trap'),('C','safe')) for i in range(2)]\n"
+            "print([r['id'] for r in gd.balance(rows)[0]])")  # fmt: skip
+    out = {subprocess.run([sys.executable, "-c", code], env={**__import__("os").environ, "PYTHONHASHSEED": str(h)},
+                          capture_output=True, text=True, check=True).stdout for h in range(1, 7)}  # fmt: skip
+    assert len(out) == 1
+
+
+def test_balance_is_exact_in_every_band_on_random_pairs():
+    for seed in range(20):
+        rows = _rows(300, seed)
+        rng = np.random.default_rng(seed)
+        for k in range(0, 120, 2):
+            rows[k]["pair_id"] = rows[k + 1]["pair_id"] = f"p{k}"
+            rows[k + 1]["band"] = rows[k]["band"] if rng.random() < 0.7 else rows[k + 1]["band"]
+        kept, _ = gd.balance(rows)
+        report = gd.balance_report(kept)
+        assert all(report[b]["trap"] == report[b]["safe"] for b in ("easy", "medium", "hard"))
+        assert gd.balance(rows) == (kept, len(rows) - len(kept))
