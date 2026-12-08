@@ -244,3 +244,11 @@ def test_two_shards_equal_one_run_on_real_moments(tmp_path):
         gd.run_shard(gd.CALIBRATION, 6, 1, d, consts, 5, True, i, 2, commit="abc")
     gd.merge(dirs, tmp_path / "merged")
     _same_corpus(tmp_path, tmp_path / "merged")
+
+
+def test_moments_keep_only_frames_where_the_kicker_is_present():
+    """A carry frame with the kicker off the pitch crashed a whole shard (1959846:58045:c)."""
+    found = gd.moments(["1959846"])
+    assert found
+    assert all(gd.track(m.match).present(m.frame)[m.kicker] for m in found)
+    assert not any(m.frame == 58045 and m.kicker == 13 for m in found)

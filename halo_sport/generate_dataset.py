@@ -126,18 +126,20 @@ def ball_control(tr: td.Tracking, player: int) -> np.ndarray:
 
 def moments(matches, carries: bool = True) -> list[Moment]:
     """Every kick of the oracle events (completed passes and clean interceptions) whose frame ``LEAD_S`` earlier is
-    in the same period with the kicker tracked, and (``carries``) the ball-carry frames before each such kick."""
+    in the same period with the kicker present (``Tracking.present``: finite position and velocity), and
+    (``carries``) the ball-carry frames before each such kick at which the kicker is present too."""
     out = []
     for e in load_events(matches):
         tr = track(e.rp.match_id)
         f = e.rp.frame - int(round(LEAD_S * tr.fps))
-        if f < 0 or tr.period[f] != tr.period[e.rp.frame] or np.isnan(tr.pos[f, e.rp.passer, 0]):
+        if f < 0 or tr.period[f] != tr.period[e.rp.frame] or not tr.present(f)[e.rp.passer]:
             continue
         out.append(Moment(e.rp.match_id, int(f), int(e.rp.passer), int(e.rp.attack_sign)))
         if carries:
             control = ball_control(tr, e.rp.passer)
             out += [Moment(e.rp.match_id, int(c), int(e.rp.passer), int(e.rp.attack_sign), kind="carry")
-                    for c in carry_frames(control, tr.period, e.rp.frame, tr.fps)]  # fmt: skip
+                    for c in carry_frames(control, tr.period, e.rp.frame, tr.fps)
+                    if tr.present(int(c))[e.rp.passer]]  # fmt: skip
     return out
 
 
