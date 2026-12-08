@@ -252,3 +252,38 @@ def test_moments_keep_only_frames_where_the_kicker_is_present():
     assert found
     assert all(gd.track(m.match).present(m.frame)[m.kicker] for m in found)
     assert not any(m.frame == 58045 and m.kicker == 13 for m in found)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Codex round 2: one physical group per shard, no repeated scene
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def test_unique_moments_keep_one_moment_per_scene_and_prefer_the_kick():
+    carry = gd.Moment("m", 30, 4, 1, kind="carry")
+    kick = gd.Moment("m", 30, 7, 1)
+    other = gd.Moment("m", 40, 4, 1)
+    assert gd.unique_moments([carry, other, kick, other]) == [other, kick]
+
+
+def test_every_group_falls_in_one_shard_even_with_repeated_scenes(monkeypatch):
+    """At seed 3 two J03WPY scenes (41756, 41786) were found twice and fell in two shards (Codex round 2)."""
+    found = [gd.Moment("J03WPY", 41756, 3, 1), gd.Moment("J03WPY", 41756, 3, 1, kind="carry")] * 3
+    found += [gd.Moment("J03WPY", 1000 + k, 3, 1) for k in range(40)]
+    monkeypatch.setattr(gd, "load_events", lambda matches: [])
+    monkeypatch.setattr(gd, "moments", lambda matches, carries=True: gd.unique_moments(found))
+    _, jobs = gd.corpus_jobs(["J03WPY"], len(found), PerceptionConstants(), 3, True)
+    groups = [(m.match, m.frame) for m, _, _ in jobs]
+    assert len(groups) == 2 * len(set(groups))  # each scene once, with its mirror
+    for shards in (2, 3, 64):
+        owner: dict = {}
+        for m, _, _ in jobs:
+            owner.setdefault((m.match, m.frame), set()).add(gd.shard_of(m, shards))
+        assert all(len(s) == 1 for s in owner.values())
+
+
+@needs_data
+def test_real_moments_repeat_no_scene():
+    found = gd.moments(["J03WPY"])
+    groups = [(m.match, m.frame) for m in found]
+    assert len(groups) == len(set(groups))

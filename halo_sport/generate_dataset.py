@@ -10,6 +10,7 @@ the corpus from all shards, the same corpus one unsharded run writes.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import subprocess
@@ -140,7 +141,19 @@ def moments(matches, carries: bool = True) -> list[Moment]:
             out += [Moment(e.rp.match_id, int(c), int(e.rp.passer), int(e.rp.attack_sign), kind="carry")
                     for c in carry_frames(control, tr.period, e.rp.frame, tr.fps)
                     if tr.present(int(c))[e.rp.passer]]  # fmt: skip
-    return out
+    return unique_moments(out)
+
+
+def unique_moments(found: list[Moment]) -> list[Moment]:
+    """One moment per physical scene ``(match, frame)``: two kicks or a kick and a carry frame of another kick can
+    fall on one frame, and two labels of one scene would repeat it in the corpus. A kick moment wins over a carry
+    frame, else the first one found; the kept moments stay in their found order."""
+    best: dict[tuple[str, int], int] = {}
+    for i, m in enumerate(found):
+        k = (m.match, m.frame)
+        if k not in best or (found[best[k]].kind == "carry" and m.kind == "kick"):
+            best[k] = i
+    return [found[i] for i in sorted(best.values())]
 
 
 def source_of(match: str) -> str:
@@ -672,10 +685,12 @@ def corpus_jobs(matches, n: int, consts: PerceptionConstants, seed: int, mirror:
     return found, [(m, seed * 1_000_003 + k, consts) for k, m in enumerate(picked)]
 
 
-def shard_of(job: int, mirror: bool, shards: int) -> int:
-    """The shard of job ``job``: base moments go round-robin, a mirror goes with its base, and a counterfactual twin
-    is built inside its base's job, so a base, its mirror and their twins always share a shard."""
-    return (job // 2 if mirror else job) % shards
+def shard_of(m: Moment, shards: int) -> int:
+    """The shard of moment ``m``: a fixed hash of its physical group ``(match, frame)``, so every job of one scene
+    (the base, its mirror, and their counterfactual twins, built inside the base's job) shares one shard, whatever
+    the job order."""
+    digest = hashlib.sha256(f"{m.match}:{m.frame}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") % shards
 
 
 def _label_all(jobs: list[tuple[int, tuple]], workers: int, out: Path) -> list[dict]:
@@ -711,7 +726,7 @@ def run_shard(matches, n: int, workers: int, out: Path, consts: PerceptionConsta
         raise ValueError(f"shard {shard} is not in 0..{shards - 1}")
     start = time.perf_counter()
     found, jobs = corpus_jobs(matches, n, consts, seed, mirror)
-    mine = [(k, j) for k, j in enumerate(jobs) if shard_of(k, mirror, shards) == shard]
+    mine = [(k, j) for k, j in enumerate(jobs) if shard_of(j[0], shards) == shard]
     results = _label_all(mine, workers, out)
     with (out / LABELLED_FILE).open("w") as f:
         f.writelines(json.dumps(r) + "\n" for r in results)
