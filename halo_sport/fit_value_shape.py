@@ -261,6 +261,9 @@ MISSING_TRACKING = "missing_tracking"
 NO_TARGET = "turnover_without_intended_target"
 NO_PLAN_TO_TARGET = "turnover_without_plan_to_target"
 NO_PLAN = "no_plan_to_endpoint"
+# The passer has no finite position and velocity at the release (``Tracking.present``): ``tracking_data.scene_at``
+# has no passer to build the scene around, so the pass is excluded and counted, never raised on.
+PASSER_ABSENT = "passer_not_tracked_at_release"
 
 
 def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene | None:
@@ -271,13 +274,16 @@ def real_scene(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene |
 
 def real_scene_or_reason(ev: PassEvent, consts: EngineConstants, kin: dict) -> RealScene | str:
     """The engine's view of a real pass (any frame rate), or why there is none: the passer or the ball is missing up
-    to the end, a turnover has no usable intended target or no ball type reaches it, or no ball type reaches a
+    to the end, the passer has no finite position and velocity at the release (``PASSER_ABSENT``), a turnover has no usable intended target or no ball type reaches it, or no ball type reaches a
     completed pass's end point. A turnover's plan aims only at the intended target, never at the observed
     interception. The ball path reads only detected samples at or before each token."""
     track, slots, clock, to_m = match_state(ev.match_id)
     f = ev.frame
     if np.isnan(track.pos[[f, ev.end], ev.passer, 0]).any() or np.isnan(track.ball[f : ev.end + 1, 0]).any():
         return MISSING_TRACKING
+    # ``Tracking.present`` for the passer alone: a finite position and a finite velocity (no fill) at the release.
+    if not np.isfinite(td.Tracking.velocity(track, f, fill=False)[ev.passer]).all():
+        return PASSER_ABSENT
     sm = td.scene_at(track, f, ev.passer, ev.sign, consts, kin)
     centre = np.array([PITCH_X / 2, PITCH_Y / 2])
     last = int(np.flatnonzero(track.period == track.period[f])[-1])
@@ -554,7 +560,19 @@ def provenance(matches: list[str]) -> dict[str, dict[str, str]]:
         if (td.CACHE / name).exists():
             inputs[name] = td.CACHE / name
     here = Path(__file__).parent
-    code = {name: here / name for name in ("kscev.py", "movement.py", "decision.py", "fit_value_shape.py")}
+    code = {
+        name: here / name
+        for name in (
+            "kscev.py",
+            "movement.py",
+            "decision.py",
+            "fit_value_shape.py",
+            "tracking_data.py",
+            "movement_data.py",
+            "oracle.py",
+            "scene_future.py",
+        )
+    }
     weights = {p.name: p for p in (WEIGHTS, PHYSICS, SPREAD)}
     return {kind: {name: file_sha256(p) for name, p in group.items()}
             for kind, group in (("inputs", inputs), ("weights", weights), ("code", code))}  # fmt: skip
