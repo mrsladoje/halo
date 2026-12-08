@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -163,10 +164,11 @@ def _fake_job(args) -> dict:
                "offside": out["offside"]}  # fmt: skip
         out["rows"] = [row]
         if rng.random() < 0.2:
-            out["pair"] = {"intervention": "blocker_shift", "flips": False}
+            flips = bool(rng.random() < 0.6)
+            out["pair"] = {"intervention": "blocker_shift", "flips": flips}
             twin = dict(row, id=f"{row['id']}:cf", kind=("trap", "safe")[int(rng.integers(2))])
             for r, role in ((row, "base"), (twin, "twin")):
-                r |= {"pair_id": f"{row['id']}:pair", "pair_role": role, "choice_flips": False}
+                r |= {"pair_id": f"{row['id']}:pair", "pair_role": role, "choice_flips": flips}
             out["rows"].append(twin)
     return out
 
@@ -419,3 +421,60 @@ def test_moments_come_from_every_real_pass_and_shot():
     found = {(m.match, m.frame) for m in gd.moments(gd.CALIBRATION, carries=False)}
     lead = {m: int(round(gd.LEAD_S * gd.track(m).fps)) for m in gd.CALIBRATION}
     assert sum((r.match, r.frame - lead[r.match]) in found for r in shots) >= 100
+
+
+def test_flip_quota_keeps_at_least_half_of_the_pairs_flipping():
+    """The generator had no 50% choice-flip check (PRD §6.2; Codex round 2)."""
+    rows = []
+    for k, flips in enumerate([False, True, False, False, True, False]):
+        for role in ("base", "twin"):
+            rows.append({"id": f"r{k}{role}", "pair_id": f"p{k}", "pair_role": role, "choice_flips": flips,
+                         "intervention": "blocker_shift", "moved_player": None})  # fmt: skip
+    rows.append({"id": "single"})
+    kept, dropped = gd.flip_quota(rows)
+    twins = [r for r in kept if r.get("pair_role") == "twin"]
+    assert dropped == 2 and len(twins) == 4 and sum(r["choice_flips"] for r in twins) == 2
+    assert [r["id"] for r in kept if "pair_id" not in r] == ["r3base", "r5base", "single"]
+
+
+@pytest.fixture(scope="module")
+def offside_decisions():
+    found = gd.moments(td.IDSSE_MATCHES[:2])
+    out = []
+    for k in np.random.default_rng(4).choice(len(found), 200, replace=False):
+        d = gd.label(found[int(k)], int(k), PerceptionConstants(key_samples=2), offside=True)
+        if d is not None:
+            out.append((d, int(k)))
+        if len(out) == 40:
+            break
+    return out
+
+
+@needs_data
+def test_offside_shift_moves_a_receiver_and_keeps_the_options(offside_decisions):
+    """The offside shift moved a defender; PRD §6.2 shifts a receiver ~4 m across the offside line (Codex round 2)."""
+    consts = PerceptionConstants(key_samples=2)
+    shifted = 0
+    for d, seed in offside_decisions:
+        receivers = {(p.team, p.index) for p in gd._receivers(d)}
+        frame = gd.true_frame(d.moment)
+        for new, offside, player, keep_options in gd.interventions(d, frame, "offside_line_shift",
+                                                                   np.random.default_rng(0)):  # fmt: skip
+            assert player in receivers and keep_options and offside
+            twin = gd.label_frame(d.moment, new, seed, consts, offside, (d.options, d.prompt_options))
+            assert twin.prompt_options == d.prompt_options and twin.options == d.options
+            shifted += 1
+    assert shifted > 0
+
+
+@needs_data
+def test_a_position_shift_must_not_change_the_other_shown_fields(offside_decisions):
+    """One position shift also changed the shown velocity and uncertainty, and passed (Codex round 2)."""
+    d = next(d for d, _ in offside_decisions if any(p.age_s == 0 for p in d.perception.players))
+    i, p = next((i, p) for i, p in enumerate(d.perception.players) if p.age_s == 0)
+    for change, ok in (({"x": p.x + 3}, True), ({"vx": p.vx + 1}, True), ({"x": p.x + 3, "pos_err": p.pos_err + 0.4},
+                       False), ({"x": p.x + 3, "vx": p.vx + 1}, False)):  # fmt: skip
+        players = list(d.perception.players)
+        players[i] = replace(p, **change)
+        twin = replace(d, perception=replace(d.perception, players=tuple(players)))
+        assert gd.only_shown_change(d, twin, (p.team, p.index)) is ok
