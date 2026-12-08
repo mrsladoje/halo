@@ -343,3 +343,14 @@ def test_a_touch_goal_adds_a_goal_exit_where_no_path_reaches_the_goal():
     assert _branch_total(got, 0, 2) == pytest.approx(0.35, abs=1e-12)
     assert got.p_us[0] == pytest.approx(0.2 * 0.6) and got.exit_mass[1] == pytest.approx(0.1 * 0.6)
     assert _branch_total(got, 2, 3) == _branch_total(race, 2, 3)
+
+
+def test_a_touch_goal_on_a_branch_with_exits_only_and_no_race_points():
+    """A branch with no race points: bincount of the empty point selection is int64 and must not break the float sum
+    (the crash of Check 11 shards s8 and s17 at 7b1c93d2)."""
+    race = _two_branch_race(["far_line", "side_line", "side_line"])
+    got = event_trees.with_touch_goal(race, 1, 2, np.array([0.3]), 0.4)
+    goal = got.exit_line == "goal_for"
+    assert goal.sum() == 1 and got.exit_row[goal].tolist() == [1]
+    assert got.exit_mass[goal].tolist() == pytest.approx([0.4 * 0.1])
+    assert _branch_total(got, 1, 2) == pytest.approx(0.1, abs=1e-12)

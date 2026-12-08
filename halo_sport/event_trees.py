@@ -888,7 +888,8 @@ def with_touch_goal(race: LooseBallRace, lo: int, hi: int, start: np.ndarray, ra
     if float(race.exit_mass[exits & (race.exit_line == "goal_for")].sum()) > 1e-12:
         return with_goal_mass(race, points, exits, goal)
     rows = np.arange(lo, hi)
-    own = np.bincount(race.point_row[points] - lo, race.p_us[points] + race.p_them[points], minlength=hi - lo)
+    # bincount of an empty selection returns int64 even with weights: force float before adding exit mass.
+    own = np.bincount(race.point_row[points] - lo, race.p_us[points] + race.p_them[points], minlength=hi - lo).astype(float)
     own += np.bincount(race.exit_row[exits] - lo, race.exit_mass[exits], minlength=hi - lo)
     keep = 1.0 - rate
     p_us, p_them, mass = race.p_us.copy(), race.p_them.copy(), race.exit_mass.copy()
@@ -1432,7 +1433,7 @@ class EventTrees:
         share, source = _surviving_share(shot, wood_y, wood_z)
         wood_m = wood_m * share
         fed = source >= 0
-        carried = np.bincount(source[fed], weights=wood_m[fed], minlength=len(w))
+        carried = np.bincount(source[fed], weights=wood_m[fed], minlength=len(w)).astype(float)
         cap = w * out.off_target
         scale = np.where(carried > cap, cap / np.maximum(carried, 1e-300), 1.0)
         wood_m = np.where(fed, wood_m * scale[np.maximum(source, 0)], wood_m)
