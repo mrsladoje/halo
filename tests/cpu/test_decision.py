@@ -287,7 +287,7 @@ def test_a_remembered_player_shows_his_scan_and_a_radius_he_cannot_outrun():
         if p.age_s > 0:
             scan = (past if p.team == ATTACKERS else remembered.past_def_pos)[p.index]
             assert (p.x, p.y) == (round(scan[0], 1), round(scan[1], 1))
-            assert p.pos_err == round(1.5 * PerceptionConstants().memory_top_speed, 1)
+            assert p.pos_err == dec._ceil1(1.5 * PerceptionConstants().memory_top_speed)
     assert perceive(remembered, np.random.default_rng(2)) == perceive(elsewhere, np.random.default_rng(2))
 
 
@@ -342,7 +342,7 @@ def test_a_remembered_players_current_velocity_lies_inside_the_stated_radius():
             seen += 1
             now = (turned.att_vel if p.team == ATTACKERS else turned.def_vel)[p.index]
             assert np.hypot(now[0] - p.vx, now[1] - p.vy) <= p.vel_err
-            assert p.vel_err == pytest.approx(np.hypot(p.vx, p.vy) + PerceptionConstants().memory_top_speed)
+            assert p.vel_err == dec._ceil1(np.hypot(p.vx, p.vy) + PerceptionConstants().memory_top_speed)
     assert seen
 
 

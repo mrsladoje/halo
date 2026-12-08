@@ -338,7 +338,7 @@ def test_turnover_without_intended_target_is_excluded_not_aimed_at_the_intercept
 
 def test_value_shape_provenance_hashes_inputs_weights_and_code(monkeypatch, tmp_path):
     files = {}
-    for name in ("samples.json", "constants.json", "xt_grid.json", "w.npz", "p.json", "s.json"):
+    for name in ("samples.json", "constants.json", "player_limits.json", "xt_grid.json", "w.npz", "p.json", "s.json"):
         files[name] = tmp_path / name
         files[name].write_text(name)
     monkeypatch.setattr(fvs, "SAMPLES", files["samples.json"])
@@ -349,6 +349,7 @@ def test_value_shape_provenance_hashes_inputs_weights_and_code(monkeypatch, tmp_
     got = fvs.provenance([])
     assert got["inputs"]["samples.json"] == hashlib.sha256(b"samples.json").hexdigest()
     assert got["inputs"]["xt_grid.json"] == hashlib.sha256(b"xt_grid.json").hexdigest()
+    assert got["inputs"]["player_limits.json"] == hashlib.sha256(b"player_limits.json").hexdigest()
     assert got["weights"] == {n: hashlib.sha256(n.encode()).hexdigest() for n in ("w.npz", "p.json", "s.json")}
     assert set(got["code"]) >= {"kscev.py", "movement.py", "fit_value_shape.py"}
 

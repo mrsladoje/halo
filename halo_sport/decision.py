@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from halo_sport import fit_keeper_prior as kp
-from halo_sport.kscev import PITCH_Y, Engine, Option, OptionLabel, Scene, Team
+from halo_sport.kscev import PITCH_Y, Engine, Option, OptionLabel, Scene, Team, player_limits
 from halo_sport.movement import Draw, MovementModel, PassFutures
 
 ATTACKERS = "attackers"
@@ -42,7 +42,7 @@ class PerceptionConstants:
     vel_err_focus_edge: float = 0.3
     vel_err_peripheral_edge: float = 2.0
     memory_age: tuple[float, float] = (1.0, 2.0)
-    memory_top_speed: float = 8.0
+    memory_top_speed: float = player_limits()[0]  # the population top speed of every player (PRD §4)
     still_speed: float = 1.0
     hidden_speed_share: float = 0.15
     hidden_speed_sigma: float = 2.5

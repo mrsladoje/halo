@@ -480,25 +480,19 @@ class Kinematics:
     minutes: float
 
 
-def player_kinematics(
-    track: Tracking,
-    window_s: float = 0.4,
-    peak_window_s: float = 1.0,
-    quantile: float = 99.9,
-    min_minutes: float = 20,
-    max_step_speed: float = 12.5,
-) -> dict[str, Kinematics]:
-    """Per player, the ``quantile`` percentile of his per-second peaks of smoothed speed, acceleration, deceleration.
+def smoothed_series(
+    track: Tracking, window_s: float = 0.4, min_minutes: float = 20, max_step_speed: float = 12.5
+) -> dict[str, tuple[list[np.ndarray], list[np.ndarray], float]]:
+    """Per player with at least ``min_minutes`` of tracked play: his smoothed speed and acceleration series (one array
+    per continuous run inside one period) and his tracked minutes.
 
     Speed and its time derivative come from a Savitzky-Golay filter (order 2) over ``window_s`` on each continuous
-    run of positions. The 99.9th percentile of per-second peaks is a value a player reaches in about 5 seconds of a
-    full match: near his limit, but not a single tracking spike. A low percentile measures jogging instead (the 95th
-    gives a median top speed of 5.1 m/s on IDSSE).
+    run of positions. A frame-to-frame step faster than ``max_step_speed`` (a tracking jump) cuts the run, so no
+    filter window spans one.
     """
     fps = track.fps
     w = int(round(window_s * fps)) | 1
     d1 = savgol_coefficients(w, 2, 1, 1 / fps)
-    peak = int(round(peak_window_s * fps))
     out = {}
     for j, pid in enumerate(track.player_ids):
         if track.team[j] < 0:
@@ -507,12 +501,10 @@ def player_kinematics(
         ok = np.isfinite(xy).all(axis=1) & (track.period > 0)
         if ok.sum() / fps / 60 < min_minutes:
             continue
-        # Tracking jumps (a frame-to-frame step faster than any sprint) cut the run, so no filter window spans one.
         step = np.linalg.norm(np.diff(xy, axis=0), axis=1) * fps
         jump = np.concatenate([[False], np.nan_to_num(step, nan=0.0) > max_step_speed])
         ok &= ~jump
         speeds, accs = [], []
-        # Continuous runs inside one period.
         breaks = np.flatnonzero(np.diff(ok.astype(int)) | np.diff(track.period.astype(int)))
         starts = np.concatenate([[0], breaks + 1])
         ends = np.concatenate([breaks + 1, [len(xy)]])
@@ -521,23 +513,103 @@ def player_kinematics(
                 continue
             vel = _filter(xy[s:e], d1)
             speed = np.linalg.norm(vel, axis=1)
-            acc = _filter(speed[:, None], d1)[:, 0]
             speeds.append(speed)
-            accs.append(acc)
-        if not speeds:
-            continue
+            accs.append(_filter(speed[:, None], d1)[:, 0])
+        if speeds:
+            out[str(pid)] = (speeds, accs, float(ok.sum() / fps / 60))
+    return out
 
-        def peaks(series: list[np.ndarray], sign: float) -> np.ndarray:
-            got = [(sign * x[: len(x) // peak * peak]).reshape(-1, peak).max(axis=1) for x in series if len(x) >= peak]
-            return np.concatenate(got) if got else np.zeros(1)
 
-        out[str(pid)] = Kinematics(
+def player_kinematics(
+    track: Tracking,
+    window_s: float = 0.4,
+    peak_window_s: float = 1.0,
+    quantile: float = 99.9,
+    min_minutes: float = 20,
+    max_step_speed: float = 12.5,
+) -> dict[str, Kinematics]:
+    """Per player, the ``quantile`` percentile of his per-second peaks of smoothed speed, acceleration, deceleration
+    (``smoothed_series``). A diagnostic of individual players: labels and fits use ``population_kinematics``.
+
+    The 99.9th percentile of per-second peaks is a value a player reaches in about 5 seconds of a full match: near
+    his limit, but not a single tracking spike. A low percentile measures jogging instead (the 95th gives a median
+    top speed of 5.1 m/s on IDSSE).
+    """
+    peak = int(round(peak_window_s * track.fps))
+
+    def peaks(series: list[np.ndarray], sign: float) -> np.ndarray:
+        got = [(sign * x[: len(x) // peak * peak]).reshape(-1, peak).max(axis=1) for x in series if len(x) >= peak]
+        return np.concatenate(got) if got else np.zeros(1)
+
+    return {
+        pid: Kinematics(
             top_speed=float(np.percentile(peaks(speeds, 1.0), quantile)),
             max_acc=float(np.percentile(peaks(accs, 1.0), quantile)),
             max_dec=float(np.percentile(peaks(accs, -1.0), quantile)),
-            minutes=float(ok.sum() / fps / 60),
+            minutes=minutes,
         )
-    return out
+        for pid, (speeds, accs, minutes) in smoothed_series(track, window_s, min_minutes, max_step_speed).items()
+    }
+
+
+POPULATION_PERCENTILE = 95.0
+
+
+def smoothed_maxima(track: Tracking) -> list[tuple[float, float, float]]:
+    """Per player of one match: the maximum of his smoothed speed, acceleration and deceleration series."""
+    return [
+        (
+            float(max(x.max() for x in speeds)),
+            float(max(x.max() for x in accs)),
+            float(max((-x).max() for x in accs)),
+        )
+        for speeds, accs, _ in smoothed_series(track).values()
+    ]
+
+
+def population_kinematics(matches=IDSSE_MATCHES) -> tuple[Kinematics, int]:
+    """The IDSSE population player limits (PRD §4 "Player kinematics"): top speed, maximum acceleration, maximum
+    deceleration, each the 95th percentile across players of each player's smoothed maximum.
+
+    The PRD reads "95th percentile of smoothed values"; read here as: per player-match, the maximum of his smoothed
+    (``smoothed_series``) speed, acceleration and deceleration series; then the 95th percentile of those maxima across
+    all player-matches of the 7 IDSSE matches. The answer key and every fit give every player these values. Returns
+    the limits and the number of player-matches behind them.
+    """
+    rows = np.array([row for m in matches for row in smoothed_maxima(idsse_tracking(m))])
+    top, acc, dec = (float(np.percentile(rows[:, j], POPULATION_PERCENTILE)) for j in range(3))
+    return Kinematics(top, acc, dec, minutes=float("nan")), len(rows)
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def fit_player_limits(path: Path | None = None) -> dict:
+    """Measure ``population_kinematics`` on the 7 IDSSE matches and write it with its provenance to
+    ``halo_sport/fitted/player_limits.json``, which ``kscev.EngineConstants`` reads for every player."""
+    from halo_sport.kscev import PLAYER_LIMITS
+
+    limits, n = population_kinematics()
+    here = Path(__file__).parent
+    fitted = {
+        "top_speed": round(limits.top_speed, 4),
+        "max_acc": round(limits.max_acc, 4),
+        "max_dec": round(limits.max_dec, 4),
+        "reading": "95th percentile across players of each player's smoothed maximum (per player-match, the maximum "
+        "of the 0.4 s Savitzky-Golay speed, acceleration and deceleration series; then the 95th percentile of those "
+        "maxima across player-matches)",
+        "matches": list(IDSSE_MATCHES),
+        "player_matches": n,
+        "sha256": {
+            "inputs": {f"idsse_{m}.npz": _sha256(CACHE / f"idsse_{m}.npz") for m in IDSSE_MATCHES},
+            "code": {"tracking_data.py": _sha256(here / "tracking_data.py")},
+        },
+    }
+    Path(path or PLAYER_LIMITS).write_text(json.dumps(fitted, indent=1) + "\n")
+    return fitted
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -592,3 +664,7 @@ def scene_at(
         )
     attackers, defenders = build(att_cols), build(def_cols)
     return SceneMap(Scene(attackers, defenders, int(np.flatnonzero(att_cols == passer)[0])), att_cols, def_cols)
+
+
+if __name__ == "__main__":
+    print(json.dumps(fit_player_limits(), indent=1))

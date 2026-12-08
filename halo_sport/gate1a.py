@@ -13,6 +13,7 @@ constants to ``--constants``.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -40,7 +41,7 @@ from halo_sport.calibration import (
     usable,
     xpass_features,
 )
-from halo_sport.kscev import Engine, EngineConstants
+from halo_sport.kscev import PLAYER_LIMITS, Engine, EngineConstants, player_limits
 from halo_sport.validation_stats import auc_gain, brier_cut
 
 FITTED = Path(__file__).parent / "fitted" / "constants.json"
@@ -215,17 +216,69 @@ def svg_reliability(rows_engine, rows_xpass) -> str:
     )
 
 
+def _p_of_factory(calib, kin, workers: int, start: float) -> Callable[[GridPoint], np.ndarray]:
+    cache: dict[GridPoint, np.ndarray] = {}
+
+    def p_of(key: GridPoint) -> np.ndarray:
+        if key not in cache:
+            reaction, scale, tolerance = key
+            extra = {} if tolerance is None else {"offside_tolerance": tolerance}
+            cache[key] = engine_ps(calib, EngineConstants(reaction=reaction, timing_scale=scale, **extra), kin, workers)
+            _say(f"engine P at {key} ({time.time() - start:.0f}s)")
+        return cache[key]
+
+    return p_of
+
+
+def refit_calibration_only(args, kin, kin_report: dict, start: float) -> None:
+    """The pass-constant selection of ``main`` (grid, beta map, nested score) on the calibration passes only; writes
+    ``reaction``, ``timing_scale``, ``offside_tolerance`` and ``pass_p_map`` into ``args.constants`` and keeps every
+    other key, with the hash of the player limits the fit used."""
+    calib = release_only(load_passes(td.SC_CALIBRATION))
+    y_cal = np.array([p.completed for p in calib], float)
+    cal_matches = np.array([p.match_id for p in calib])
+    _say(f"passes: calibration {len(calib)} ({y_cal.mean():.3f} completed)")
+    p_of = _p_of_factory(calib, kin, args.workers, start)
+    best, grid = select_constants(p_of, y_cal, cal_matches, np.ones(len(y_cal), bool))
+    nested = nested_selection(p_of, y_cal, cal_matches)
+    _say(f"best {best}; nested {nested} ({time.time() - start:.0f}s)")
+    report = {"fit": {"best": best, "grid": grid, "nested": nested, "calibration_passes": len(calib)},
+              "kinematics": kin_report, "seconds": round(time.time() - start)}  # fmt: skip
+    (args.out / "gate1a_calibration_refit.json").write_text(json.dumps(report, indent=1))
+    fitted = json.loads(args.constants.read_text())
+    fitted.update(
+        reaction=best["reaction"],
+        timing_scale=best["timing_scale"],
+        offside_tolerance=EngineConstants().offside_tolerance
+        if best["offside_tolerance"] is None
+        else best["offside_tolerance"],
+        pass_p_map=[round(x, 5) for x in best["map"]],
+        pass_fit_player_limits_sha256=hashlib.sha256(PLAYER_LIMITS.read_bytes()).hexdigest(),
+    )
+    args.constants.write_text(json.dumps(fitted, indent=1) + "\n")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--out", type=Path, default=td.CACHE / "gate1a")
     ap.add_argument("--constants", type=Path, default=FITTED, help="where the fitted engine constants are written")
+    ap.add_argument("--calibration-only", action="store_true",
+                    help="refit the pass constants on the calibration matches only (no development pass is read, no "
+                    "gate verdict) and update those keys of --constants, keeping every other key")  # fmt: skip
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     start = time.time()
 
-    kin, kin_report = group_kinematics()
+    # Every player has the IDSSE population limits (``EngineConstants``, ``player_limits``; PRD §4), as in the
+    # labels: no position groups. The group means are still written for the movement model's inputs.
+    kin = None
+    group_kin, kin_report = group_kinematics()
+    kin_report = {"population_top_speed_acc_dec": list(player_limits()), "movement_groups": kin_report}
     _say(f"kinematics {kin_report} ({time.time() - start:.0f}s)")
+    if args.calibration_only:
+        refit_calibration_only(args, kin, kin_report, start)
+        return
 
     calib = release_only(load_passes(td.SC_CALIBRATION))
     dev = release_only(load_passes(td.SC_DEVELOPMENT))
@@ -295,7 +348,7 @@ def main() -> None:
                 "timing_scale": consts.timing_scale,
                 "offside_tolerance": consts.offside_tolerance,
                 "pass_p_map": [round(x, 5) for x in best["map"]],
-                "group_kinematics": {g: [round(x, 3) for x in v] for g, v in kin.items()},
+                "group_kinematics": {g: [round(x, 3) for x in v] for g, v in group_kin.items()},
             },
             indent=1,
         )
