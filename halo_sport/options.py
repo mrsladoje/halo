@@ -29,9 +29,9 @@ OPTION_COUNT_SHARES = (0.2, 0.2, 0.2, 0.2, 0.2)
 
 
 def pass_option(origin: np.ndarray, aim: np.ndarray) -> Option:
-    """A pass at ``aim`` (kept 0.5 m inside the pitch) with a ball type by distance: ground to 25 m, driven to 40 m,
-    lofted beyond."""
-    aim = np.clip(aim, (0.5, 0.5), (PITCH_X - 0.5, PITCH_Y - 0.5))
+    """A pass at ``aim`` (kept 0.5 m inside the pitch, rounded to the prompt's 0.1 m) with a ball type by distance:
+    ground to 25 m, driven to 40 m, lofted beyond. The engine labels the aim the prompt shows, digit for digit."""
+    aim = np.round(np.clip(aim, (0.5, 0.5), (PITCH_X - 0.5, PITCH_Y - 0.5)), 1)
     dist = float(np.hypot(*(aim - origin)))
     kind = "ground" if dist <= GROUND_MAX else "driven" if dist <= DRIVEN_MAX else "lofted:long"
     return Option(kind, (float(aim[0]), float(aim[1])))
