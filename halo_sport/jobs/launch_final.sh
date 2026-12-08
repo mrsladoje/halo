@@ -370,7 +370,7 @@ except Exception as e:
         W=\$!
         RC=0
         torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py \$CFG \
-          --model_name_or_path=\$R/sft-merged --max_steps=$STEPS --output_dir=\$R/grpo \
+          --model_name_or_path=\$R/sft-merged --model_name=$MODEL --max_steps=$STEPS --output_dir=\$R/grpo \
           --rollout_server_url=http://\${HF_NETWORK_GROUP_PREFIX}vllm:8000 || RC=\$?
         touch \$R/train_done; WRC=0; wait \$W || WRC=\$?
         LAST=\$(ls -d \$R/grpo/checkpoint-* 2>/dev/null | sort -V | tail -1 || true)

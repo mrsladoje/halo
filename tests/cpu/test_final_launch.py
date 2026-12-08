@@ -266,6 +266,9 @@ def test_launcher_dry_run_builds_both_stages(tmp_path, fake_hf, cand):
     assert group(calls[1]) == group(calls[2])
     # never the bucket mount for weights: the model is a repo id or the container disk
     assert "/outputs/" not in server and "--model_name_or_path=$R/sft-merged" in trainer
+    # the trainer asks the server for the model it serves (a path here is a 404 at the chat-template probe)
+    served = server.split("vllm serve ")[1].split()[0]
+    assert f"--model_name={served}" in trainer
     # more steps than the pool was sized for would mean a third pass: refused
     r = subprocess.run([sh, "grpo", cand], env=env | {"STEPS": "21"}, cwd=REPO, capture_output=True, text=True)
     assert r.returncode == 1 and "2 passes" in r.stderr
