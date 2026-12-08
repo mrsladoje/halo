@@ -17,17 +17,12 @@ from halo_sport.event_trees import (
     TreeConstants,
     near_goal,
     rebound_goal_rate,
+    with_goal_mass,
     with_recovery_share,
 )
 from halo_sport.kscev import GOAL_Y, PITCH_X, Engine, EngineConstants, Option, Scene, Team, ValueModel
 
-FALLBACK = (
-    "loose_recovery_own",
-    "attacker_recovery_block_near",
-    "attacker_recovery_block_far",
-    "attacker_recovery_save_near",
-    "rebound_goal",
-)
+SHARES = tuple(MeasuredShares.__dataclass_fields__)
 
 
 def _pass_tree(tc: TreeConstants):
@@ -65,18 +60,20 @@ def _shot_tree(tc: TreeConstants, scene: Scene, option=Option("shot:placed", (GO
     return seen[0]
 
 
-def test_the_measured_shares_file_holds_counts_and_source_for_exactly_the_five_shares():
+def test_the_measured_shares_file_holds_counts_and_source_for_the_shares_outside_after_the_refit():
     data = json.loads(MEASURED_SHARES.read_text())
-    assert set(data["shares"]) == set(FALLBACK)
+    assert data["shares"] and set(data["shares"]) <= set(SHARES)
     assert data["source"] and data["matches"]
     for s in data["shares"].values():
         assert 0 <= s["k"] <= s["n"] and s["n"] > 0
         assert sum(k for k, _ in s["by_match"].values()) == s["k"]
         assert sum(n for _, n in s["by_match"].values()) == s["n"]
+        lo, hi = s["ci"]
+        assert not lo <= s["simulated_after_refit"] <= hi  # only a share outside after the refit is replaced
     measured = MeasuredShares.load()
-    assert measured.loose_recovery_own == pytest.approx(131 / 923)
-    assert measured.attacker_recovery_block_far == pytest.approx(3 / 4)
-    assert measured.attacker_recovery_save_far is None  # inside after the refit: still simulated
+    for name in SHARES:
+        s = data["shares"].get(name)
+        assert getattr(measured, name) == (None if s is None else pytest.approx(s["k"] / s["n"]))
     assert TreeConstants.fitted().measured == measured
     assert TreeConstants.fitted(measured=None).measured is None
     assert TreeConstants().measured is None
@@ -117,6 +114,23 @@ def test_a_rebound_goal_rate_scales_the_engine_shot_p():
     assert rebound_goal_rate(p_us, np.zeros(3), 0.2).tolist() == [0.2, 0.2, 0.0]
 
 
+def test_a_goal_mass_takes_from_the_rest_of_the_paths_in_proportion():
+    race = event_trees.LooseBallRace(
+        None, np.zeros((2, 2)), np.zeros(2), np.array([0.2, 0.0]), np.array([0.0, 0.3]), np.zeros(2),
+        np.array([0, 0]), np.zeros((2, 2)), np.zeros(2), np.array([0.05, 0.45]), np.array(["goal_for", "far_line"]),
+        np.zeros(2, bool), np.array([0, 0]),
+    )  # fmt: skip
+    got = with_goal_mass(race, np.ones(2, bool), np.ones(2, bool), 0.1)
+    assert got.exit_mass[0] == pytest.approx(0.1)
+    total = got.p_us.sum() + got.p_them.sum() + got.exit_mass.sum()
+    assert total == pytest.approx(1.0)
+    assert got.p_us[0] / got.p_them[1] == pytest.approx(0.2 / 0.3)
+    assert got.exit_mass[1] / got.p_them[1] == pytest.approx(0.45 / 0.3)
+    # No path into the goal: nothing to scale.
+    dry = replace(race, exit_line=np.array(["side_line", "far_line"]))
+    assert with_goal_mass(dry, np.ones(2, bool), np.ones(2, bool), 0.1) is dry
+
+
 def test_the_pass_tree_takes_the_measured_loose_recovery_and_simulates_the_rest():
     q = 131 / 923
     simulated = es.pass_shares(_pass_tree(TreeConstants()))
@@ -132,7 +146,7 @@ def test_the_shot_tree_takes_the_measured_recovery_of_its_side_and_simulates_the
     scene = _shot_scene(mate)
     measured = MeasuredShares(
         attacker_recovery_block_near=0.1, attacker_recovery_block_far=0.75, attacker_recovery_save_near=0.05,
-        rebound_goal=0.0,
+        rebound_goal=0.0, goal_deflection=0.05,
     )  # fmt: skip
     sim = es.shot_shares(_shot_tree(TreeConstants(), scene))
     got = es.shot_shares(_shot_tree(TreeConstants(measured=measured), scene))
@@ -142,12 +156,17 @@ def test_the_shot_tree_takes_the_measured_recovery_of_its_side_and_simulates_the
     if "recovery_parried" in sim:
         if side == "near":
             assert got["recovery_parried"] == pytest.approx(0.05)
-        else:  # the save on the far side is not measured: still simulated
+        else:  # the save on the far side is not given here: still simulated
             assert got["recovery_parried"] == pytest.approx(sim["recovery_parried"])
-    # Corners, deflected goals and the branch masses stay the simulated ones.
+    assert sim["goal_deflection"] > 0 and got["goal_deflection"] == pytest.approx(0.05)
+    # The branch masses stay the simulated ones.
     for name, value in sim.items():
-        if name.startswith("branch_") or name in ("corner_after_shot", "goal_deflection"):
+        if name.startswith("branch_"):
             assert got[name] == pytest.approx(value)
+    # Without the goal share the corners are the simulated ones too.
+    no_goal = es.shot_shares(_shot_tree(TreeConstants(measured=replace(measured, goal_deflection=None)), scene))
+    assert no_goal["corner_after_shot"] == pytest.approx(sim["corner_after_shot"])
+    assert no_goal["goal_deflection"] == pytest.approx(sim["goal_deflection"])
 
 
 def test_without_measured_shares_the_shot_tree_is_unchanged():

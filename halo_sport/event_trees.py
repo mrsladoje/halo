@@ -86,7 +86,8 @@ class MeasuredShares:
     """Measured event shares the trees take as inputs in place of the simulated ones (PRD §6.1 fallback): our
     recovery among in-play loose balls after a failed pass; the attackers' recovery after a block or a parried save,
     by whether an attacker other than the shooter stands near the goal (``NEAR_GOAL_M``); the goal rate of the
-    rebound shots after the attackers recover a block or a parry. ``None``: the trees simulate that share."""
+    rebound shots after the attackers recover a block or a parry; a goal after a defending touch (a loose ball into the
+    net) among all failures of a shot. ``None``: the trees simulate that share."""
 
     loose_recovery_own: float | None = None
     attacker_recovery_block_near: float | None = None
@@ -94,6 +95,7 @@ class MeasuredShares:
     attacker_recovery_save_near: float | None = None
     attacker_recovery_save_far: float | None = None
     rebound_goal: float | None = None
+    goal_deflection: float | None = None
 
     @classmethod
     def load(cls, path: Path = MEASURED_SHARES) -> MeasuredShares | None:
@@ -841,6 +843,27 @@ def rebound_goal_rate(p_us: np.ndarray, shot_p: np.ndarray, rate: float) -> np.n
     return np.where(p_us > 1e-6, rate, 0.0)
 
 
+def with_goal_mass(race: LooseBallRace, rows: np.ndarray, exits: np.ndarray, goal: float) -> LooseBallRace:
+    """``race`` with the mass of its exits into the goal (``goal_for``) on ``exits`` set to ``goal``, and every other
+    entry of those paths (points ``rows`` and the rest of ``exits``) scaled so the paths keep their total mass. The
+    race still decides where the ball goes in and where the rest ends. Without a path into the goal, or with less
+    mass on the paths than ``goal``, the goal mass is as near ``goal`` as the paths allow."""
+    into = exits & (race.exit_line == "goal_for")
+    now = float(race.exit_mass[into].sum())
+    total = float(race.p_us[rows].sum() + race.p_them[rows].sum() + race.exit_mass[exits].sum())
+    rest = total - now
+    if now <= 1e-12 or total <= 1e-12:
+        return race
+    goal = min(goal, total)
+    keep = (total - goal) / rest if rest > 1e-12 else 1.0
+    p_us, p_them, mass = race.p_us.copy(), race.p_them.copy(), race.exit_mass.copy()
+    p_us[rows] *= keep
+    p_them[rows] *= keep
+    mass[exits & ~into] *= keep
+    mass[into] *= goal / now
+    return replace(race, p_us=p_us, p_them=p_them, exit_mass=mass)
+
+
 def near_goal(scene: Scene) -> bool:
     """An attacker other than the shooter (``scene.passer``) within ``NEAR_GOAL_M`` of the goal centre."""
     mates = np.arange(len(scene.attackers.pos)) != scene.passer
@@ -1476,8 +1499,16 @@ class EventTrees:
         every = LooseBalls.concat(balls)
         race = loose_ball_race(frame, every, consts, tc.race)
         # Measured shares replace the simulated ones (PRD §6.1 fallback): the attackers' recovery per rebound branch
-        # and side, and the rebound goal rate after a recovery.
+        # and side, the rebound goal rate after a recovery, and the goal after a defending touch.
         measured = tc.measured or MeasuredShares()
+        if measured.goal_deflection is not None:
+            failures = sum(m for _, m, _ in settled) + sum(m for *_, m in loose)
+            race = with_goal_mass(
+                race,
+                np.ones(len(race.p_us), bool),
+                np.ones(len(race.exit_mass), bool),
+                measured.goal_deflection * failures,
+            )
         side = "near" if near_goal(scene) else "far"
         rebound_rows = {}
         for name, lo, hi, _ in loose:
