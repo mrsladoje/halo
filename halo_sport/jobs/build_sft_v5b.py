@@ -333,10 +333,15 @@ def _msg(r: Mapping, source: str) -> dict:
             "id": r["id"], "layout": r.get("layout"), "source": source}  # fmt: skip
 
 
-def pick_replay(v5_sft: Path, n: int) -> tuple[list[dict], dict]:
+def pick_replay(v5_sft: Path, n: int, exclude=None) -> tuple[list[dict], dict]:
+    """``exclude(row) -> bool`` drops rows before the seeded order (None: every row, the v5b build)."""
     by: dict[str, list[dict]] = {}
+    dropped = 0
     for x in v5_sft.read_text().splitlines():
         r = json.loads(x)
+        if exclude is not None and exclude(r):
+            dropped += 1
+            continue
         by.setdefault(r["source"], []).append(r)
     quota = dict(REPLAY) | {"football": n - sum(REPLAY.values())}
     out = []
@@ -345,7 +350,7 @@ def pick_replay(v5_sft: Path, n: int) -> tuple[list[dict], dict]:
         if len(rows) < k:
             raise SystemExit(f"replay: only {len(rows)} {src} rows for {k}")
         out += [r | {"source": f"replay_{src}"} for r in rows[:k]]
-    return out, {"replay": len(out), "by_source": quota}
+    return out, {"replay": len(out), "by_source": quota} | ({"excluded": dropped} if exclude is not None else {})
 
 
 def build(args) -> None:

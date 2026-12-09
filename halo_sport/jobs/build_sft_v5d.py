@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import time
 from collections import Counter
@@ -65,6 +66,12 @@ MIN_GAP = 0.08  # the true winner leads by this share of the EV range in every r
 CROSS_MARGIN = 0.10  # a crossing edit lands this share of the EV range past the boundary
 DIRECTIONS = {"crossing": ("runner_cost_down", "winner_cost_up"), "noncrossing": ("toward", "away")}
 REPLAY = {"general": 300, "plain_football": 75, "football_tags": 450}
+TRANSFER_RE = re.compile(r"\b(pot_before_bet|bet|delivery_val|crash_loss|payout|stake)\b")
+
+
+def has_transfer_word(row: dict) -> bool:
+    """A replay row with any transfer-set column name, even as a plain word, is dropped (strict 0-column rule)."""
+    return bool(TRANSFER_RE.search(" ".join(m["content"] for m in row["messages"])))
 
 
 def _sha(s: str) -> str:
@@ -503,7 +510,8 @@ def build(args) -> None:
         assert not head & TRANSFER_WORDS, r["id"]
     n_family = len(fam_rows)
     v5b.REPLAY = REPLAY  # pick_replay reads the module quota
-    replay, rp_rep = v5b.pick_replay(args.v5 / "sft.jsonl", n_family) if n_family >= sum(REPLAY.values()) else ([], {})
+    replay, rp_rep = (v5b.pick_replay(args.v5 / "sft.jsonl", n_family, exclude=has_transfer_word)
+                      if n_family >= sum(REPLAY.values()) else ([], {}))
     for out_dir, rows, label in ((args.out, fam_rows, "v5d"), (args.control_out, ctrl_rows, "ctrl")):
         if out_dir is None:
             continue
