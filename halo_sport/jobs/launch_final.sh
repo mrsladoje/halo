@@ -580,10 +580,10 @@ print(s[0].commit_id)" 2>/dev/null; }
     echo "estimate $CAND evalfinal: setup ~8 min; SFT spike ~10 min; per arm ~4 min merge + ~7 min Gate 2 + ~10 min spike;" \
       "timeout $EVAL_TIMEOUT caps it at \$$(calc "${EVAL_TIMEOUT%m} / 60 * $PRICE_H200")"
     echo "SFT model: $SFT_REPO@$SFT_REV"
-    [ "$MODE" = --detach ] && snapshot evalfinal
+    [ "$MODE" = --detach ] && snapshot evalfinal${EVAL_SUFFIX:+-$EVAL_SUFFIX}  # EVAL_SUFFIX: parallel jobs, own bucket file
     R=/tmp/run
     PYV="PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/g2_src /tmp/vllm/bin/python"
-    run_job "fin-eval-$CAND" --flavor h200 --timeout "$EVAL_TIMEOUT" --secrets HF_TOKEN --label "final=$ENG8-eval" \
+    run_job "fin-eval-$CAND${EVAL_SUFFIX:+-$EVAL_SUFFIX}" --flavor h200 --timeout "$EVAL_TIMEOUT" --secrets HF_TOKEN --label "final=$ENG8-eval" \
       -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
       -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$EVAL_INPUTS:/ev:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -uo pipefail
@@ -600,7 +600,7 @@ print(s[0].commit_id)" 2>/dev/null; }
         test -f $R/sft-merged/config.json || { echo 'SFT merge failed' >&2; exit 1; }
         wait \$VLLM_PID || { tail -30 /tmp/vllm_install.log; exit 1; }
         mkdir -p /tmp/g2_src && cp -r /workspace/halo_sport /tmp/g2_src/
-        save() { tar czf $R/eval_raw.tgz -C $R out && hf buckets cp $R/eval_raw.tgz $BUCKET/final/$ENG8/$CAND/evalfinal${GRPO_TAG:+-$GRPO_TAG}/eval_raw.tgz || true; }
+        save() { tar czf $R/eval_raw.tgz -C $R out && hf buckets cp $R/eval_raw.tgz $BUCKET/final/$ENG8/$CAND/evalfinal${GRPO_TAG:+-$GRPO_TAG}${EVAL_SUFFIX:+-$EVAL_SUFFIX}/eval_raw.tgz || true; }
         WS=\$PWD
         cd /tmp/g2_src
         if [ -z "${SKIP_SFT_SPIKE:-}" ]; then
