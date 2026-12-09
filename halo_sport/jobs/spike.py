@@ -280,6 +280,8 @@ def run(args) -> None:
     stop = core.stop_ids(tok)
     times: dict = {}
     plan = [(s, G, (EDIT_SEED,)) for s in ("a", "c", "d")] + [(s, 1, SEEDS) for s in ("p3_base", "p3_twin", "e")]
+    if args.edits_only:  # re-sample only the trace edits, from base answers saved by an earlier run
+        plan = []
     with core.Server(args.model, args.tokenizer, args.serve_args, args.port, None, name="spike") as srv:
         times["server_start_s"] = round(srv.seconds_start, 1)
         for name, n, seeds in plan:
@@ -298,7 +300,8 @@ def run(args) -> None:
                 sys.stdout.write(f"SPIKE {name} seed {seed}: {len(comps)} x {n} in {times[f'{name}.seed{seed}_s']} s\n")
                 sys.stdout.flush()
         pairs = _rows(inputs / "p3" / "pairs.jsonl")
-        base42 = [{"id": c["id"], **c["answers"][0]} for c in _rows(raw / f"p3_base.seed{EDIT_SEED}.jsonl")]
+        base_file = (inputs if args.edits_only else raw) / f"p3_base.seed{EDIT_SEED}.jsonl"
+        base42 = [{"id": c["id"], **c["answers"][0]} for c in _rows(base_file)]
         edits = faithfulness.edit_items(pairs, base42)
         _write(raw / "p3_edit_items.jsonl", edits)
         for part in ("p3_edit_tag", "p3_edit_audit"):
@@ -607,6 +610,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--port", type=int, default=8000)
     r.add_argument("--concurrency", type=int, default=32)
     r.add_argument("--out", required=True)
+    r.add_argument("--edits-only", action="store_true",
+                   help="sample only the P3 trace edits, built from <inputs>/p3_base.seed42.jsonl of an earlier run")
     s = sub.add_parser("score")
     s.add_argument("--inputs", required=True)
     s.add_argument("--raw", required=True)

@@ -19,6 +19,8 @@ MODEL=google/gemma-4-26B-A4B-it
 TRAIN_IMAGE=public.ecr.aws/whitecircle/halo:hopper-1.3.0
 PRICE_H200=5.00
 TIMEOUT=${SPIKE_TIMEOUT:-35m}
+TAG=${SPIKE_TAG:-spike}            # names the bucket file and the local launch snapshot
+RUN_ARGS=${SPIKE_RUN_ARGS:-}       # e.g. --edits-only
 MODE=--dry-run
 [ "${SUBMIT:-0}" = 1 ] && MODE=--detach
 cd "$(git rev-parse --show-toplevel)"
@@ -41,7 +43,7 @@ echo "estimate spike: base download ~3 min + merge ~4 min (vLLM install in paral
   "~6-10 min sampling; job ~22 min ~ \$$(calc() { "$PY" -c "print(round($1, 2))"; }; calc "22 / 60 * $PRICE_H200");" \
   "timeout $TIMEOUT caps it at \$$("$PY" -c "print(round(${TIMEOUT%m} / 60 * $PRICE_H200, 2))"). SFT $SFT_REPO@$SFT_REV"
 if [ "$MODE" = --detach ]; then
-  dir=/Users/admin/Projects/white/data/grpo_phase1/spike/_launch
+  dir=/Users/admin/Projects/white/data/grpo_phase1/spike/_launch$([ "$TAG" = spike ] || echo "_$TAG")
   mkdir -p "$dir/code"
   rsync -a --delete ./halo_sport/ "$dir/code/halo_sport/"
   printf '%s\n' "REPO_COMMIT=$(git rev-parse HEAD)" "SFT_REV=$SFT_REV" "SUBMITTED_AT=$(date -u +%Y-%m-%dT%H:%M:%S)" > "$dir/run.env"
@@ -67,11 +69,11 @@ out=$("$HF" jobs run "$MODE" --name spike-sft-v5 --flavor h200 --timeout "$TIMEO
     cd /tmp/sp_src
     RC=0
     PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/sp_src /tmp/vllm/bin/python -m halo_sport.jobs.spike run --inputs /spike \
-      --model $R/sft-merged --tokenizer $MODEL --out $R/raw || RC=\$?
+      --model $R/sft-merged --tokenizer $MODEL --out $R/raw $RUN_ARGS || RC=\$?
     tar czf $R/spike_raw.tgz -C $R raw || true
     echo SPIKE_RAW_B64_BEGIN; base64 -w 0 $R/spike_raw.tgz; echo; echo SPIKE_RAW_B64_END
     cp $R/spike_raw.tgz $OUT/ || true
-    hf buckets cp $R/spike_raw.tgz $BUCKET/spike/spike_raw.tgz || true
+    hf buckets cp $R/spike_raw.tgz $BUCKET/spike/${TAG}_raw.tgz || true
     sync; exit \$RC")
 echo "$out"
 if [ "$MODE" = --detach ]; then
