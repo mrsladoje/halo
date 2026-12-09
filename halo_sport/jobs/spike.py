@@ -309,6 +309,19 @@ def run(args) -> None:
                 times[f"{name}.seed{seed}_s"] = round(time.time() - t, 1)
                 sys.stdout.write(f"SPIKE {name} seed {seed}: {len(comps)} x {n} in {times[f'{name}.seed{seed}_s']} s\n")
                 sys.stdout.flush()
+        if args.logit_prompts:  # checkpoint identity: top-20 next-token logprobs of fixed prompts, as served
+            from halo_sport.probe_models import _post  # noqa: PLC0415
+
+            recs = []
+            for it in _rows(Path(args.logit_prompts)):
+                ids = render_ids(tok, it)
+                body = {"model": srv.name, "prompt": ids, "n": 1, "temperature": 0.0, "max_tokens": 1,
+                        "logprobs": 20, "stop_token_ids": list(stop)}  # fmt: skip
+                ch = _post(f"{srv.base}/v1/completions", body)["choices"][0]
+                top = ch["logprobs"]["top_logprobs"][0]
+                recs.append({"id": it["id"], "n_prompt_tokens": len(ids), "top": top})
+            _write(raw / "logits_vllm.jsonl", recs)
+            sys.stdout.write(f"SPIKE logits_vllm: {len(recs)} prompts\n")
         if args.plan or not (inputs / "p3" / "pairs.jsonl").exists():
             (raw / "times.json").write_text(json.dumps(times, indent=1) + "\n")
             sys.stdout.write(f"SPIKE_TIMES {json.dumps(times)}\n")
@@ -627,6 +640,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--concurrency", type=int, default=32)
     r.add_argument("--out", required=True)
     r.add_argument("--plan", default="", help="sets to sample instead of the default plan: name:answers[:seeds], ...")
+    r.add_argument("--logit-prompts", default="", help="jsonl of items: top-20 next-token logprobs as served")
     r.add_argument("--edits-only", action="store_true",
                    help="sample only the P3 trace edits, built from <inputs>/p3_base.seed42.jsonl of an earlier run")
     s = sub.add_parser("score")

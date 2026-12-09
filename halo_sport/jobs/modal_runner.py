@@ -64,11 +64,24 @@ outputs = modal.Volume.from_name("halo-outputs", create_if_missing=True)
     memory=128 * 1024,
     ephemeral_disk=800 * 1024,
 )
-def run_script(script: str, run_id: str) -> int:
+def run_script(script: str, run_id: str, timeout_min: float) -> int:
+    """Run ``script`` with bash; commit both volumes; return its exit code (124: stopped at the soft timeout)."""
     os.makedirs(f"/outputs/{run_id}", exist_ok=True)
     env = dict(os.environ, HALO_RUN=run_id, HALO_OUT=f"/outputs/{run_id}")
     t0 = time.time()
-    rc = subprocess.run(["bash", "-lc", script], env=env).returncode
+    # The script stops 4 minutes before the hard Modal timeout, so its partial outputs still reach the volume.
+    budget = max(60.0, float(timeout_min) * 60 - 240)
+    proc = subprocess.Popen(["bash", "-lc", script], env=env, start_new_session=True)
+    try:
+        rc = proc.wait(timeout=budget)
+    except subprocess.TimeoutExpired:
+        print(f"HALO_JOB_SOFT_TIMEOUT after {budget:.0f} s: stopping the script, keeping its outputs", flush=True)
+        os.killpg(proc.pid, 15)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, 9)
+        rc = 124
     with open(f"/outputs/{run_id}/_exit.txt", "w") as f:
         f.write(f"rc={rc} seconds={time.time() - t0:.0f}\n")
     outputs.commit()
@@ -82,7 +95,7 @@ def main(script: str, name: str, local_out: str = ""):
     run_id = f"{name}-{time.strftime('%m%d-%H%M%S')}"
     body = open(script).read()
     print(f"HALO_JOB_START run={run_id} image={KIND} gpu={GPU} timeout={TIMEOUT_MIN} min mounts={MOUNTS}", flush=True)
-    rc = run_script.remote(body, run_id)
+    rc = run_script.remote(body, run_id, float(TIMEOUT_MIN))
     if local_out:
         os.makedirs(local_out, exist_ok=True)
         subprocess.run([sys.executable, "-m", "modal", "volume", "get", "--force", "halo-outputs", f"/{run_id}", local_out],
