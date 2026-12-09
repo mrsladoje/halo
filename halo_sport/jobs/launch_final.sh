@@ -276,7 +276,7 @@ EOF
     echo "estimate $CAND sft: $SFT_ROWS rows ~ $SFT_STEPS steps x ${SFT_S} s = ${TRAIN_MIN} min training;" \
       "job ~$(( TRAIN_MIN + 30 )) min ~ \$$(calc "($TRAIN_MIN + 30) / 60 * $PRICE_H200"); timeout $SFT_TIMEOUT" \
       "caps it at \$$(calc "${SFT_TIMEOUT%m} / 60 * $PRICE_H200")"
-    INIT_CMD=true; MODEL_FLAG=; JOIN_CMD=true
+    INIT_CMD=true; MODEL_FLAG=; JOIN_CMD=true; SKIP_MORE=
     if [ -n "$INIT_SFT_REPO" ]; then
       [ -n "$INIT_SFT_REV" ] || { echo "INIT_SFT_REPO needs INIT_SFT_REV (a sealed revision)" >&2; exit 2; }
       "$HUBPY" -c "
@@ -291,6 +291,8 @@ print('continuation from', '$INIT_SFT_REPO', c[0].commit_id)" || exit 1
         test -f /tmp/run/init-merged/config.json || { echo 'merge of base + init adapter failed' >&2; exit 1; }
         python -c \"from transformers import AutoTokenizer as T; t=T.from_pretrained('$MODEL'); t.save_pretrained('/tmp/run/init-merged'); print('tokenizer', len(t))\""
       MODEL_FLAG=--model_name_or_path=/tmp/run/init-merged
+      # The trainer's README names the local merged dir as base_model, which the Hub refuses (Dec 9): leave it out.
+      SKIP_MORE=,README.md
       JOIN_CMD="python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$ADAPTER --path-in-repo delta-adapter
         python -m halo_sport.join_adapters --first \$INIT --second \$ADAPTER --out /tmp/run/joined
         rm -rf /tmp/run/init-merged; ADAPTER=/tmp/run/joined"
@@ -299,7 +301,7 @@ print('continuation from', '$INIT_SFT_REPO', c[0].commit_id)" || exit 1
     [ "$MODE" = --detach ] && snapshot sft
     run_job "fin-sft-$CAND" --flavor h200 --timeout "$SFT_TIMEOUT" --secrets HF_TOKEN \
       --label "final=$ENG8-sft" -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
-      -e ENGINE_COMMIT="$ENGINE_COMMIT" -e HUB_SYNC_SKIP="tokenizer.json,optimizer.pt,scheduler.pt,rng_state*.pth,training_args.bin" \
+      -e ENGINE_COMMIT="$ENGINE_COMMIT" -e HUB_SYNC_SKIP="tokenizer.json,optimizer.pt,scheduler.pt,rng_state*.pth,training_args.bin$SKIP_MORE" \
       -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$CODE/jinja-templates:/workspace/jinja-templates:ro" -v "$DATA:/data:ro" -v "$BUCKET:/outputs" \
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
