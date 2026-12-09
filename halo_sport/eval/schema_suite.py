@@ -142,7 +142,7 @@ def mcnemar_exact(a: Sequence[float], b: Sequence[float]) -> dict:
     n = n01 + n10
     k = min(n01, n10)
     p = min(1.0, 2 * sum(math.comb(n, i) for i in range(k + 1)) / 2**n) if n else 1.0
-    return {"a_only": n10, "b_only": n01, "p_exact": round(p, 5)}
+    return {"a_only": n10, "b_only": n01, "p_exact": float(f"{p:.3g}")}
 
 
 def paired(ua: Mapping[str, float], ub: Mapping[str, float], seed: int = 20261210) -> dict:
