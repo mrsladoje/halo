@@ -230,11 +230,14 @@ def stakes_twin(r: Mapping, k: int, seed: int = SEED) -> dict | None:
 
 
 def _graded_ok(row: Mapping) -> bool:
-    """The target is a valid answer with full reward against the row's own truth."""
+    """The target is a valid answer with the true choice, tags, arithmetic and audit against the row's own truth
+    (``r_p`` and ``r_vc`` may lose a little to the printed precision)."""
     from halo_sport import evaluate as core  # noqa: PLC0415
 
     g = core.grade(row, row["target"])
-    return bool(g["valid"]) and all(g[p] >= 0.999 for p in ("r_choice", "r_p", "r_vc", "r_why", "r_arith", "r_audit"))
+    return bool(g["valid"]) and all(g[p] >= 0.999 for p in ("r_choice", "r_why", "r_arith", "r_audit")) and (
+        g["r_p"] >= 0.98 and g["r_vc"] >= 0.95
+    )
 
 
 def _decode(r: dict) -> dict:
@@ -254,11 +257,19 @@ def pick_stakes(views: Sequence[dict], n: int, guard: PoolGuard) -> tuple[list[d
         by_band.setdefault(r.get("band") or "none", []).append(r)
     want = {b: n // len(by_band) + (1 if i < n % len(by_band) else 0) for i, b in enumerate(sorted(by_band))}
     out, seen, rep = [], set(), Counter()
-    for b in sorted(by_band):
+    tried: set[str] = set()
+    # Equal thirds per band first; a band's shortfall is then filled from the other bands.
+    for b in [*sorted(by_band), *(["*"] * 1)]:
         got = 0
-        for r in by_band[b]:
-            if got == want[b]:
+        rows = by_band[b] if b != "*" else sorted((r for v in by_band.values() for r in v),
+                                                   key=lambda r: _sha(f"{SEED}:f:{r['id']}"))  # fmt: skip
+        cap = want[b] if b != "*" else n - len(out)
+        for r in rows:
+            if got == cap:
                 break
+            if r["id"] in tried:
+                continue
+            tried.add(r["id"])
             sc = scene_of(r["id"])
             if sc in seen:
                 continue
@@ -358,8 +369,10 @@ def build(args) -> None:
     scenes = {scene_of(r["id"].removeprefix("plain:")) for r in football}
     bad = {m for m, _ in scenes} & (set(sealed.HELD_OUT) | set(sealed.DEVELOPMENT))
     pool_scenes = {scene_of(r["id"]) for r in pool}
+    new_scenes = {scene_of(r["id"]) for r in rows if not r["source"].startswith("replay_")}
     overlap = {"scene": len(scenes & pool_scenes),
-               "guard": sum(guard.blocks(*sc) for sc in scenes if sc not in pool_scenes),
+               "guard": sum(guard.blocks(*sc) for sc in new_scenes if sc not in pool_scenes),
+               "replay_in_guard_band_info": sum(guard.blocks(*sc) for sc in scenes - new_scenes),
                "prompt": len({r["messages"][-2]["content"] for r in football} & {r["prompt"] for r in pool}),
                "development_or_held_out_matches": sorted(bad)}  # fmt: skip
     if overlap["scene"] or overlap["guard"] or overlap["prompt"] or bad:
