@@ -83,7 +83,8 @@ ARM=${ARM:-full}
 # GRPO_CFG: the GRPO config (default the phase 1 one; the arms after the smoke: halo_sport/jobs/grpo_phase1_v2_gemma4.yaml).
 GRPO_CFG=${GRPO_CFG:-halo_sport/jobs/grpo_phase1_$CAND.yaml}
 case "$ARM" in full) ARM_SFX= ;; choice) ARM_SFX=-choice ;; *) echo "ARM must be full or choice" >&2; exit 2 ;; esac
-GRPO_REPO=$NS/halo-final-$CAND-grpo1$ARM_SFX-$ENG8
+# GRPO_TAG (for example v2): a new adapter repo, so the partial repos of an earlier launch stay untouched.
+GRPO_REPO=$NS/halo-final-$CAND-grpo1${GRPO_TAG:-}$ARM_SFX-$ENG8
 PLAIN_REPO=$NS/halo-final-$CAND-plain-$ENG8
 OUT=/outputs/final/$ENG8/$CAND
 RL_FLAGS=(--port 8000 --dtype auto --weight-transfer-config '{"backend":"nccl"}' --return-tokens-as-token-ids
