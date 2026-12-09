@@ -84,6 +84,24 @@ try:
 except ImportError:  # the CPU engine venv has no Halo training stack; grpo_record and grade_completion still work
     EnvironmentBase = None
 
+def reward_weights(weights: Mapping[str, float]) -> RewardWeights:
+    """``RewardWeights`` from a part -> weight mapping (``environment_kwargs.weights``); a part not named keeps its
+    default weight. Phase 4 arms: choice-only at 0.45 names all six parts; full-minus-audit names ``audit: 0``."""
+    fields = set(RewardWeights.__dataclass_fields__)
+    unknown = set(weights) - fields
+    if unknown:
+        raise ValueError(f"unknown reward parts {sorted(unknown)}; known: {sorted(fields)}")
+    values = {}
+    for name, value in weights.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0 or value == float("inf"):
+            raise ValueError(f"weight {name} must be a finite number >= 0, got {value!r}")
+        values[name] = float(value)
+    out = RewardWeights(**values)
+    if sum(getattr(out, f) for f in fields) <= 0:
+        raise ValueError("at least one reward weight must be positive")
+    return out
+
+
 if EnvironmentBase is not None:
 
     class KscevDecisionEnvironment(EnvironmentBase):
@@ -96,10 +114,20 @@ if EnvironmentBase is not None:
         LENGTH_CUTOFF_NUDGE = "Your answer was cut off. Write the complete decision block."
         EMPTY_TURN_NUDGE = "Your answer was empty. Write the decision block."
 
-        def __init__(self, choice_only: bool = False, system_prompt: str | None = None, **kwargs):
+        def __init__(
+            self,
+            choice_only: bool = False,
+            weights: Mapping[str, float] | None = None,
+            system_prompt: str | None = None,
+            **kwargs,
+        ):
             if not isinstance(choice_only, bool):
                 raise TypeError(f"choice_only must be a bool, got {choice_only!r}")
-            weights = RewardWeights.choice_only() if choice_only else RewardWeights()
+            if weights is not None and choice_only:
+                raise ValueError("give choice_only or weights, not both")
+            weights = reward_weights(weights) if weights is not None else (
+                RewardWeights.choice_only() if choice_only else RewardWeights()
+            )
             self.reward_config = RewardConfig(weights=weights)
             if system_prompt is not None:
                 self.system_prompt = system_prompt

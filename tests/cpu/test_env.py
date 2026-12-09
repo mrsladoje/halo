@@ -247,3 +247,43 @@ def test_environment_choice_only_arm(env):
     (step,) = arm.step(ids, [engine_answer(TRUTH)], [{"finish_reason": "stop"}])
     assert step.trajectory.info["reward_components"]["reward/objective"] == pytest.approx(1.0)
     assert json.loads(record["answer"])["listed_ids"] == LISTED
+
+
+def test_environment_weights_arms(env):
+    record = grpo_record(ROW)
+    full = kscev_env.KscevDecisionEnvironment()
+    assert kscev_env.KscevDecisionEnvironment(weights={}).reward_config == full.reward_config
+    zero = dict(choice=0.45, p=0, vc=0, why=0, arith=0, audit=0)
+    choice45 = kscev_env.KscevDecisionEnvironment(weights=zero)
+    assert choice45.reward_config.weights == kscev_env.RewardWeights(**zero)
+    no_audit = kscev_env.KscevDecisionEnvironment(weights={"audit": 0})
+    assert no_audit.reward_config.weights.audit == 0.0
+    assert no_audit.reward_config.weights.choice == full.reward_config.weights.choice
+    ids, _ = choice45.reset([record["prompt"]], [{"answer": record["answer"]}])
+    (step,) = choice45.step(ids, [engine_answer(TRUTH)], [{"finish_reason": "stop"}])
+    assert step.trajectory.info["reward_components"]["reward/objective"] == pytest.approx((0.45 + 1) / 2)
+
+
+@pytest.mark.parametrize("bad", [{"chioce": 1.0}, {"audit": -0.1}, {"audit": float("nan")}, {"audit": True},
+                                 dict(choice=0, p=0, vc=0, why=0, arith=0, audit=0)])
+def test_environment_weights_refused(env, bad):
+    with pytest.raises(ValueError):
+        kscev_env.KscevDecisionEnvironment(weights=bad)
+
+
+def test_environment_weights_and_choice_only_refused(env):
+    with pytest.raises(ValueError):
+        kscev_env.KscevDecisionEnvironment(choice_only=True, weights={"audit": 0})
+
+
+def test_reward_weights_helper():
+    from halo_sport.reward import RewardWeights
+
+    assert kscev_env.reward_weights({}) == RewardWeights()
+    assert kscev_env.reward_weights({"audit": 0}) == RewardWeights(audit=0.0)
+    zero = dict(choice=0.45, p=0, vc=0, why=0, arith=0, audit=0)
+    assert kscev_env.reward_weights(zero) == RewardWeights(**zero)
+    for bad in ({"chioce": 1.0}, {"audit": -0.1}, {"audit": float("nan")}, {"audit": True}, {"audit": float("inf")},
+                dict(choice=0, p=0, vc=0, why=0, arith=0, audit=0)):
+        with pytest.raises(ValueError):
+            kscev_env.reward_weights(bad)
