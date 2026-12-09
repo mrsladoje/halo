@@ -612,7 +612,8 @@ def score(args) -> dict:
 
     out = {"times": json.loads((raw / "times.json").read_text()) if (raw / "times.json").exists() else None}
     sft = sft_target_slopes(Path(args.sft)) if args.sft else {}
-    out["a"] = score_a(_rows(inputs / "a.jsonl"), load("a"), sft)
+    if load("a"):  # set (a) is sampled only when its manifest lists it (the final suite does not)
+        out["a"] = score_a(_rows(inputs / "a.jsonl"), load("a"), sft)
     out["c"] = score_c(_rows(inputs / "c.jsonl"), load("c"))
     if (inputs / "cdev.jsonl").exists():  # stated-stakes twins of development rows (final evaluation)
         out["cdev"] = score_c(_rows(inputs / "cdev.jsonl"), load("cdev"))
