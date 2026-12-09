@@ -43,6 +43,8 @@ def render(item: Mapping, mode: str) -> tuple[str | None, str, int]:
         raise ValueError(f"mode {mode!r} is not one of {MODES}")
     if mode == "decision" or item.get("system") is None or item.get("fixed_prompt"):
         return item.get("system"), item["prompt"], int(item.get("max_tokens", 360))
+    if item.get("prompt_neutral"):  # a transfer item: the domain-neutral p/v/c prompt with its own payoff unit
+        return item["system_neutral"], item["prompt_neutral"], FACTORED_MAX_TOKENS
     return SYSTEM, factored_user(item["prompt"], bool(item.get("sportd"))), FACTORED_MAX_TOKENS
 
 

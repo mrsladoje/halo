@@ -54,10 +54,21 @@ SET_FILES = {
     "m3": "sportd/m3.jsonl",
     "m4": "sportd/m4.jsonl",
     "general": "general/items.jsonl",
+    # The 4 sealed transfer sets, re-rendered to the current contract by ``prepare-transfer`` INSIDE the final run
+    # (the path keeps the ``eval/<set>`` shape, so the seal applies to the prepared copy too).
+    "t_m5": "eval/m5/items_v4.jsonl",
+    "t_m8": "eval/m8/items_v4.jsonl",
+    "t_m10a": "eval/m10a/items_v4.jsonl",
+    "t_m10b": "eval/m10b/items_v4.jsonl",
 }
-MODELS = {  # the 4 rows of the final run (PRD §5.2, §6.4): name -> prompt mode
+TRANSFER = {"t_m5": "m5", "t_m8": "m8", "t_m10a": "m10a", "t_m10b": "m10b"}
+MODELS = {  # the rows of the final run (PRD §5.2, §6.4; Phase 3 plan Stage 3): name -> prompt mode
     "base": "factored",
     "sft": "decision",
+    "sft_v5": "decision",
+    "sft_v5b": "decision",
+    "sft_v5d": "decision",
+    "sft_v5d_ctrl": "decision",
     "grpo_full": "decision",
     "grpo_choice": "decision",
 }
@@ -81,6 +92,10 @@ def load_sets(inputs: Path, final_sealed_run: bool, only: Sequence[str] | None =
         if only and name not in only:
             continue
         path = inputs / rel
+        if name in TRANSFER:
+            if not only and not sealed.final_run_allowed(final_sealed_run):
+                continue  # a development run never touches a transfer path
+            sealed.check_transfer_path(path, final_sealed_run)  # asked for: the seal before any stat or open
         if path.exists():
             rows = read_jsonl(path)
             sealed.check_matches({r["match"] for r in rows if "match" in r}, final_sealed_run)
@@ -153,12 +168,67 @@ def score_raw(inputs: Path, raw: Path, mode: str, final_sealed_run: bool = False
             out["p3"]["b"] = _guard("p3b", faithfulness.score_edits, read_jsonl(edits), flat)
         if all(isinstance(v, dict) and "NOT_SCORED" not in v for v in out["p3"].values()):
             out["p3"]["failures"] = faithfulness.failures(out["p3"]["a_c"], out["p3"].get("b"))
+    for name in TRANSFER:
+        if name in sets and name in comps:
+            out[name] = _guard(name, score_transfer, sets[name], comps[name], mode)
     if "general" in sets and "general" in comps:
         from halo_sport.eval import general  # noqa: PLC0415
 
         flat = [c for cs in comps["general"].values() for c in cs]
         out["m6"] = _guard("m6", general.score, sets["general"], flat)
     return out
+
+
+def score_transfer(rows: Sequence[Mapping], comps: Mapping, mode: str) -> dict:
+    """One transfer set: ``transfer_eval.evaluate_predictions`` per seed (compact base answers parsed leniently for a
+    non-decision prompt mode); a missing completion is an empty answer (it stays in the primary denominator); per-item
+    strict and free-choice skill averaged over seeds for paired comparisons."""
+    from halo_sport import transfer_eval as te  # noqa: PLC0415
+
+    by_seed: dict[int, dict[str, str]] = {}
+    for item_id, cs in comps.items():
+        for c in cs:
+            by_seed.setdefault(int(c.get("seed", 0)), {})[item_id] = c.get("text", "")
+    per_seed, per_item = {}, {}
+    for seed, texts in sorted(by_seed.items()):
+        res = te.evaluate_predictions(rows, [texts.get(r["id"], "") for r in rows], allow_base_format=mode != "decision")
+        per_seed[seed] = {k: v for k, v in res.items() if k != "per_item"}
+        per_seed[seed]["missing_completions"] = sum(r["id"] not in texts for r in rows)
+        for rec in res["per_item"]:
+            d = per_item.setdefault(rec["id"], {"strict_skill": [], "lenient_skill": [], "free_choice": []})
+            d["strict_skill"].append(rec["strict_skill"])
+            d["lenient_skill"].append(rec["lenient_skill"])
+            d["free_choice"].append(rec["free_choice"])
+    heads = ("valid_rate", "strict_skill", "strict_top1", "lenient_top1", "free_choice_top1", "free_choice_skill",
+             "rule_following_rate", "nontrivial_brier_p", "p_break_pos_evs_acc_005")  # fmt: skip
+    mean = {h: (sum(v[h] for v in per_seed.values() if v.get(h) is not None) / max(1, sum(v.get(h) is not None
+            for v in per_seed.values()))) for h in heads}  # fmt: skip
+    skill = {k: {"skill": sum(v["strict_skill"]) / len(v["strict_skill"])} for k, v in per_item.items()}
+    return {"n_items": len(rows), "seeds": sorted(per_seed), "mean_over_seeds": mean, "per_seed": per_seed,
+            "per_item": skill}  # fmt: skip
+
+
+def prepare_transfer(inputs: Path, out: Path, final_sealed_run: bool) -> dict:
+    """Inside the single final run only: load each sealed transfer set (seal, SHA-256, in-memory v4 re-render) and
+    write the items the sampler reads (``eval/<set>/items_v4.jsonl``) with the neutral base prompt beside them."""
+    from halo_sport import transfer_eval as te  # noqa: PLC0415
+
+    rep = {}
+    for name, s in TRANSFER.items():
+        src = inputs / "eval" / s
+        sealed.check_transfer_path(src, final_sealed_run)
+        rows, man, extras = te.load_transfer_dataset(src, final_sealed_run=final_sealed_run)
+        items = []
+        for r in rows:
+            sys_n, user_n = te.build_baseline_prompt(r, mode="neutral")
+            items.append(r | {"set": name, "transfer": s, "system_neutral": sys_n, "prompt_neutral": user_n,
+                              "max_tokens": int(r.get("max_tokens", 360))})  # fmt: skip
+        _write(out / "eval" / s / "items_v4.jsonl", items)
+        for k, v in extras.items():
+            _write(out / "eval" / s / k.replace(".jsonl", "_v4.jsonl"), v)
+        rep[name] = {"benchmark": man.get("benchmark"), "items": len(items), "source_sha256": man.get("sha256"),
+                     "extras": {k: len(v) for k, v in extras.items()}}  # fmt: skip
+    return rep
 
 
 def brief(summary: Mapping) -> Mapping:
@@ -239,6 +309,33 @@ def plan(inputs: Path, final_sealed_run: bool) -> dict:
             "temperature": TEMPERATURE, "greedy_sets_T0": sorted(GREEDY_SETS)}  # fmt: skip
 
 
+RESUME_KEYS = ("name", "model", "mode", "seeds", "sets", "inputs_sha256")
+
+
+def expected_manifest(name: str, model: str, mode: str, sets: Mapping, seeds, inputs: Path) -> dict:
+    """What one model's run must produce: its sets, seeds and item IDs (hashed), and the hash of every input file."""
+    import hashlib  # noqa: PLC0415
+
+    ids = {k: hashlib.sha256("\n".join(r["id"] for r in v).encode()).hexdigest() for k, v in sets.items()}
+    files = {}
+    for k in sets:
+        f = inputs / SET_FILES[k]
+        files[k] = hashlib.sha256(f.read_bytes()).hexdigest()
+    return {"name": name, "model": model, "mode": mode, "seeds": list(seeds), "sets": ids,
+            "inputs_sha256": files, "n_items": {k: len(v) for k, v in sets.items()}}  # fmt: skip
+
+
+def complete(path: Path, items: Sequence[Mapping]) -> bool:
+    """A (set, seed) file holds one completion with text for every item ID."""
+    if not path.exists():
+        return False
+    try:
+        got = {r["id"] for r in read_jsonl(path) if isinstance(r.get("text"), str)}
+    except (ValueError, KeyError):
+        return False
+    return got >= {r["id"] for r in items}
+
+
 def run(args) -> None:
     from transformers import AutoTokenizer  # noqa: PLC0415
 
@@ -256,10 +353,24 @@ def run(args) -> None:
     try:
         with core.Server(args.model, args.tokenizer, args.serve_args, args.port, None, name="final") as srv:
             times["server_start_s"] = srv.seconds_start
+            run_man = expected_manifest(args.name, args.model, args.mode, sets, seeds, inputs)
+            man_path = raw / "run_manifest.json"
+            if man_path.exists():
+                old = json.loads(man_path.read_text())
+                if {k: old.get(k) for k in RESUME_KEYS} != {k: run_man[k] for k in RESUME_KEYS}:
+                    raise SystemExit("run_manifest.json differs from this run (model, mode, sets, seeds, items, "
+                                     "inputs): refusing to resume into it")  # fmt: skip
+            man_path.write_text(json.dumps(run_man, indent=1) + "\n")
             for name, items in sets.items():
                 greedy = None
                 for seed in seeds:
                     t = time.time()
+                    done = raw / f"{name}.seed{seed}.jsonl"
+                    if complete(done, items):  # a resumed run keeps every finished (set, seed) file as it is
+                        sys.stdout.write(f"FE {args.name} {name} seed {seed}: kept (complete)\n")
+                        if name in GREEDY_SETS and greedy is None:
+                            greedy = read_jsonl(done)
+                        continue
                     if name in GREEDY_SETS and greedy is not None:
                         comps = [c | {"seed": seed, "greedy_copy_of_seed": seeds[0]} for c in greedy]
                     else:
@@ -318,12 +429,18 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--raw", type=Path, required=True)
             p.add_argument("--mode", choices=prompts.MODES, default="decision")
             p.add_argument("--out", type=Path, required=True)
+    pt = sub.add_parser("prepare-transfer")
+    pt.add_argument("--inputs", type=Path, required=True, help="dir holding eval/<m5|m8|m10a|m10b>")
+    pt.add_argument("--out", type=Path, required=True)
+    pt.add_argument(sealed.CLI_FLAG, dest="final_sealed_run", action="store_true")
     c = sub.add_parser("compare")
     c.add_argument("--summary", action="append", required=True, help="name=path of a run summary (score output)")
     c.add_argument("--specialist", type=Path, default=None, help="specialist per-item JSON (skill, sq_err by id)")
     c.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
-    if args.cmd == "plan":
+    if args.cmd == "prepare-transfer":
+        sys.stdout.write(json.dumps(prepare_transfer(args.inputs, args.out, args.final_sealed_run), indent=1) + "\n")
+    elif args.cmd == "plan":
         sys.stdout.write(json.dumps(plan(args.inputs, args.final_sealed_run), indent=1) + "\n")
     elif args.cmd == "run":
         args.mode = args.mode or MODELS[args.name]
