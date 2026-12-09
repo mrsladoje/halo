@@ -437,7 +437,7 @@ except Exception as e:
     # Inputs: `python -m halo_sport.jobs.gate2 inputs` (development rows, 200 general + 50 plain leakage prompts the
     # SFT never saw, MMLU 500, IFEval 541). The job log is the primary result channel (G2_SUMMARY_BEGIN/END; the raw
     # completions as tar+gzip+base64 between G2_RAW_B64_BEGIN/END); then /outputs and an explicit `hf buckets cp`.
-    G2_INPUTS=${G2_INPUTS:-/Users/admin/Projects/white/data/dev/$ENG8/gate2}
+    G2_INPUTS=${G2_INPUTS:-/Users/admin/Projects/white/data/dev/$ENG8/gate2-v4}  # gate2/ holds the old system prompt
     for f in dev_rows.jsonl leak_general.jsonl leak_plain.jsonl mmlu.jsonl ifeval.jsonl manifest.json; do
       [ -f "$G2_INPUTS/$f" ] || { echo "no $G2_INPUTS/$f: run python -m halo_sport.jobs.gate2 inputs first" >&2; exit 1; }
     done

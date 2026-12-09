@@ -420,6 +420,11 @@ def run(args) -> None:
     inputs, out = Path(args.inputs), Path(args.out)
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
     dev = ev.load_decisions(inputs / "dev_rows.jsonl")
+    from halo_sport.reward import SYSTEM_PROMPT  # noqa: PLC0415
+
+    stale = sum(r.get("system") != SYSTEM_PROMPT for r in dev)
+    if stale:  # Dec 9: an old gate2 dir (system prompt without the target field) failed sft-v5b on format
+        raise SystemExit(f"{stale} of {len(dev)} dev rows carry another system prompt than reward.SYSTEM_PROMPT")
     parts = {
         "dev": ([ev.prompt_ids(tok, r) for r in dev], [r["id"] for r in dev], ev.MAX_TOKENS),
         "leak_general": None, "leak_plain": None, "mmlu": None, "ifeval": None,
@@ -442,18 +447,23 @@ def run(args) -> None:
         raw.mkdir(parents=True, exist_ok=True)
         t0 = time.time()
         times: dict = {}
-        if name == "base" and args.base_raw:  # the base answers of an earlier Gate 2 on the same inputs (temperature 0)
+        todo = dict(parts)
+        if name == "base" and args.base_raw:  # base answers of an earlier Gate 2 on the same inputs (temperature 0)
             import shutil  # noqa: PLC0415
 
-            for part in parts:
+            reused = [p for p in parts if (Path(args.base_raw) / f"{p}.jsonl").exists()]
+            for part in reused:
                 shutil.copy(Path(args.base_raw) / f"{part}.jsonl", raw / f"{part}.jsonl")
-            meta["models"][name] = {"model": model, "revision": rev, "reused_from": str(args.base_raw)}
-            sys.stdout.write(f"G2 base: answers reused from {args.base_raw}\n")
-            continue
+                todo.pop(part)
+            times["reused_from"], times["reused_parts"] = str(args.base_raw), reused
+            sys.stdout.write(f"G2 base: {reused} reused from {args.base_raw}\n")
+            if not todo:
+                meta["models"][name] = {"model": model, "revision": rev, **times}
+                continue
         try:
             with ev.Server(model, args.tokenizer, args.serve_args, args.port, None, name="g2") as srv:
                 times["server_start_s"] = srv.seconds_start
-                for part, (ids, keys, cap) in parts.items():
+                for part, (ids, keys, cap) in todo.items():
                     t = time.time()
                     comps = srv.complete(ids, stop, cap, 0.0, None, args.concurrency)
                     for c, k in zip(comps, keys, strict=True):
