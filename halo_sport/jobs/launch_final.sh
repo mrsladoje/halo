@@ -70,6 +70,10 @@ esac
 # EPOCHS: SFT epochs (PRD §6.4 Stage 1: a second epoch only when the measured yield is below the target row count).
 SFT_REPO=$NS/halo-final-$CAND-sft${SFT_TAG:+-$SFT_TAG}-$ENG8
 EPOCHS=${EPOCHS:-1}
+# INIT_SFT_REPO + INIT_SFT_REV: an SFT continuation (sft-v5b): the job merges that sealed adapter into the base,
+# trains SFT_CFG's LoRA on the merged model, and pushes the exact join of both adapters (halo_sport/join_adapters.py).
+INIT_SFT_REPO=${INIT_SFT_REPO:-}
+INIT_SFT_REV=${INIT_SFT_REV:-}
 # SFT_CFG: the SFT config (default the final one; SFT v3: halo_sport/jobs/sft_v3_gemma4.yaml with SFT_TAG=v3 EPOCHS=2).
 SFT_CFG=${SFT_CFG:-halo_sport/jobs/sft_final_$CAND.yaml}
 case "$STAGE" in sft|all) [ -f "$SFT_CFG" ] || { echo "no SFT config $SFT_CFG" >&2; exit 2; } ;; esac
@@ -272,6 +276,26 @@ EOF
     echo "estimate $CAND sft: $SFT_ROWS rows ~ $SFT_STEPS steps x ${SFT_S} s = ${TRAIN_MIN} min training;" \
       "job ~$(( TRAIN_MIN + 30 )) min ~ \$$(calc "($TRAIN_MIN + 30) / 60 * $PRICE_H200"); timeout $SFT_TIMEOUT" \
       "caps it at \$$(calc "${SFT_TIMEOUT%m} / 60 * $PRICE_H200")"
+    INIT_CMD=true; MODEL_FLAG=; JOIN_CMD=true
+    if [ -n "$INIT_SFT_REPO" ]; then
+      [ -n "$INIT_SFT_REV" ] || { echo "INIT_SFT_REPO needs INIT_SFT_REV (a sealed revision)" >&2; exit 2; }
+      "$HUBPY" -c "
+from huggingface_hub import HfApi
+api = HfApi()
+c = [x for x in api.list_repo_commits('$INIT_SFT_REPO') if x.commit_id.startswith('$INIT_SFT_REV')]
+assert c and c[0].title.startswith('verified:'), 'INIT_SFT_REV is not a sealed (verified:) commit of $INIT_SFT_REPO'
+print('continuation from', '$INIT_SFT_REPO', c[0].commit_id)" || exit 1
+      INIT_CMD="python -c \"import json; from huggingface_hub import hf_hub_download as d, snapshot_download as s; m=json.load(open(d('$INIT_SFT_REPO', '_verified.json', revision='$INIT_SFT_REV'))); a=m['adapter']; s('$INIT_SFT_REPO', revision='$INIT_SFT_REV', local_dir='/tmp/run/init-repo', allow_patterns=[a + '/*']); open('/tmp/run/init_path','w').write('/tmp/run/init-repo/' + a)\"
+        INIT=\$(cat /tmp/run/init_path); test -f \$INIT/adapter_model.safetensors || { echo 'init adapter not downloaded' >&2; exit 1; }
+        python scripts/after_training/merge_peft_adapters.py --adapter_dir \$INIT --output_dir /tmp/run/init-merged --device_map auto
+        test -f /tmp/run/init-merged/config.json || { echo 'merge of base + init adapter failed' >&2; exit 1; }
+        python -c \"from transformers import AutoTokenizer as T; t=T.from_pretrained('$MODEL'); t.save_pretrained('/tmp/run/init-merged'); print('tokenizer', len(t))\""
+      MODEL_FLAG=--model_name_or_path=/tmp/run/init-merged
+      JOIN_CMD="python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$ADAPTER --path-in-repo delta-adapter
+        python -m halo_sport.join_adapters --first \$INIT --second \$ADAPTER --out /tmp/run/joined
+        rm -rf /tmp/run/init-merged; ADAPTER=/tmp/run/joined"
+      echo "continuation: start adapter $INIT_SFT_REPO@$INIT_SFT_REV, merged into the base before training; +~8 min"
+    fi
     [ "$MODE" = --detach ] && snapshot sft
     run_job "fin-sft-$CAND" --flavor h200 --timeout "$SFT_TIMEOUT" --secrets HF_TOKEN \
       --label "final=$ENG8-sft" -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e HF_HOME=/tmp/hf \
@@ -284,22 +308,24 @@ EOF
         R=/tmp/run; mkdir -p \$R/meta $OUT; cp /data/final_manifest.json /data/run.json \$R/meta/; cp \$R/meta/* $OUT/
         python -m halo_sport.jobs.hub_sync preflight --repo $SFT_REPO $FORCE_FLAG
         $PREP
+        $INIT_CMD
         date +%s > $OUT/sft_start; df -h /tmp
         python -m halo_sport.jobs.hub_sync watch --repo $SFT_REPO --dir \$R/sft --stop-file \$R/train_done --prefix checkpoints &
         W=\$!
-        RC=0; halo launch sft $SFT_CFG --output_dir=\$R/sft --num_train_epochs=$EPOCHS || RC=\$?
+        RC=0; halo launch sft $SFT_CFG --output_dir=\$R/sft --num_train_epochs=$EPOCHS $MODEL_FLAG || RC=\$?
         touch \$R/train_done; WRC=0; wait \$W || WRC=\$?
         [ \$RC = 0 ] || { echo \"SFT failed (exit \$RC); pushed checkpoints are in $SFT_REPO/checkpoints\" >&2; exit \$RC; }
         ADAPTER=\$(ls -d \$R/sft/checkpoint-* | sort -V | tail -1)
         python -m halo_sport.jobs.hub_sync summary --trainer-state \$ADAPTER/trainer_state.json
         cp \$ADAPTER/trainer_state.json $OUT/trainer_state.json || true
+        $JOIN_CMD
         # Adapter only: the account's private storage cannot hold a ~52 GB merged model (Dec 8: commit refused).
         # Every consumer merges base + adapter on its own disk (GRPO trainer; the server gets it by the first sync).
         python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$ADAPTER --path-in-repo sft-adapter
         python -m halo_sport.jobs.hub_sync push --repo $SFT_REPO --dir \$R/meta --path-in-repo meta
         [ \$WRC = 0 ] || echo 'WARNING: a mid-run checkpoint push failed; the final adapter is in sft-adapter/' >&2
         python -m halo_sport.jobs.hub_sync seal --repo $SFT_REPO --meta stage=sft --meta candidate=$CAND \
-          --meta engine_commit=$ENGINE_COMMIT --meta base=$MODEL --meta adapter=sft-adapter --meta merged=none --out \$R/verified.json
+          --meta engine_commit=$ENGINE_COMMIT --meta base=$MODEL --meta adapter=sft-adapter --meta merged=none ${INIT_SFT_REPO:+--meta init=$INIT_SFT_REPO@$INIT_SFT_REV} --out \$R/verified.json
         cp \$R/verified.json $OUT/sft_verified.json; date +%s > $OUT/sft_end; sync; sleep 30"
     if [ "$MODE" = --detach ]; then
       check_jobs "$JOB_ID"
