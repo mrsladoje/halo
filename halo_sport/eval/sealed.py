@@ -20,6 +20,9 @@ CALIBRATION = ("J03WMX", "J03WN1", "J03WOH", "J03WOY", "J03WPY", "J03WQQ", "J03W
 ENV_FLAG = "HALO_FINAL_EVAL"
 CLI_FLAG = "--final-sealed-run"
 MATCH_SETS = {"development": DEVELOPMENT, "calibration": CALIBRATION, "held_out": HELD_OUT}
+# The 4 transfer sets (M5 basketball, M8 RoboCup SSL, M10a poker, M10b drone): sealed like the held-out matches. Any
+# path under a directory with one of these names inside an ``eval`` directory is refused before it is opened.
+TRANSFER_SETS = ("m5", "m8", "m10a", "m10b")
 
 
 class SealedError(PermissionError):
@@ -43,6 +46,31 @@ def check_matches(
             f"pass {CLI_FLAG} and set {ENV_FLAG}=1 (PRD §5.3 invariant 6)"
         )
     return out
+
+
+def is_transfer_path(path: str | os.PathLike) -> bool:
+    """True when ``path`` lies in a sealed transfer set: ``.../eval/<m5|m8|m10a|m10b>/...`` (case insensitive)."""
+    parts = [x.lower() for x in os.path.normpath(os.path.abspath(os.fspath(path))).split(os.sep)]
+    return any(parts[i] == "eval" and parts[i + 1] in TRANSFER_SETS for i in range(len(parts) - 1))
+
+
+def check_transfer_path(
+    path: str | os.PathLike, final_sealed_run: bool = False, environ: dict | None = None
+) -> str:
+    """``path`` as a string, or ``SealedError`` when it is in a sealed transfer set and the final run is not armed.
+    Call it BEFORE any open, stat-for-content or hash of the file."""
+    if is_transfer_path(path) and not final_run_allowed(final_sealed_run, environ):
+        raise SealedError(
+            f"{os.fspath(path)} is in a sealed transfer set {TRANSFER_SETS}: it is read once, in the single final "
+            f"frozen evaluation run: pass {CLI_FLAG} and set {ENV_FLAG}=1"
+        )
+    return os.fspath(path)
+
+
+def refuse_sealed_overwrite(out_dir: str | os.PathLike) -> None:
+    """A generator never writes into a sealed transfer set directory (a regeneration would replace the frozen items)."""
+    if is_transfer_path(out_dir):
+        raise SealedError(f"{os.fspath(out_dir)} is a sealed transfer set: generators write only to a new directory")
 
 
 def parse_matches(text: str) -> tuple[str, ...]:
