@@ -442,6 +442,14 @@ def run(args) -> None:
         raw.mkdir(parents=True, exist_ok=True)
         t0 = time.time()
         times: dict = {}
+        if name == "base" and args.base_raw:  # the base answers of an earlier Gate 2 on the same inputs (temperature 0)
+            import shutil  # noqa: PLC0415
+
+            for part in parts:
+                shutil.copy(Path(args.base_raw) / f"{part}.jsonl", raw / f"{part}.jsonl")
+            meta["models"][name] = {"model": model, "revision": rev, "reused_from": str(args.base_raw)}
+            sys.stdout.write(f"G2 base: answers reused from {args.base_raw}\n")
+            continue
         try:
             with ev.Server(model, args.tokenizer, args.serve_args, args.port, None, name="g2") as srv:
                 times["server_start_s"] = srv.seconds_start
@@ -507,6 +515,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--port", type=int, default=8000)
     r.add_argument("--concurrency", type=int, default=128)
     r.add_argument("--out", required=True)
+    r.add_argument("--base-raw", default="", help="reuse the base answers of an earlier Gate 2 (its g2/base dir)")
     s = sub.add_parser("summarize")
     s.add_argument("--inputs", required=True)
     s.add_argument("--raw", required=True)

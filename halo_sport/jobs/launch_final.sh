@@ -460,6 +460,11 @@ except Exception as e:
       SFT_REV=main
     fi
     G2_TIMEOUT=${G2_TIMEOUT:-60m}
+    # G2_ARGS: extra gate2 run flags, e.g. --base-raw /gate2/base_raw (reuse an earlier Gate 2's base answers).
+    # $G2_INPUTS/spike/manifest.json: after Gate 2, the same merged model samples spike.py sets (SPIKE_PLAN).
+    G2_ARGS=${G2_ARGS:-}
+    SPIKE_PLAN=${SPIKE_PLAN:-}
+    [ -f "$G2_INPUTS/spike/manifest.json" ] && { [ -n "$SPIKE_PLAN" ] || { echo "set SPIKE_PLAN for $G2_INPUTS/spike" >&2; exit 2; }; echo "after Gate 2: spike sets $SPIKE_PLAN"; }
     echo "estimate $CAND gate2: base download ~3 min + adapter merge ~4 min (vLLM install in parallel); per model" \
       "~4.5 min vLLM start + ~5 min answers (500 dev, 250 leakage, 500 MMLU, 541 IFEval); job ~30-38 min ~" \
       "\$$(calc "38 / 60 * $PRICE_H200"); timeout $G2_TIMEOUT caps it at \$$(calc "${G2_TIMEOUT%m} / 60 * $PRICE_H200")"
@@ -493,7 +498,15 @@ except Exception as e:
         RC=0
         PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/g2_src /tmp/vllm/bin/python -m halo_sport.jobs.gate2 run --inputs /gate2 \
           --base $MODEL --tokenizer $MODEL --sft $R/sft-merged --sft-repo $SFT_REPO --sft-revision $SFT_REV \
-          --serve-args '--moe-backend triton --max-model-len 4096' --out $R/g2 || RC=\$?
+          --serve-args '--moe-backend triton --max-model-len 4096' --out $R/g2 $G2_ARGS || RC=\$?
+        if [ -f /gate2/spike/manifest.json ]; then
+          SRC=0
+          PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/g2_src /tmp/vllm/bin/python -m halo_sport.jobs.spike run --inputs /gate2/spike \
+            --model $R/sft-merged --tokenizer $MODEL --out $R/sp --plan '$SPIKE_PLAN' || SRC=\$?
+          echo SPIKE_RC \$SRC
+          echo SPIKE_RAW_B64_BEGIN; tar czf - -C $R sp | base64 -w 0; echo; echo SPIKE_RAW_B64_END
+          tar czf $R/sp_raw.tgz -C $R sp && hf buckets cp $R/sp_raw.tgz $BUCKET/final/$ENG8/$CAND/gate2/sp_raw.tgz || true
+        fi
         if [ -d $R/g2 ]; then
           echo G2_RAW_B64_BEGIN; tar czf - -C $R g2 | base64 -w 0; echo; echo G2_RAW_B64_END
           tar czf $R/g2_raw.tgz -C $R g2
