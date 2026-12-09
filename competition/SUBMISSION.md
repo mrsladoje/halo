@@ -38,6 +38,13 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 <!-- Where it does not help, what it costs, what you did not test. -->
 
+## Platforms used
+
+- **Modal**: all Phase 3 GPU compute ran on Modal H200 GPUs: SFT training, adapter merges and joins, and vLLM
+  evaluation. The entry point is `halo_sport/jobs/modal_runner.py`. It uses a persistent Hugging Face cache
+  Volume, an outputs Volume, and a Modal Secret for the Hub token. Hugging Face Hub stores the sealed adapters
+  and datasets only.
+
 ## Acknowledgment
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
