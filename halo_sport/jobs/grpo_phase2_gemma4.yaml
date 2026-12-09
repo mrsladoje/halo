@@ -1,6 +1,6 @@
 # GRPO phase 2 (phase2_spec.md, user-approved Dec 9). Phase 1 (grpo_phase1_v2_gemma4.yaml, 60 steps) barely moved the
 # policy: KL 0.0008-0.0011, within-group reward SD 0.068 under dr_grpo with no std scaling, lr 3e-6, beta 0.02.
-# Phase 2 changes only the step size and the rollout concurrency: lr 1.5e-5 (5x), beta 0.005 (4x lower), 3 warmup
+# Phase 2 changes only the step size and the rollout concurrency: lr 3e-5 (10x), beta 0.002 (10x lower; calibrated, see below), 3 warmup
 # steps, 64 rollouts in flight. Everything else as phase 1: G = 8, 64 rows per step, dr_grpo, scale_rewards none,
 # LoRA r 64 / alpha 128 on attention, seed 42, T 0.8, top-p 0.95, 360-token cap. Start model: sealed sft-v5b@57825d98.
 # Arms: full and choice_only (ARM=choice), GRPO_TAG=p2, pool v3, identical row order; differ only in choice_only.
@@ -40,14 +40,14 @@ num_generations: 8
 use_chunked_grpo_logprobs: true   # required for gemma-4 (~262k vocab)
 loss_type: dr_grpo
 scale_rewards: none
-beta: 0.005
+beta: 0.002
 drop_degenerate_groups: true
 
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 64
 max_steps: 200                # replaced by --max_steps=$STEPS
 seed: 42                      # fixed: the full and choice-only arms (analysis_plan P1) share it
-learning_rate: 1.5e-05   # set from the 20-step calibration
+learning_rate: 3.0e-05   # 20-step calibration: 1.5e-5 / beta 0.005 gave KL 0.004 at step 20; 3e-5 / 0.002 gave 0.035
 lr_scheduler_type: cosine
 warmup_steps: 3
 moe_balancing: none
