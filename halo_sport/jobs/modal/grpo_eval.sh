@@ -6,11 +6,13 @@
 # unhinted stake copy, shared-prefix probe). Placeholders:
 #   __SFT_REPO__ / __SFT_REV__  sealed SFT parent of every checkpoint below
 #   __ARMS__     space-separated label:repo:revision:step entries (revision: the sealed commit, 40 characters)
-#   __SUITES__   comma list of g2, sp, s2
+#   __SUITES__   comma list of g2, sp, s2, pv (pv: the pool validation split at /ev/pv, sampled with __PV_PLAN__)
+#   __PV_PLAN__  spike.py --plan for pv, e.g. poolval:4:42:0.8 (4 answers at the rollout temperature)
 set -uo pipefail
 cd /workspace
-test -f /ev/gate2/dev_rows.jsonl && test -f /ev/spike/manifest.json && test -f /ev/s2/manifest.json || { echo 'eval inputs not mounted at /ev' >&2; exit 97; }
-SFT_REPO=__SFT_REPO__; SFT_REV=__SFT_REV__; ARMS="__ARMS__"; SUITES=__SUITES__
+case ",$SUITES," in *,pv,*) test -f /ev/pv/manifest.json || { echo 'pool validation inputs not mounted at /ev/pv' >&2; exit 97; };; esac
+case ",$SUITES," in *,g2,*|*,sp,*|*,s2,*) test -f /ev/gate2/dev_rows.jsonl && test -f /ev/spike/manifest.json && test -f /ev/s2/manifest.json || { echo 'eval inputs not mounted at /ev' >&2; exit 97; };; esac
+SFT_REPO=__SFT_REPO__; SFT_REV=__SFT_REV__; ARMS="__ARMS__"; SUITES=__SUITES__; PV_PLAN='__PV_PLAN__'
 MODEL=google/gemma-4-26B-A4B-it
 R=/tmp/run; O=$HALO_OUT; mkdir -p $R $O
 SERVE='--moe-backend triton --max-model-len 4096'
@@ -41,6 +43,9 @@ for X in $ARMS; do
     case ",$SUITES," in *,s2,*)
       $PYV -m halo_sport.jobs.spike run --inputs /ev/s2 --model $R/m-$A --tokenizer $MODEL --serve-args "$SERVE" \
         --plan "pairs5d:1:$SEEDS,copy5d:1:$SEEDS,shared_prefix:1:$SEEDS" --out $O/$A/s2; echo "EVAL_RC $A s2 $?";; esac
+    case ",$SUITES," in *,pv,*)
+      $PYV -m halo_sport.jobs.spike run --inputs /ev/pv --model $R/m-$A --tokenizer $MODEL --serve-args "$SERVE" \
+        --plan "$PV_PLAN" --out $O/$A/pv; echo "EVAL_RC $A pv $?";; esac
   )
   rm -rf $R/m-$A $R/grpo-$A
 done
