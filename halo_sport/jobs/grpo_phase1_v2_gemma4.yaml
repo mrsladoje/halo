@@ -68,7 +68,7 @@ fp32_grad_reduce: true
 
 output_dir: /tmp/run/grpo     # container disk; replaced by --output_dir
 save_strategy: steps
-save_steps: 50   # 2 checkpoints in 100 steps (private storage is nearly full)
+save_steps: 30   # checkpoints 30 and 60 (60 steps; private storage is nearly full)
 save_only_model: true
 save_completions: true
 eval_strategy: "no"

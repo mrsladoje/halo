@@ -363,7 +363,7 @@ except Exception as e:
       echo "WARNING (dry run): $SFT_REPO is missing or not sealed; the spec uses revision main" >&2
       SFT_REV=main
     fi
-    GRPO_S=${GRPO_STEP_S:-$GRPO_S}  # GRPO_STEP_S: a measured step time (smoke, Dec 9: 64 rows ~ 41.5 s)
+    GRPO_S=${GRPO_STEP_S:-$GRPO_S}  # GRPO_STEP_S: a measured step time (smoke, Dec 9: 64 rows ~ 41.5 s at G 16; the arms at G 8 measured 65 s)
     TRAIN_MIN=$(minutes "$STEPS * $GRPO_S / 60")
     GRPO_TIMEOUT=${GRPO_TIMEOUT:-$(minutes "$TRAIN_MIN * 1.3 + 40")m}  # + SFT download, vLLM start, final push
     SERVER_TIMEOUT=$(( ${GRPO_TIMEOUT%m} + 15 ))m
