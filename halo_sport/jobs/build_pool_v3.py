@@ -92,7 +92,10 @@ def candidates(args) -> None:
         a = v2._answer(r)  # noqa: SLF001
         out.append(v2._cand(r, "plain", a, r["band"], v2.kind_of(a["truth"])))  # noqa: SLF001
     # Stated-stakes twins: hard scenes first, alternately aimed at a trap and a safe class.
-    for k, r in enumerate(sorted(src, key=lambda r: (rank.get(r["band"], 3), _sha(f"{SEED}:s:{r['id']}")))):
+    st_prompts: set[str] = set()
+    st_src = sorted(src, key=lambda r: (rank.get(r["band"], 3), _sha(f"{SEED}:s:{r['id']}")))
+    # Two passes: a scene may give a second twin with other stakes (another draw), when the first pass falls short.
+    for k, (pass_, r) in enumerate([(0, r) for r in st_src] + [(1, r) for r in st_src]):
         n_st = sum(c["type"] == "stakes" for c in out)
         if n_st == CANDIDATES["stakes"]:
             break
@@ -106,7 +109,7 @@ def candidates(args) -> None:
 
             return balance_class([SimpleNamespace(p=p, ev=e) for p, e in zip(ps, evs, strict=True)]) == want
 
-        t = v5b.stakes_twin(row, k, accept=accept)
+        t = v5b.stakes_twin(row, k, seed=v5b.SEED + pass_, accept=accept)
         if t is None or not v5b._graded_ok(t):  # noqa: SLF001
             rep["stakes_refused"] += 1
             continue
@@ -114,8 +117,12 @@ def candidates(args) -> None:
         if band is None:
             rep["stakes_below_g_min"] += 1
             continue
+        if t["prompt"] in st_prompts:  # a second draw can repeat the first (few options, few reassignments)
+            rep["stakes_repeat"] += 1
+            continue
+        st_prompts.add(t["prompt"])
         ans = {"truth": t["truth"], "listed_ids": t["listed_ids"]}
-        out.append(v2._cand(t | {"id": f"{t['id']}:stakes"}, "stakes", ans, band, v2.kind_of(t["truth"]),  # noqa: SLF001
+        out.append(v2._cand(t | {"id": f"{t['id']}{pass_ + 1 if pass_ else ''}"}, "stakes", ans, band, v2.kind_of(t["truth"]),  # noqa: SLF001
                             {"columns": t["columns"]}))  # fmt: skip
     # Physical and rule-toggle twins: rule toggles and choice flips first, one per (scene, kind). A flip twin brings
     # its base row (the same scene as the engine first rendered it) as a pair: pair_id links the two.
@@ -123,6 +130,7 @@ def candidates(args) -> None:
     found.sort(key=lambda tb: (not tb[0]["kind"].startswith("offside"), not tb[0]["flips"],
                                _sha(tb[0]["row"]["id"] + tb[0]["kind"])))  # fmt: skip
     seen = set()
+    by_prompt = {c["prompt"]: c for c in out}
     for t, base in found:
         if sum(c["type"] == "physical" for c in out) >= CANDIDATES["physical"]:
             break
@@ -140,15 +148,24 @@ def candidates(args) -> None:
         ans = {"truth": row["truth"], "listed_ids": row["listed_ids"]}
         out.append(v2._cand(row | {"id": f"{row['id']}:{t['kind']}"}, "physical", ans, band,  # noqa: SLF001
                             v2.kind_of(row["truth"]),
-                            {"twin_kind": t["kind"], "flips": t["flips"], "pair_id": pair}))  # fmt: skip
+                            {"twin_kind": t["kind"], "flips": t["flips"], "pairs": [pair] if pair else []}))  # fmt: skip
+        by_prompt[out[-1]["prompt"]] = out[-1]
         if pair:
-            bans = {"truth": base["truth"], "listed_ids": base["listed_ids"]}
-            bband = v2.band_of([o["ev"] for o in base["truth"]])
-            out.append(v2._cand(base | {"id": f"{base['id']}:{t['kind']}:base"}, "physical", bans, bband,  # noqa: SLF001
-                                v2.kind_of(base["truth"]),
-                                {"twin_kind": f"{t['kind']}:base", "flips": True, "pair_id": pair}))  # fmt: skip
+            if base["prompt"] in by_prompt:  # the base scene is already a candidate (its plain row): link it
+                by_prompt[base["prompt"]].setdefault("pairs", []).append(pair)
+                rep["flip_pair_base_reused"] += 1
+            else:
+                bans = {"truth": base["truth"], "listed_ids": base["listed_ids"]}
+                bband = v2.band_of([o["ev"] for o in base["truth"]])
+                out.append(v2._cand(base | {"id": f"{base['id']}:{t['kind']}:base"}, "physical", bans, bband,  # noqa: SLF001
+                                    v2.kind_of(base["truth"]),
+                                    {"twin_kind": f"{t['kind']}:base", "flips": True, "pairs": [pair]}))  # fmt: skip
+                by_prompt[out[-1]["prompt"]] = out[-1]
             rep["flip_pairs"] += 1
     ids = [c["id"] for c in out]
+    if len({c["prompt"] for c in out}) != len(out):
+        dup = Counter(c["prompt"] for c in out)
+        raise SystemExit(f"duplicate candidate prompts: {[(c['id'], c['type']) for c in out if dup[c['prompt']] > 1][:8]}")
     if len(set(ids)) != len(ids):
         raise SystemExit(f"duplicate candidate ids: {[i for i, n in Counter(ids).items() if n > 1][:5]}")
     _write(d / "candidates.jsonl", out)
@@ -189,8 +206,8 @@ def select(args) -> None:
     # A flip pair counts as useful when either side is useful; both sides then enter together.
     pairs: dict[str, list[str]] = {}
     for i, c in cands.items():
-        if c.get("pair_id"):
-            pairs.setdefault(c["pair_id"], []).append(i)
+        for pid in c.get("pairs") or []:
+            pairs.setdefault(pid, []).append(i)
     useful = [i for i in cands if ok(i)]
     by: dict[tuple, list[str]] = {}
     for i in sorted(useful, key=lambda i: _sha(f"{SEED}:s:{i}")):
@@ -200,7 +217,7 @@ def select(args) -> None:
     pick, short, taken = [], Counter(), set()
 
     def take(i: str) -> int:
-        group = pairs.get(cands[i].get("pair_id") or "", [i])
+        group = sorted({g for pid in cands[i].get("pairs") or [] for g in pairs[pid]} | {i})
         new = [g for g in group if g not in taken and cands[g]["band"] and cands[g]["kind"] in ("trap", "safe")]
         pick.extend(new)
         taken.update(new)
@@ -252,7 +269,7 @@ def select(args) -> None:
     _write(d / "pool_meta.jsonl", [cands[i] | {"choice_spread": spread.get(i, 0.0), "valid_answers": valid.get(i, 0)}
                                    for i in pick])  # fmt: skip
     sp = [spread.get(i, 0.0) for i in cands]
-    in_pairs = [i for i in pick if cands[i].get("pair_id")]
+    in_pairs = [i for i in pick if cands[i].get("pairs")]
     man = {"variant": "GRPO phase 2 pool v3 (phase2_spec Step 2): unused calibration scenes; plain + stated-stakes "
                       "twins + physical/rule-toggle twins; flip pairs kept together; band mix 20/50/30",
            "seed": SEED, "rows": len(rows), "target": args.n, "candidates": len(cands), "answered": len(spread),
@@ -263,7 +280,9 @@ def select(args) -> None:
            "by_type": dict(Counter(cands[i]["type"] for i in pick)),
            "by_band": dict(Counter(cands[i]["band"] for i in pick)),
            "by_band_kind": dict(sorted(Counter(f"{cands[i]['band']}:{cands[i]['kind']}" for i in pick).items())),
-           "flip_pair_rows": len(in_pairs), "flip_pairs": len({cands[i]["pair_id"] for i in in_pairs}),
+           "flip_pair_rows": len(in_pairs), "flip_pairs": len({p for i in in_pairs for p in cands[i]["pairs"]}),
+           "flip_pairs_complete": sum(all(g in taken for g in grp) for grp in pairs.values()
+                                      if any(g in taken for g in grp)),
            "flip_pair_rows_below_spread": sum(not ok(i) for i in in_pairs),
            "shortfall": {":".join(k): v for k, v in short.items() if v > 0},
            "overlap": overlap | {"sft_files": [str(p) for p in args.sft], "old_pools": [str(p) for p in args.old_pool],
