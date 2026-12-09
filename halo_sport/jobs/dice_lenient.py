@@ -21,6 +21,7 @@ import argparse
 import ast
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -75,6 +76,131 @@ def score_answer(item: dict, text: str) -> dict:
     return {k: (float(np.mean(v)) if isinstance(v, list) else v) for k, v in out.items()}
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Fixed-field diagnostic parser (Stage 1): one fixed position per field, no number hunting
+# ---------------------------------------------------------------------------------------------------------------------
+
+_KV = re.compile(r"\b(p|v|c|ev)\s*=\s*(-?\d+(?:\.\d+)?)", re.IGNORECASE)
+_CHOICE_LINE = re.compile(r"^\W*choice\W*(?:option\W*)?#?\s*(\d+)\b", re.IGNORECASE | re.MULTILINE)
+_P_BREAK = re.compile(r"\bp_break=(-?\d+(?:\.\d+)?|>1\.00)")
+
+
+def _num(x: str) -> float | None:
+    return float(x) if NUM.fullmatch(x) else None
+
+
+def fixed_fields(text: str, k: int) -> dict:
+    """Per option ``{p, v, c, ev}`` read from FIXED positions only: a decision-format line ``id target obstacle upside
+    downside p v c ev`` (exactly 9 space-separated fields, fields 6-9), or a key=value line ``id p=.. v=.. c=.. [ev=..]``.
+    ``choice``: the last ``choice N`` line (the common free-choice readout). ``block``: one ``<decision>`` block present."""
+    block = text.count("<decision>") == 1 and text.count("</decision>") == 1
+    body = text.split("<decision>")[-1].split("</decision>")[0] if block else text
+    opts: dict[int, dict] = {}
+    for ln in (x.strip() for x in body.splitlines()):
+        f = ln.split()
+        if not f or not f[0].isdigit() or not 1 <= int(f[0]) <= k or int(f[0]) in opts:
+            continue
+        kv = {m.group(1).lower(): float(m.group(2)) for m in _KV.finditer(ln)}
+        if {"p", "v", "c"} <= set(kv):
+            opts[int(f[0])] = {"p": kv["p"], "v": kv["v"], "c": kv["c"], "ev": kv.get("ev"), "form": "kv"}
+        elif len(f) == 9 and all(_num(x) is not None for x in f[5:9]):
+            opts[int(f[0])] = {"p": _num(f[5]), "v": _num(f[6]), "c": _num(f[7]), "ev": _num(f[8]), "form": "decision"}
+    m = list(_CHOICE_LINE.finditer(text))
+    choice = int(m[-1].group(1)) if m and 1 <= int(m[-1].group(1)) <= k else None
+    pb = _P_BREAK.search(body)
+    return {"block": block, "opts": opts, "choice": choice, "p_break": pb.group(1) if pb else None}
+
+
+def cost_critical(item: dict) -> bool:
+    """The exact-probability rule that ignores costs (argmax p x payout) picks a non-best option."""
+    t = item["truth"]
+    return int(np.argmax([o["p"] * o["v"] for o in t])) != int(np.argmax([o["ev"] for o in t]))
+
+
+def score_fixed(item: dict, text: str) -> dict:
+    """One answer: choice top-1, EV lost, field coverage, and for a wrong or missing choice its FIRST error class:
+    ``format`` (no choice, or not every option line readable), ``stake_copy`` (a written v or c differs from the
+    stated payout or stake), ``chance`` (a written p more than 0.02 from the exact chance), ``arithmetic`` (a written
+    ev more than 0.02 x EV range from p v - (1 - p) c of its own numbers, or the choice is not its own best ev), else
+    ``other``."""
+    t = item["truth"]
+    k = len(t)
+    evs = [o["ev"] for o in t]
+    span = (max(evs) - min(evs)) or 1.0
+    best = int(np.argmax(evs)) + 1
+    ff = fixed_fields(text, k)
+    o = ff["opts"]
+    ch = ff["choice"]
+    top1 = float(ch == best)
+    lost = 0.0 if ch == best else (max(evs) - evs[ch - 1] if ch else max(evs) - min(evs))
+    cov = len(o) / k
+    copy = [abs(o[i]["v"] - t[i - 1]["v"]) < 0.01 and abs(o[i]["c"] - t[i - 1]["c"]) < 0.01 for i in o]
+    pok = [abs(o[i]["p"] - t[i - 1]["p"]) <= 0.02 for i in o]
+    own = {i: o[i]["p"] * o[i]["v"] - (1 - o[i]["p"]) * o[i]["c"] for i in o}
+    arith = [o[i]["ev"] is None or abs(o[i]["ev"] - own[i]) <= 0.02 * span for i in o]
+    err = None
+    if top1 < 1:
+        if ch is None or cov < 1:
+            err = "format"
+        elif not all(copy):
+            err = "stake_copy"
+        elif not all(pok):
+            err = "chance"
+        elif not all(arith) or own[ch] < max(own.values()) - 1e-9:
+            err = "arithmetic"
+        else:
+            err = "other"
+    pb_ok = None
+    if ff["p_break"] not in (None, ">1.00") and item.get("p_break_exact") is not None:
+        pb_ok = float(abs(float(ff["p_break"]) - item["p_break_exact"]) <= 0.02)
+    return {"top1": top1, "ev_lost": lost, "coverage": cov, "full_coverage": float(cov == 1),
+            "block_omitted": float(not ff["block"]), "choice_missing": float(ch is None),
+            "stake_copy_all": float(bool(o) and all(copy) and cov == 1), "p_ok_all": float(bool(o) and all(pok) and cov == 1),
+            "p_break_ok": pb_ok, "error": err, "form": ",".join(sorted({x["form"] for x in o.values()}))}  # fmt: skip
+
+
+def score_fixed_set(items_path: Path, raw_dirs: list[Path], pattern: str = "e.seed*.jsonl") -> dict:
+    """Seeds averaged within item, then means over the 200 items (and over the cost-critical slice), 95% bootstrap CI
+    over items; error classes and omissions are counts over all answers."""
+    items = {json.loads(x)["id"]: json.loads(x) for x in items_path.read_text().splitlines() if x.strip()}
+    per: dict[str, list[dict]] = {}
+    files = []
+    for d in raw_dirs:
+        for f in sorted(d.glob(pattern)):
+            files.append(f.name)
+            for x in f.read_text().splitlines():
+                rec = json.loads(x)
+                if rec["id"] in items:
+                    per.setdefault(rec["id"], []).extend(score_fixed(items[rec["id"]], t) for t in _answers(rec))
+    if not per:
+        return {}
+    missing = sorted(set(items) - set(per))
+    out: dict = {"files": files, "items": len(items), "items_answered": len(per), "items_missing": len(missing),
+                 "answers": sum(len(v) for v in per.values())}  # fmt: skip
+    crit = [i for i in items if cost_critical(items[i])]
+    out["cost_critical_items"] = len(crit)
+    for key in ("top1", "ev_lost", "full_coverage", "stake_copy_all", "p_ok_all"):
+        # a missing item scores 0 top-1 and the full EV range lost (primary denominator keeps it)
+        def item_mean(i, key=key):
+            if i not in per:
+                t = [o["ev"] for o in items[i]["truth"]]
+                return {"top1": 0.0, "ev_lost": max(t) - min(t)}.get(key, 0.0)
+            return float(np.mean([a[key] for a in per[i]]))
+
+        out[key] = _ci([item_mean(i) for i in items])
+        out[f"{key}_cost_critical"] = _ci([item_mean(i) for i in crit]) if crit else None
+    pb = [a["p_break_ok"] for v in per.values() for a in v if a["p_break_ok"] is not None]
+    out["p_break_ok_written"] = {"mean": float(np.mean(pb)) if pb else None, "n": len(pb)}
+    allans = [a for v in per.values() for a in v]
+    out["block_omitted_answers"] = int(sum(a["block_omitted"] for a in allans))
+    out["choice_missing_answers"] = int(sum(a["choice_missing"] for a in allans))
+    out["wrong_answers"] = int(sum(a["top1"] < 1 for a in allans))
+    out["error_split"] = dict(Counter(a["error"] for a in allans if a["error"]))
+    out["forms"] = dict(Counter(a["form"] or "none" for a in allans))
+    out["field_coverage_mean"] = float(np.mean([a["coverage"] for a in allans]))
+    return out
+
+
 def _ci(per_item: list[float], seed: int = 7) -> dict:
     a = np.asarray(per_item, dtype=float)
     rng = np.random.default_rng(seed)
@@ -109,8 +235,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--items", type=Path, required=True)
     ap.add_argument("--raw", type=Path, action="append", required=True)
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--legacy", action="store_true", help="the earlier number-hunting diagnostic")
+    ap.add_argument("--pattern", default="e.seed*.jsonl")
     a = ap.parse_args(argv)
-    res = score(a.items, a.raw)
+    res = score(a.items, a.raw) if a.legacy else score_fixed_set(a.items, a.raw, a.pattern)
     txt = json.dumps(res, indent=1)
     if a.out:
         a.out.write_text(txt + "\n")
