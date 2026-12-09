@@ -13,8 +13,9 @@ HUBPY=${HUBPY:-$(dirname "$HF")/python}
 NS=${HF_NAMESPACE:-mrsladoje}
 BUCKET="hf://buckets/$NS/halo-runs"
 SPIKE_IN=${SPIKE_IN:?set SPIKE_IN to the spike.py inputs dir}
-SFT_REPO=$NS/halo-final-gemma4-sft-v5-bb2bd150
-SFT_REV_EXPECTED=b3f0f31f
+# SPIKE_SFT_REPO / SPIKE_SFT_REV: another sealed SFT model (default SFT v5).
+SFT_REPO=${SPIKE_SFT_REPO:-$NS/halo-final-gemma4-sft-v5-bb2bd150}
+SFT_REV_EXPECTED=${SPIKE_SFT_REV:-b3f0f31f}
 MODEL=google/gemma-4-26B-A4B-it
 TRAIN_IMAGE=public.ecr.aws/whitecircle/halo:hopper-1.3.0
 PRICE_H200=5.00
@@ -29,8 +30,10 @@ CODE=.
 "$PY" -c "
 import json
 from halo_sport.evaluate import refuse_held_out
-rows = [json.loads(x) for f in ('p3_base', 'p3_twin', 'd') for x in open('$SPIKE_IN/' + f + '.jsonl')]
-refuse_held_out(rows)
+import os
+rows = [json.loads(x) for f in json.load(open('$SPIKE_IN/manifest.json'))['sets'] for x in open('$SPIKE_IN/' + f + '.jsonl') if os.path.exists('$SPIKE_IN/' + f + '.jsonl')]
+refuse_held_out(rows, allow=())  # every set: no held-out match (pool sets hold calibration matches)
+refuse_held_out([r for r in rows if not r['id'].startswith(('tags:', 'plain:')) and r.get('match')])  # dev rows: development matches only
 print('spike inputs:', json.load(open('$SPIKE_IN/manifest.json'))['sets'], len(rows), 'development rows checked')"
 SFT_REV=$("$HUBPY" -c "
 from huggingface_hub import HfApi

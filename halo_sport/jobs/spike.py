@@ -251,12 +251,13 @@ def render_ids(tok, item: Mapping) -> list[int]:
     return list(tok(core.render_text(tok, msgs) + item.get("prefill", ""), add_special_tokens=False)["input_ids"])
 
 
-def sample(srv, tok, stop, items: Sequence[Mapping], n: int, seed: int, concurrency: int = 32) -> list[dict]:  # fmt: skip
+def sample(srv, tok, stop, items: Sequence[Mapping], n: int, seed: int, concurrency: int = 32,
+           temperature: float = TEMPERATURE) -> list[dict]:  # fmt: skip
     """``n`` answers per item, one request each (seed ``seed``): ``{"id", "seed", "answers": [{text, finish}]}``."""
     from halo_sport.probe_models import _post  # noqa: PLC0415
 
     def ask(it: Mapping) -> dict:
-        body = {"model": srv.name, "prompt": render_ids(tok, it), "n": n, "temperature": TEMPERATURE,
+        body = {"model": srv.name, "prompt": render_ids(tok, it), "n": n, "temperature": temperature,
                 "top_p": TOP_P, "max_tokens": int(it.get("max_tokens", CAP)), "stop_token_ids": list(stop),
                 "seed": seed}  # fmt: skip
         ch = _post(f"{srv.base}/v1/completions", body)["choices"]
@@ -282,24 +283,29 @@ def run(args) -> None:
     plan = [(s, G, (EDIT_SEED,)) for s in ("a", "c", "d")] + [(s, 1, SEEDS) for s in ("p3_base", "p3_twin", "e")]
     if args.edits_only:  # re-sample only the trace edits, from base answers saved by an earlier run
         plan = []
-    if args.plan:  # name:answers[:seed+seed...], comma separated; no trace edits
-        plan = [(f.split(":")[0], int(f.split(":")[1]),
-                 tuple(int(x) for x in f.split(":")[2].split("+")) if f.count(":") == 2 else (EDIT_SEED,))
-                for f in args.plan.split(",")]  # fmt: skip
+    temps: dict[str, float] = {}
+    if args.plan:  # name[@file]:answers[:seed+seed...[:temperature]], comma separated; no trace edits
+        plan = []
+        for f in args.plan.split(","):
+            x = f.split(":")
+            plan.append((x[0], int(x[1]), tuple(int(s) for s in x[2].split("+")) if len(x) > 2 and x[2] else (EDIT_SEED,)))  # fmt: skip
+            if len(x) > 3:
+                temps[x[0]] = float(x[3])
     with core.Server(args.model, args.tokenizer, args.serve_args, args.port, None, name="spike") as srv:
         times["server_start_s"] = round(srv.seconds_start, 1)
         for name, n, seeds in plan:
-            if name not in man["sets"]:
+            base_name = name.split("@")[0]
+            if base_name not in man["sets"]:
                 continue
-            items = _rows(inputs / f"{name}.jsonl")
+            items = _rows(inputs / f"{base_name}.jsonl")
             for seed in seeds:
                 t = time.time()
                 try:
-                    comps = sample(srv, tok, stop, items, n, seed, args.concurrency)
+                    comps = sample(srv, tok, stop, items, n, seed, args.concurrency, temps.get(name, TEMPERATURE))
                 except Exception as e:  # noqa: BLE001 (keep what finished)
                     sys.stdout.write(f"SPIKE {name} seed {seed} FAILED: {type(e).__name__}: {e}\n")
                     continue
-                _write(raw / f"{name}.seed{seed}.jsonl", comps)
+                _write(raw / f"{name.replace('@', '_')}.seed{seed}.jsonl", comps)
                 times[f"{name}.seed{seed}_s"] = round(time.time() - t, 1)
                 sys.stdout.write(f"SPIKE {name} seed {seed}: {len(comps)} x {n} in {times[f'{name}.seed{seed}_s']} s\n")
                 sys.stdout.flush()
