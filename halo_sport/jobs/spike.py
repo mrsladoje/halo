@@ -280,7 +280,7 @@ def run(args) -> None:
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
     stop = core.stop_ids(tok)
     times: dict = {}
-    plan = [(s, G, (EDIT_SEED,)) for s in ("a", "c", "d")] + [(s, 1, SEEDS) for s in ("p3_base", "p3_twin", "e")]
+    plan = [(s, G, (EDIT_SEED,)) for s in ("a", "c", "cdev", "d")] + [(s, 1, SEEDS) for s in ("p3_base", "p3_twin", "e")]
     if args.edits_only:  # re-sample only the trace edits, from base answers saved by an earlier run
         plan = []
     temps: dict[str, float] = {}
@@ -601,6 +601,8 @@ def score(args) -> dict:
     sft = sft_target_slopes(Path(args.sft)) if args.sft else {}
     out["a"] = score_a(_rows(inputs / "a.jsonl"), load("a"), sft)
     out["c"] = score_c(_rows(inputs / "c.jsonl"), load("c"))
+    if (inputs / "cdev.jsonl").exists():  # stated-stakes twins of development rows (final evaluation)
+        out["cdev"] = score_c(_rows(inputs / "cdev.jsonl"), load("cdev"))
     out["d"] = score_d(_rows(inputs / "d_pairs.jsonl"), load("d"))
     out["b_p3"] = score_p3(inputs, raw)
     if (inputs / "e.jsonl").exists():

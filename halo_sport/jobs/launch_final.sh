@@ -531,6 +531,93 @@ except Exception as e:
     fi
     ;;
 
+  evalfinal)
+    # Final phase 1 evaluation (plan Step 5, reply_002): ONE job. It merges the sealed SFT adapter once; the SFT
+    # model runs the spike suite (its Gate 2 ran before); each sealed GRPO arm (ARMS, GRPO_TAG, checkpoint-$STEPS) is
+    # merged on top of the SFT model into its own dir (the container disk has ~27 TB) and runs Gate 2 (all base
+    # answers reused) and the spike suite. Inputs: EVAL_INPUTS/gate2 (gate2-v4 + base_raw/), EVAL_INPUTS/spike.
+    EVAL_INPUTS=${EVAL_INPUTS:?set EVAL_INPUTS to the dir with gate2/ and spike/}
+    STEPS=${STEPS:?set STEPS to the GRPO steps (the final checkpoint)}
+    ARMS=${ARMS:-full choice}
+    for f in gate2/dev_rows.jsonl gate2/base_raw/dev.jsonl spike/manifest.json; do
+      [ -f "$EVAL_INPUTS/$f" ] || { echo "no $EVAL_INPUTS/$f" >&2; exit 1; }
+    done
+    "$PY" -c "
+import json
+from halo_sport.evaluate import load_decisions
+from halo_sport.reward import SYSTEM_PROMPT
+rows = load_decisions('$EVAL_INPUTS/gate2/dev_rows.jsonl')
+assert all(r['system'] == SYSTEM_PROMPT for r in rows), 'dev rows with another system prompt'
+print('eval inputs:', len(rows), 'development rows; spike sets', json.load(open('$EVAL_INPUTS/spike/manifest.json'))['sets'])"
+    sealed_rev() { "$HUBPY" -c "
+import sys
+from huggingface_hub import HfApi
+api = HfApi()
+s = [c for c in api.list_repo_commits('$1') if c.title.startswith('verified:')]
+if not s or not api.file_exists('$1', '_verified.json', revision=s[0].commit_id):
+    sys.exit(3)
+print(s[0].commit_id)" 2>/dev/null; }
+    SFT_REV=$(sealed_rev "$SFT_REPO") || SFT_REV=
+    [ -n "$SFT_REV" ] || { [ "$MODE" = --detach ] && { echo "$SFT_REPO not sealed" >&2; exit 1; }; SFT_REV=main; }
+    ARM_LIST=
+    for A in $ARMS; do
+      case "$A" in full) SX= ;; choice) SX=-choice ;; *) echo "arm $A: full or choice" >&2; exit 2 ;; esac
+      REPO=$NS/halo-final-$CAND-grpo1${GRPO_TAG:-}$SX-$ENG8
+      REV=$(sealed_rev "$REPO") || REV=
+      if [ -z "$REV" ]; then
+        [ "$MODE" = --detach ] && { echo "$REPO not sealed: run the arm first" >&2; exit 1; }
+        echo "WARNING (dry run): $REPO not sealed; the spec uses main" >&2; REV=main
+      fi
+      echo "arm $A: $REPO@$REV checkpoint-$STEPS"
+      ARM_LIST="$ARM_LIST $A:$REPO:$REV"
+    done
+    EVAL_TIMEOUT=${EVAL_TIMEOUT:-66m}
+    echo "estimate $CAND evalfinal: setup ~8 min; SFT spike ~10 min; per arm ~4 min merge + ~7 min Gate 2 + ~10 min spike;" \
+      "timeout $EVAL_TIMEOUT caps it at \$$(calc "${EVAL_TIMEOUT%m} / 60 * $PRICE_H200")"
+    echo "SFT model: $SFT_REPO@$SFT_REV"
+    [ "$MODE" = --detach ] && snapshot evalfinal
+    R=/tmp/run
+    PYV="PATH=/tmp/vllm/bin:\$PATH PYTHONPATH=/tmp/g2_src /tmp/vllm/bin/python"
+    run_job "fin-eval-$CAND" --flavor h200 --timeout "$EVAL_TIMEOUT" --secrets HF_TOKEN --label "final=$ENG8-eval" \
+      -e HF_HOME=/tmp/hf -e ENGINE_COMMIT="$ENGINE_COMMIT" \
+      -v "$CODE/halo_sport:/workspace/halo_sport:ro" -v "$EVAL_INPUTS:/ev:ro" -v "$BUCKET:/outputs" \
+      "$TRAIN_IMAGE" -- bash -lc "set -uo pipefail
+        test -f /workspace/halo_sport/jobs/gate2.py || { echo 'halo_sport not mounted' >&2; exit 97; }
+        test -f /ev/gate2/dev_rows.jsonl || { echo 'eval inputs not mounted at /ev' >&2; exit 97; }
+        mkdir -p $R/out; df -h /tmp
+        ( uv venv -q -p 3.12 /tmp/vllm && uv pip install -q --python /tmp/vllm/bin/python vllm==0.32.0 \
+          && { uv pip install -q --python /tmp/vllm/bin/python --no-deps lm-eval==0.4.9 \
+               && uv pip install -q --python /tmp/vllm/bin/python langdetect immutabledict nltk packaging \
+               || echo 'IFEval checker install FAILED'; } ) > /tmp/vllm_install.log 2>&1 &
+        VLLM_PID=\$!
+        python -c \"import json; from huggingface_hub import hf_hub_download as d, snapshot_download as s; m=json.load(open(d('$SFT_REPO', '_verified.json', revision='$SFT_REV'))); a=m['adapter']; s('$SFT_REPO', revision='$SFT_REV', local_dir='$R/sft-repo', allow_patterns=[a + '/*']); open('$R/adapter_path','w').write('$R/sft-repo/' + a)\" || exit 1
+        python scripts/after_training/merge_peft_adapters.py --adapter_dir \$(cat $R/adapter_path) --output_dir $R/sft-merged --device_map auto || exit 1
+        test -f $R/sft-merged/config.json || { echo 'SFT merge failed' >&2; exit 1; }
+        wait \$VLLM_PID || { tail -30 /tmp/vllm_install.log; exit 1; }
+        mkdir -p /tmp/g2_src && cp -r /workspace/halo_sport /tmp/g2_src/
+        save() { tar czf $R/eval_raw.tgz -C $R out && hf buckets cp $R/eval_raw.tgz $BUCKET/final/$ENG8/$CAND/evalfinal/eval_raw.tgz || true; }
+        WS=\$PWD
+        cd /tmp/g2_src
+        $PYV -m halo_sport.jobs.spike run --inputs /ev/spike --model $R/sft-merged --tokenizer $MODEL --out $R/out/sft/sp; echo EVAL_RC sft spike \$?
+        save
+        for X in $ARM_LIST; do
+          A=\${X%%:*}; REST=\${X#*:}; REPO=\${REST%%:*}; REV=\${REST##*:}
+          python -c \"from huggingface_hub import snapshot_download as s; print(s('\$REPO', revision='\$REV', local_dir='$R/grpo-\$A', allow_patterns=['checkpoint-$STEPS/*']))\" || { echo EVAL_RC \$A download 1; continue; }
+          AD=$R/grpo-\$A/checkpoint-$STEPS
+          grep -o '\"base_model_name_or_path\": *\"[^\"]*\"' \$AD/adapter_config.json
+          ( cd \$WS && python scripts/after_training/merge_peft_adapters.py --adapter_dir \$AD --output_dir $R/m-\$A --device_map auto ); echo EVAL_RC \$A merge \$?
+          test -f $R/m-\$A/config.json || continue
+          $PYV -m halo_sport.jobs.gate2 run --inputs /ev/gate2 --base $MODEL --tokenizer $MODEL --sft $R/m-\$A --sft-repo \$REPO \
+            --sft-revision \$REV --serve-args '--moe-backend triton --max-model-len 4096' --out $R/out/\$A/g2 --base-raw /ev/gate2/base_raw; echo EVAL_RC \$A gate2 \$?
+          $PYV -m halo_sport.jobs.spike run --inputs /ev/spike --model $R/m-\$A --tokenizer $MODEL --out $R/out/\$A/sp; echo EVAL_RC \$A spike \$?
+          save
+        done
+        echo EVAL_RAW_B64_BEGIN; tar czf - -C $R out | base64 -w 0; echo; echo EVAL_RAW_B64_END
+        save; sync; sleep 30"
+    if [ "$MODE" = --detach ]; then check_jobs "$JOB_ID"; else
+      echo "dry run: nothing submitted. SUBMIT=1 ... $0 evalfinal $CAND submits 1x h200." >&2; fi
+    ;;
+
   verify)
     RC=0
     echo "== SFT $SFT_REPO: expected merged model (config.json, model*.safetensors), sft-adapter/, meta/, checkpoints/, _verified.json"
@@ -545,5 +632,5 @@ except Exception as e:
     "$HF" buckets ls "${BUCKET#hf://buckets/}/final/$ENG8/$CAND" -R 2>&1 || true
     exit $RC
     ;;
-  *) echo "unknown stage $STAGE (data, plain, plain-fetch, sft, gate2, grpo, verify)" >&2; exit 2 ;;
+  *) echo "unknown stage $STAGE (data, plain, plain-fetch, sft, gate2, grpo, evalfinal, verify)" >&2; exit 2 ;;
 esac
