@@ -73,6 +73,25 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True DIST_NCCL_TIMEOUT_MINUTE
 export HUB_SYNC_SKIP="tokenizer.json,tokenizer_config.json,chat_template.jinja,processor_config.json,README.md,optimizer.pt,scheduler.pt,rng_state*.pth,training_args.bin"
 W=
 if [ "$REPO" != none ]; then python -m halo_sport.jobs.hub_sync watch --repo $REPO --dir $R/grpo --stop-file $R/train_done --prefix '' & W=$!; fi
+# Live progress in the Modal log: each step's record (step, reward, KL, step time) and every error line of both logs.
+touch $O/train.log
+( tail -F $O/train.log 2>/dev/null | python -u -c "
+import ast, re, sys
+n = 0
+for line in sys.stdin:
+    for part in line.split(chr(13)):
+        m = re.search(r\"\\{'loss'.*\\}\", part)
+        if m:
+            n += 1
+            try:
+                d = ast.literal_eval(m.group(0))
+                print('STEP', n, ' '.join(f'{k}={d[k]}' for k in ('reward', 'reward/within_group_std', 'kl', 'entropy', 'outcome/valid', 'step_time') if k in d), flush=True)
+            except Exception:
+                print('STEP', n, part[:200], flush=True)
+        elif re.search(r'Traceback|Error|error:|CUDA out of memory', part):
+            print('TRAINLOG', part.strip()[:300], flush=True)
+" ) &
+( tail -F $O/server.log 2>/dev/null | grep --line-buffered -E "Traceback|Error|error:|out of memory" | sed -u 's/^/SERVERLOG /' ) &
 echo "TRAIN_START $(date +%T)"
 set +e
 CUDA_VISIBLE_DEVICES=1 setsid torchrun --nproc_per_node=1 halo_sport/jobs/train_env_grpo.py $CFG \
