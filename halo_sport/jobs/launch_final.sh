@@ -387,7 +387,7 @@ except Exception as e:
       "$TRAIN_IMAGE" -- bash -lc "set -euo pipefail
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
         test -f /data/grpo.jsonl && test -f /data/final_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
-        R=/tmp/run; mkdir -p \$R $OUT/grpo$ARM_SFX; cp /data/final_manifest.json /data/run.json $OUT/grpo$ARM_SFX/
+        R=/tmp/run; mkdir -p \$R $OUT/grpo${GRPO_TAG:-}$ARM_SFX; cp /data/final_manifest.json /data/run.json $OUT/grpo${GRPO_TAG:-}$ARM_SFX/
         CFG=$GRPO_CFG
         if [ $ARM = choice ]; then CFG=\$R/grpo_phase1_${CAND}_choice_only.yaml; cp $GRPO_CFG \$CFG;
           printf 'environment_kwargs:\\n  choice_only: true\\n' >> \$CFG; fi
@@ -410,12 +410,13 @@ except Exception as e:
           --rollout_server_url=http://\${HF_NETWORK_GROUP_PREFIX}vllm:8000 || RC=\$?
         touch \$R/train_done; WRC=0; wait \$W || WRC=\$?
         LAST=\$(ls -d \$R/grpo/checkpoint-* 2>/dev/null | sort -V | tail -1 || true)
-        [ -n \"\$LAST\" ] && python -m halo_sport.jobs.hub_sync summary --trainer-state \$LAST/trainer_state.json && cp \$LAST/trainer_state.json $OUT/grpo$ARM_SFX/ || true
+        for C in \$R/grpo/checkpoint-*; do [ -d \$C ] && cp -r \$C $OUT/grpo${GRPO_TAG:-}$ARM_SFX/ || true; done  # bucket copy: private storage is limited
+        [ -n \"\$LAST\" ] && python -m halo_sport.jobs.hub_sync summary --trainer-state \$LAST/trainer_state.json && cp \$LAST/trainer_state.json $OUT/grpo${GRPO_TAG:-}$ARM_SFX/ || true
         python -m halo_sport.jobs.hub_sync push --repo $GRPO_REPO --dir \$R/grpo
         python -m halo_sport.jobs.hub_sync seal --repo $GRPO_REPO --meta stage=grpo1 --meta candidate=$CAND \
           --meta engine_commit=$ENGINE_COMMIT --meta sft_repo=$SFT_REPO --meta sft_revision=$SFT_REV \
           --meta steps=$STEPS --meta arm=$ARM --meta pool_sha256=$(shasum -a 256 "$DATA/grpo.jsonl" | cut -c1-64) --meta trainer_exit=\$RC --out \$R/verified.json
-        cp \$R/verified.json $OUT/grpo$ARM_SFX/grpo_verified.json; sync
+        cp \$R/verified.json $OUT/grpo${GRPO_TAG:-}$ARM_SFX/grpo_verified.json; sync
         [ \$WRC = 0 ] || echo 'WARNING: a checkpoint push during training failed; the final push above covers it' >&2
         exit \$RC"
     TRAINER_ID=$JOB_ID
