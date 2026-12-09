@@ -27,8 +27,12 @@ nvidia-smi --query-gpu=index,name,memory.total --format=csv | tee $O/gpus.txt
 
 # --- vLLM server on GPU 0, from /opt/vr, with the vLLM image's own environment (its Docker ENV, paths under /opt/vr).
 VR=/opt/vr
-vr() {
-  env -i HOME=/root TERM=dumb PATH=$VR/usr/local/cuda/bin:$VR/usr/local/bin:$VR/usr/bin:/usr/bin:/bin \
+# cd /tmp and python -P: /workspace holds the trainer's own `halo` package, which must not shadow the image's
+# nccl_compat shim (halo.weight_sync.transport.nccl_library = vLLM's pynccl_wrapper); a shadowed shim fails the first
+# sync with "expected ncclUniqueId instance instead of ncclUniqueId" (Modal smoke, Dec 9).
+vr() (
+  cd /tmp || exit 1
+  exec env -i HOME=/root TERM=dumb PATH=$VR/usr/local/cuda/bin:$VR/usr/local/bin:$VR/usr/bin:/usr/bin:/bin \
     PYTHONHOME=$VR/usr PYTHONPATH=$VR/opt/vllm_patches:$VR/opt/nccl_compat PYTHONUNBUFFERED=1 \
     LD_LIBRARY_PATH=/usr/local/nvidia/lib64:/usr/local/nvidia/lib:$VR/usr/local/cuda/lib64 CUDA_HOME=$VR/usr/local/cuda \
     VLLM_USE_V2_MODEL_RUNNER=1 VLLM_SERVER_DEV_MODE=1 VLLM_ENFORCE_STRICT_TOOL_CALLING=0 VLLM_ENABLE_CUDA_COMPATIBILITY=0 \
@@ -36,13 +40,13 @@ vr() {
     VLLM_USAGE_SOURCE=production-docker-image VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1 \
     HF_HOME=/cache/hf HF_TOKEN="${HF_TOKEN:-}" TRITON_CACHE_DIR=/tmp/vr-triton XDG_CACHE_HOME=/tmp/vr-cache \
     CUDA_VISIBLE_DEVICES=0 "$@"
-}
-vr $VR/usr/bin/python3.12 -c 'import vllm, vllm.envs as e; print("server vllm", vllm.__version__, "patches", e.VLLM_HALO_PATCHES)' | tee $O/server_identity.txt
+)
+vr $VR/usr/bin/python3.12 -P -c 'import sys, vllm, vllm.envs as e; import halo.weight_sync.transport.nccl_library as n; print("server vllm", vllm.__version__, "patches", e.VLLM_HALO_PATCHES, "nccl shim", n.__file__); assert "/opt/vr/opt/nccl_compat/" in n.__file__' | tee $O/server_identity.txt
 SERVE_ARGS=(serve $MODEL --port 8000 --dtype auto --weight-transfer-config '{"backend":"nccl"}' --return-tokens-as-token-ids
   --logprobs-mode processed_logprobs --enable-prefix-caching --max-model-len 4096
   --moe-backend triton --reasoning-parser gemma4 --chat-template /workspace/jinja-templates/gemma4/gemma4-reasoning-effort.jinja)
 echo "SERVER_START $(date +%T)"
-vr $VR/usr/bin/python3.12 -c 'import sys; from vllm.entrypoints.cli.main import main; sys.argv[0] = "vllm"; sys.exit(main())' \
+vr $VR/usr/bin/python3.12 -P -c 'import sys; from vllm.entrypoints.cli.main import main; sys.argv[0] = "vllm"; sys.exit(main())' \
   "${SERVE_ARGS[@]}" > $O/server.log 2>&1 &
 SERVER=$!
 cleanup() { kill $SERVER 2>/dev/null || true; sleep 3; kill -9 $SERVER 2>/dev/null || true; }
