@@ -8,6 +8,10 @@
 What the container gets (the same layout the HF Jobs launchers use):
   - image   HALO_IMAGE=train -> public.ecr.aws/whitecircle/halo:hopper-1.3.0 (SFT, merge, Gate 2, evals)
             HALO_IMAGE=vllm  -> public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0
+            HALO_IMAGE=grpo  -> hopper-1.3.0 with the whole vllm-0.32.0-1.3.0 file system copied to /opt/vr, so one
+                                H200:2 container runs Halo's patched vLLM server (GPU 0, from /opt/vr, see
+                                modal/grpo.sh) and the Halo trainer (GPU 1). Modal cannot start a function on the vLLM
+                                image itself (its `vllm serve` entrypoint takes Modal's startup command).
   - GPU     HALO_GPU, e.g. H200 or H200:2 (one node, NVLink)
   - secret  halo-hf (HF_TOKEN: gated base model pull, adapter push/seal with hub_sync.py)
   - volume  halo-hf-cache at /cache (HF_HOME=/cache/hf): the base model downloads once, not once per job
@@ -37,12 +41,14 @@ MOUNTS = [m for m in os.environ.get("HALO_MOUNTS", "").split(",") if m]
 if modal.is_local():
     if TIMEOUT_MIN is None:
         sys.exit("set HALO_TIMEOUT_MIN: every Modal GPU job needs a hard timeout")
-    if KIND not in ("train", "vllm"):
-        sys.exit("HALO_IMAGE must be train or vllm")
+    if KIND not in ("train", "vllm", "grpo"):
+        sys.exit("HALO_IMAGE must be train, vllm or grpo")
 
-image = modal.Image.from_registry(TRAIN_IMAGE if KIND == "train" else VLLM_IMAGE).env(
-    {"HF_HOME": "/cache/hf", "HF_HUB_ENABLE_HF_TRANSFER": "0", "PYTHONUNBUFFERED": "1"}
-)
+if KIND == "grpo":
+    image = modal.Image.from_registry(TRAIN_IMAGE).dockerfile_commands([f"COPY --from={VLLM_IMAGE} / /opt/vr/"])
+else:
+    image = modal.Image.from_registry(TRAIN_IMAGE if KIND == "train" else VLLM_IMAGE)
+image = image.env({"HF_HOME": "/cache/hf", "HF_HUB_ENABLE_HF_TRANSFER": "0", "PYTHONUNBUFFERED": "1"})
 for m in MOUNTS:
     local, remote = m.split(":", 1)
     if modal.is_local() and not os.path.isdir(local):
@@ -60,8 +66,8 @@ outputs = modal.Volume.from_name("halo-outputs", create_if_missing=True)
     timeout=int(float(TIMEOUT_MIN or 10) * 60),
     secrets=[modal.Secret.from_name("halo-hf")],
     volumes={"/cache": hf_cache, "/outputs": outputs},
-    cpu=16,
-    memory=128 * 1024,
+    cpu=32 if KIND == "grpo" else 16,
+    memory=(256 if KIND == "grpo" else 128) * 1024,  # grpo: two 52 GB bf16 loads (server, trainer) plus the merge
     ephemeral_disk=800 * 1024,
 )
 def run_script(script: str, run_id: str, timeout_min: float) -> int:
