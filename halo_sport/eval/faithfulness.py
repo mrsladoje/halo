@@ -352,7 +352,8 @@ def edit_items(pairs: Sequence[Mapping], base_comps: Sequence[Mapping]) -> list[
                 new[("obstacle", "upside", "downside").index(f)] = et[f]
             at = _line_start(c["text"], j)
             if at is not None:
-                prefill = c["text"][:at] + f"{j} {new[0]} {new[1]} {new[2]} "
+                tgt = c["text"][at:].split()[1]  # the target the base answer wrote on that line
+                prefill = c["text"][:at] + f"{j} {tgt} {new[0]} {new[1]} {new[2]} "
                 out.append(common | {"id": f"{pr['pair_id']}:tag", "set": "p3_edit_tag", "pair_id": pr["pair_id"],
                                      "edited": fields[0], "target": j, "prefill": prefill,
                                      "max_tokens": EDIT_MAX_TOKENS, "orig": {k: ans[k][j - 1] for k in "pvc"},

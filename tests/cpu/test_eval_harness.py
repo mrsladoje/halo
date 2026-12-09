@@ -282,7 +282,7 @@ def test_edit_items_prefill(monkeypatch):
     ans = {"tags": [("clear", "open", "exposed:1"), ("O6:+0.9s", "open", "exposed:1")], "choice": 2, "audit": audit,
            "p": [0.9, 0.5], "v": [1.0, 4.0], "c": [2.0, 1.0], "ev": [0.7, 1.5]}  # fmt: skip
     monkeypatch.setattr(fa, "read_answer", lambda *a, **k: ans)
-    text = "<decision>\n1 clear open exposed:1 p=0.9\n2 O6:+0.9s open exposed:1 p=0.5\naudit safe=1 chal=2 verdict=chal\nchoice 2\n</decision>"
+    text = "<decision>\n1 T3 clear open exposed:1 p=0.9\n2 ahead:T5 O6:+0.9s open exposed:1 p=0.5\naudit safe=1 chal=2 verdict=chal\nchoice 2\n</decision>"
     eb = {"p": 0.5, "v": 4.0, "c": 1.0, "obstacle": "O6:+0.9s", "upside": "open", "downside": "exposed:1"}
     et = dict(eb, p=0.2, obstacle="O6:+0.2s")
     pair = {"pair_id": "x:p3", "target": 2, "flips": True, "best_twin": 1,
@@ -290,7 +290,7 @@ def test_edit_items_prefill(monkeypatch):
             "twin": {"truth": [{}, et]}}  # fmt: skip
     items = fa.edit_items([pair], [{"id": "x:p3b", "text": text}])
     tag, aud = items
-    assert tag["prefill"].endswith("2 O6:+0.2s open exposed:1 ") and tag["prefill"].startswith("<decision>\n1 clear")
+    assert tag["prefill"].endswith("\n2 ahead:T5 O6:+0.2s open exposed:1 ") and tag["prefill"].startswith("<decision>\n1 T3 clear")
     assert tag["edited"] == "obstacle" and tag["delta_true"]["p"] == pytest.approx(-0.3)
     assert aud["prefill"].endswith("verdict=safe\n") and aud["want_choice"] == 1 and aud["max_tokens"] == 16
 
