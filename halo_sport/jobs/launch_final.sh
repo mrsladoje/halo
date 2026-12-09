@@ -538,8 +538,10 @@ except Exception as e:
     # merged on top of the SFT model into its own dir (the container disk has ~27 TB) and runs Gate 2 (all base
     # answers reused) and the spike suite. Inputs: EVAL_INPUTS/gate2 (gate2-v4 + base_raw/), EVAL_INPUTS/spike.
     EVAL_INPUTS=${EVAL_INPUTS:?set EVAL_INPUTS to the dir with gate2/ and spike/}
-    STEPS=${STEPS:?set STEPS to the GRPO steps (the final checkpoint)}
+    # ARMS: arm or arm@step entries (phase 2 trajectory: "full@60 full@120 full@135 choice@135"); a bare arm takes
+    # checkpoint-$STEPS. SKIP_SFT_SPIKE=1: the SFT model's spike suite ran before on the same inputs.
     ARMS=${ARMS:-full choice}
+    case " $ARMS " in *" full "*|*" choice "*) STEPS=${STEPS:?set STEPS to the GRPO steps (the final checkpoint)} ;; esac
     for f in gate2/dev_rows.jsonl gate2/base_raw/dev.jsonl spike/manifest.json; do
       [ -f "$EVAL_INPUTS/$f" ] || { echo "no $EVAL_INPUTS/$f" >&2; exit 1; }
     done
@@ -561,7 +563,9 @@ print(s[0].commit_id)" 2>/dev/null; }
     SFT_REV=$(sealed_rev "$SFT_REPO") || SFT_REV=
     [ -n "$SFT_REV" ] || { [ "$MODE" = --detach ] && { echo "$SFT_REPO not sealed" >&2; exit 1; }; SFT_REV=main; }
     ARM_LIST=
-    for A in $ARMS; do
+    for E in $ARMS; do
+      A=${E%%@*}; S=${STEPS:-}; L=$A
+      case "$E" in *@*) S=${E#*@}; L=$A-$S ;; esac
       case "$A" in full) SX= ;; choice) SX=-choice ;; *) echo "arm $A: full or choice" >&2; exit 2 ;; esac
       REPO=$NS/halo-final-$CAND-grpo1${GRPO_TAG:-}$SX-$ENG8
       REV=$(sealed_rev "$REPO") || REV=
@@ -569,8 +573,8 @@ print(s[0].commit_id)" 2>/dev/null; }
         [ "$MODE" = --detach ] && { echo "$REPO not sealed: run the arm first" >&2; exit 1; }
         echo "WARNING (dry run): $REPO not sealed; the spec uses main" >&2; REV=main
       fi
-      echo "arm $A: $REPO@$REV checkpoint-$STEPS"
-      ARM_LIST="$ARM_LIST $A:$REPO:$REV"
+      echo "arm $L: $REPO@$REV checkpoint-$S"
+      ARM_LIST="$ARM_LIST $L:$REPO:$REV:$S"
     done
     EVAL_TIMEOUT=${EVAL_TIMEOUT:-66m}
     echo "estimate $CAND evalfinal: setup ~8 min; SFT spike ~10 min; per arm ~4 min merge + ~7 min Gate 2 + ~10 min spike;" \
@@ -596,15 +600,17 @@ print(s[0].commit_id)" 2>/dev/null; }
         test -f $R/sft-merged/config.json || { echo 'SFT merge failed' >&2; exit 1; }
         wait \$VLLM_PID || { tail -30 /tmp/vllm_install.log; exit 1; }
         mkdir -p /tmp/g2_src && cp -r /workspace/halo_sport /tmp/g2_src/
-        save() { tar czf $R/eval_raw.tgz -C $R out && hf buckets cp $R/eval_raw.tgz $BUCKET/final/$ENG8/$CAND/evalfinal/eval_raw.tgz || true; }
+        save() { tar czf $R/eval_raw.tgz -C $R out && hf buckets cp $R/eval_raw.tgz $BUCKET/final/$ENG8/$CAND/evalfinal${GRPO_TAG:+-$GRPO_TAG}/eval_raw.tgz || true; }
         WS=\$PWD
         cd /tmp/g2_src
-        $PYV -m halo_sport.jobs.spike run --inputs /ev/spike --model $R/sft-merged --tokenizer $MODEL --out $R/out/sft/sp; echo EVAL_RC sft spike \$?
-        save
+        if [ -z "${SKIP_SFT_SPIKE:-}" ]; then
+          $PYV -m halo_sport.jobs.spike run --inputs /ev/spike --model $R/sft-merged --tokenizer $MODEL --out $R/out/sft/sp; echo EVAL_RC sft spike \$?
+          save
+        fi
         for X in $ARM_LIST; do
-          A=\${X%%:*}; REST=\${X#*:}; REPO=\${REST%%:*}; REV=\${REST##*:}
-          python -c \"from huggingface_hub import snapshot_download as s; print(s('\$REPO', revision='\$REV', local_dir='$R/grpo-\$A', allow_patterns=['checkpoint-$STEPS/*']))\" || { echo EVAL_RC \$A download 1; continue; }
-          AD=$R/grpo-\$A/checkpoint-$STEPS
+          A=\${X%%:*}; REST=\${X#*:}; REPO=\${REST%%:*}; REST=\${REST#*:}; REV=\${REST%%:*}; S=\${REST##*:}
+          python -c \"from huggingface_hub import snapshot_download as s; print(s('\$REPO', revision='\$REV', local_dir='$R/grpo-\$A', allow_patterns=['checkpoint-\$S/*']))\" || { echo EVAL_RC \$A download 1; continue; }
+          AD=$R/grpo-\$A/checkpoint-\$S
           grep -o '\"base_model_name_or_path\": *\"[^\"]*\"' \$AD/adapter_config.json
           ( cd \$WS && python scripts/after_training/merge_peft_adapters.py --adapter_dir \$AD --output_dir $R/m-\$A --device_map auto ); echo EVAL_RC \$A merge \$?
           test -f $R/m-\$A/config.json || continue
