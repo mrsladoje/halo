@@ -178,7 +178,14 @@ def candidates(args) -> None:
         a = _answer(r)
         row = {"id": r["id"], "system": SYSTEM_PROMPT, "prompt": r["prompt"], "truth": a["truth"],
                "listed_ids": a["listed_ids"], "layout": r.get("layout"), "band": r["band"]}  # fmt: skip
-        t = v5b.stakes_twin(row, k)
+        want = ("trap", "safe")[sum(c["type"] == "stakes" for c in out) % 2]  # half traps, half safe
+
+        def accept(ps, evs, want=want) -> bool:
+            from halo_sport.generate_dataset import balance_class  # noqa: PLC0415
+
+            return balance_class([SimpleNamespace(p=p, ev=e) for p, e in zip(ps, evs, strict=True)]) == want
+
+        t = v5b.stakes_twin(row, k, accept=accept)
         if t is None or not v5b._graded_ok(t):  # noqa: SLF001
             rep["stakes_refused"] += 1
             continue

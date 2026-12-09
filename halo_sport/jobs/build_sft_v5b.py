@@ -160,7 +160,7 @@ def _ev(p: float, v: float, c: float) -> float:
     return p * v - (1 - p) * c
 
 
-def stakes_values(truth: Sequence[Mapping], rng: np.random.Generator, tries: int = 2000
+def stakes_values(truth: Sequence[Mapping], rng: np.random.Generator, tries: int = 2000, accept=None
                   ) -> list[tuple[float, float]] | None:  # fmt: skip
     """The decision's own (V, C) pairs at the printed precision (0.1), reassigned across its non-shot options (a shot
     keeps its own pair) so that another option is best by at least ``MIN_GAP`` of the EV range; every cost ≥ 0.
@@ -182,7 +182,8 @@ def stakes_values(truth: Sequence[Mapping], rng: np.random.Generator, tries: int
         evs = [_ev(round(o["p"], 2), *new[i]) for i, o in enumerate(truth)]
         top = np.argsort(evs)[::-1]
         span = max(evs) - min(evs)
-        if int(top[0]) != best0 and span > 1e-9 and (evs[top[0]] - evs[top[1]]) / span >= MIN_GAP:
+        moved = int(top[0]) != best0 and span > 1e-9 and (evs[top[0]] - evs[top[1]]) / span >= MIN_GAP
+        if moved and (accept is None or accept([round(o["p"], 2) for o in truth], evs)):
             return new
     return None
 
@@ -208,12 +209,12 @@ def add_stake_columns(prompt: str, values: Sequence[tuple[float, float]], names:
     return "\n".join(lines) + ("\n" if prompt.endswith("\n") else "")
 
 
-def stakes_twin(r: Mapping, k: int, seed: int = SEED) -> dict | None:
+def stakes_twin(r: Mapping, k: int, seed: int = SEED, accept=None) -> dict | None:
     """The stated-stakes twin of a decision row with ``truth`` (engine target with the stated V and C), or ``None``."""
     from halo_sport.reward import OptionTruth, engine_answer, engine_answer_is_exact  # noqa: PLC0415
 
     truth0 = r["truth"]
-    vals = stakes_values(truth0, np.random.default_rng([seed, int(_sha(r["id"])[:8], 16)]))
+    vals = stakes_values(truth0, np.random.default_rng([seed, int(_sha(r["id"])[:8], 16)]), accept=accept)
     if vals is None:
         return None
     truth = [dict(o) | {"v": vals[i][0], "c": vals[i][1], "ev": _ev(o["p"], *vals[i])} for i, o in enumerate(truth0)]
