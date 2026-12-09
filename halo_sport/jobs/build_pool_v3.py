@@ -202,7 +202,7 @@ def select(args) -> None:
     spread, valid = {}, {}
     for c in _rows(args.answers):
         spread[c["id"]], valid[c["id"]] = v2.choice_spread(items[c["id"]], c["answers"])
-    ok = lambda i: spread.get(i, 0.0) >= SPREAD and cands[i]["kind"] in ("trap", "safe") and cands[i]["band"]  # noqa: E731
+    ok = lambda i: bool(spread.get(i, 0.0) >= SPREAD and cands[i]["kind"] in ("trap", "safe") and cands[i]["band"])  # noqa: E731
     # A flip pair counts as useful when either side is useful; both sides then enter together.
     pairs: dict[str, list[str]] = {}
     for i, c in cands.items():
