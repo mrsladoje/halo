@@ -80,6 +80,8 @@ case "$STAGE" in sft|all) [ -f "$SFT_CFG" ] || { echo "no SFT config $SFT_CFG" >
 # ARM=choice: the choice-only reward arm (PRD §6.4 reward comparison, analysis_plan P1): same sealed SFT model, pool,
 # seed and STEPS as the full arm; only environment_kwargs.choice_only differs; its own adapter repo.
 ARM=${ARM:-full}
+# GRPO_CFG: the GRPO config (default the phase 1 one; the arms after the smoke: halo_sport/jobs/grpo_phase1_v2_gemma4.yaml).
+GRPO_CFG=${GRPO_CFG:-halo_sport/jobs/grpo_phase1_$CAND.yaml}
 case "$ARM" in full) ARM_SFX= ;; choice) ARM_SFX=-choice ;; *) echo "ARM must be full or choice" >&2; exit 2 ;; esac
 GRPO_REPO=$NS/halo-final-$CAND-grpo1$ARM_SFX-$ENG8
 PLAIN_REPO=$NS/halo-final-$CAND-plain-$ENG8
@@ -360,12 +362,13 @@ except Exception as e:
       echo "WARNING (dry run): $SFT_REPO is missing or not sealed; the spec uses revision main" >&2
       SFT_REV=main
     fi
+    GRPO_S=${GRPO_STEP_S:-$GRPO_S}  # GRPO_STEP_S: a measured step time (smoke, Dec 9: 64 rows ~ 41.5 s)
     TRAIN_MIN=$(minutes "$STEPS * $GRPO_S / 60")
     GRPO_TIMEOUT=${GRPO_TIMEOUT:-$(minutes "$TRAIN_MIN * 1.3 + 40")m}  # + SFT download, vLLM start, final push
     SERVER_TIMEOUT=$(( ${GRPO_TIMEOUT%m} + 15 ))m
     echo "estimate $CAND grpo: $STEPS steps x ${GRPO_S} s = ${TRAIN_MIN} min training; 2 jobs ~$(( TRAIN_MIN + 25 )) min each" \
       "~ \$$(calc "2 * ($TRAIN_MIN + 25) / 60 * $PRICE_H200"); timeouts $GRPO_TIMEOUT + $SERVER_TIMEOUT cap it at" \
-      "\$$(calc "(${GRPO_TIMEOUT%m} + ${SERVER_TIMEOUT%m}) / 60 * $PRICE_H200"). Pool $POOL rows, $(( STEPS * 16 )) prompts drawn."
+      "\$$(calc "(${GRPO_TIMEOUT%m} + ${SERVER_TIMEOUT%m}) / 60 * $PRICE_H200"). Pool $POOL rows, config $GRPO_CFG."
     echo "SFT model: $SFT_REPO@$SFT_REV -> GRPO adapter repo $GRPO_REPO"
     [ "$MODE" = --detach ] && snapshot grpo
     GROUP="fin-grpo-$CAND$ARM_SFX-$(date +%m%d%H%M%S)"  # unique: a reused group name routes the trainer to an older server
@@ -384,8 +387,8 @@ except Exception as e:
         test -f /workspace/halo_sport/__init__.py || { echo 'halo_sport not mounted at /workspace/halo_sport' >&2; exit 97; }
         test -f /data/grpo.jsonl && test -f /data/final_manifest.json || { echo 'data not mounted at /data' >&2; exit 97; }
         R=/tmp/run; mkdir -p \$R $OUT/grpo$ARM_SFX; cp /data/final_manifest.json /data/run.json $OUT/grpo$ARM_SFX/
-        CFG=halo_sport/jobs/grpo_phase1_$CAND.yaml
-        if [ $ARM = choice ]; then CFG=\$R/grpo_phase1_${CAND}_choice_only.yaml; cp halo_sport/jobs/grpo_phase1_$CAND.yaml \$CFG;
+        CFG=$GRPO_CFG
+        if [ $ARM = choice ]; then CFG=\$R/grpo_phase1_${CAND}_choice_only.yaml; cp $GRPO_CFG \$CFG;
           printf 'environment_kwargs:\\n  choice_only: true\\n' >> \$CFG; fi
         grep -n 'choice_only\|^seed' \$CFG || true
         python -m halo_sport.jobs.hub_sync preflight --repo $GRPO_REPO $FORCE_FLAG
