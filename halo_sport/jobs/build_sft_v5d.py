@@ -24,7 +24,7 @@ the one fixed v5b stakes sentence, a v5b column family at the end of the table, 
 each pair and a v5b-style winner-moving permutation (else honest) on the second.
 
     python -m halo_sport.jobs.build_sft_v5d build --views data/sft_v5/football_views.jsonl \
-        --twins data/sft_v5b/twins --v5 <v5 data dir> --pools <grpo.jsonl> ... --out DIR [--control-out DIR]
+        --twins data/sft_v5b/twins data/sft_v5d_twins --v5 <v5 data dir> --pools <grpo.jsonl> ... --out DIR [--control-out DIR]
     python -m halo_sport.jobs.build_sft_v5d devsuite --dev-rows <gate2-v4>/dev_rows.jsonl --p3 <spike>/p3/pairs.jsonl \
         --out DIR
 """
@@ -428,7 +428,7 @@ def build(args) -> None:
     rep: Counter = Counter()
     # physical twins: the engine twin rows of the training corpus search, keyed by base scene
     twins: dict[tuple[str, int], list[dict]] = {}
-    for res in v5b._rows(args.twins / "search_results.jsonl"):
+    for res in (r for d in args.twins for r in v5b._rows(d / "search_results.jsonl")):
         if "base" not in res:
             continue
         sc = v5b.scene_of(res["base"]["id"])
@@ -531,7 +531,7 @@ def build(args) -> None:
                "winner_position": dict(Counter(r["truth"] and 1 + best(r["truth"]) for r in rows)),
                "rejects": dict(rep), "scenes_used": len(used), "replay": rp_rep,
                "inputs": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in
-                          (args.views, args.twins / "search_results.jsonl", args.v5 / "sft.jsonl", *args.pools)},
+                          (args.views, *(d / "search_results.jsonl" for d in args.twins), args.v5 / "sft.jsonl", *args.pools)},
                "outputs": sha, "engine_commit": "bb2bd150", "parent": "sft-v5b@57825d98", "steps": 0,
                "seconds": round(time.time() - t0, 1)}  # fmt: skip
         (out_dir / "final_manifest.json").write_text(json.dumps(man, indent=1) + "\n")
@@ -626,7 +626,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")
     b.add_argument("--views", type=Path, required=True)
-    b.add_argument("--twins", type=Path, required=True)
+    b.add_argument("--twins", type=Path, nargs="+", required=True)
     b.add_argument("--v5", type=Path, required=True)
     b.add_argument("--pools", type=Path, nargs="+", required=True)
     b.add_argument("--pairs", type=int, default=760)
