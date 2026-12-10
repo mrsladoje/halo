@@ -12,6 +12,8 @@
 #   __PV_PLAN__  spike.py --plan for pv, e.g. poolval:4:42:0.8 (4 answers at the rollout temperature)
 # Phase 4 additions: an arm may end in :<suites joined by +> (its own suite list); step "sft" = a standalone sealed SFT
 # adapter (repo@rev, merged on the base); suite cf = copy_fresh at /ev/cf, c5 = copy5e only (/ev/c5e).
+# Step 3 (v5g) suites: cf2 = copy_fresh2 (/ev/cf2), cf3 = copy_fresh3 (/ev/cf3), dx = dicex + dc32 (/ev/dx),
+# pe = proxy_dice (spike set e only, /ev/spike), spx = shared_prefix only (/ev/s2).
 set -uo pipefail
 cd /workspace
 SFT_REPO=__SFT_REPO__; SFT_REV=__SFT_REV__; ARMS="__ARMS__"; SUITES=__SUITES__; PV_PLAN='__PV_PLAN__'
@@ -71,6 +73,21 @@ for X in $ARMS; do
     case ",$SUITES," in *,c5,*)
       $PYV -m halo_sport.jobs.spike run --inputs /ev/c5e --model $M --tokenizer $MODEL --serve-args "$SERVE" \
         --plan "copy5d:1:$SEEDS" --out $O/$A/cp5e; echo "EVAL_RC $A cp5e $?";; esac
+    case ",$SUITES," in *,cf2,*)
+      $PYV -m halo_sport.jobs.spike run --inputs /ev/cf2 --model $M --tokenizer $MODEL --serve-args "$SERVE" \
+        --plan "copy5d:1:$SEEDS" --out $O/$A/cf2; echo "EVAL_RC $A cf2 $?";; esac
+    case ",$SUITES," in *,cf3,*)
+      $PYV -m halo_sport.jobs.spike run --inputs /ev/cf3 --model $M --tokenizer $MODEL --serve-args "$SERVE" \
+        --plan "copy5d:1:$SEEDS" --out $O/$A/cf3; echo "EVAL_RC $A cf3 $?";; esac
+    case ",$SUITES," in *,dx,*)
+      $PYV -m halo_sport.jobs.spike run --inputs /ev/dx --model $M --tokenizer $MODEL --serve-args "$SERVE" \
+        --plan "dicex:1:$SEEDS,dc32:1:$SEEDS" --out $O/$A/dx; echo "EVAL_RC $A dx $?";; esac
+    case ",$SUITES," in *,pe,*)
+      $PYV -m halo_sport.jobs.spike run --inputs /ev/spike --model $M --tokenizer $MODEL --plan "e:1:$SEEDS" \
+        --out $O/$A/sp; echo "EVAL_RC $A pe $?";; esac
+    case ",$SUITES," in *,spx,*)
+      $PYV -m halo_sport.jobs.spike run --inputs /ev/s2 --model $M --tokenizer $MODEL --serve-args "$SERVE" \
+        --plan "shared_prefix:1:$SEEDS" --out $O/$A/spx; echo "EVAL_RC $A spx $?";; esac
     case ",$SUITES," in *,pv,*)
       $PYV -m halo_sport.jobs.spike run --inputs /ev/pv --model $M --tokenizer $MODEL --serve-args "$SERVE" \
         --plan "$PV_PLAN" --out $O/$A/pv; echo "EVAL_RC $A pv $?";; esac
