@@ -35,6 +35,15 @@ def copied(w: float, s: float) -> bool:
 
 def table(prompt: str) -> tuple[list[str], list[list[str]]]:
     lines = prompt.split("OPTIONS\n", 1)[1].splitlines()
+    if not lines[0].startswith("id "):  # summary layout: id key=value ...
+        rows = []
+        for ln in lines:
+            f = ln.split()
+            if not f or not f[0].isdigit():
+                break
+            rows.append([f[0], *(x.split("=", 1)[1] if "=" in x else x for x in f[1:])])
+        head = ["id", *(x.split("=", 1)[0] for x in lines[0].split()[1:])]
+        return head, rows
     head = lines[0].split()
     rows = []
     for ln in lines[1:]:
@@ -184,7 +193,8 @@ def run_copy(a):
                 continue
             head, rows = table(it["prompt"])
             for ans in rec["answers"]:
-                g = grade(it, ans["text"], head, rows, {"v": names[0], "c": names[1]}, 0.10, sc)
+                nm = it.get("columns") or names
+                g = grade(it, ans["text"], head, rows, {"v": nm[0], "c": nm[1]}, 0.10, sc)
                 g |= {"mag": mag_bucket(it["truth"]), "neg_ev": any(o["ev"] < 0 for o in it["truth"]),
                       "desc": bool(m.get("descriptors")), "cell": cell, "scale": sc}
                 recs.append(g)
