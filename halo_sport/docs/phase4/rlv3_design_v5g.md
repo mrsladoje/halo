@@ -60,10 +60,16 @@ evidence. Held-out matches and transfer sets m5, m8, m10a, m10b stay unread (M8 
   stake changes (16 raise the winner's stake, 16 lower the runner-up's). Unique exact best with MIN_GAP, no
   printed-precision or audit reversal; original winners 8/8/8/8 by position. Cost-blind rule all-3-correct: 0/32.
   sha256 `486e5aba04dce069fd66d49d176da438611c0ae119dca6bd9361efd47fc65856`.
+- copy_fresh3 (`build_copy_fresh3.py`, seed 20261218): 124 items on 124 development scenes from a new development run
+  (generate_dataset seed 7032, 706 rows), none equal to or within 5 s (same match and period) of any scene of Gate 2
+  dev rows, devset, copy5d, pairs5d, shared_prefix, copy5e, copy_fresh, copy_fresh2 or the spike suites (441 rows
+  excluded). Names bloom/blight, slot dist_m|type on all 124, scales x0.1 (32) and x100 (30), 62 summary / 62 table,
+  cells 32/32/30/30, no hint, no distractor. sha256 `a4dfb25db4b8fbba5313a80dd22a70aafe8486a3d2b9f2154a1fc699cb91fc3a`.
+  Detectable drop 0.061 at 124 scenes: kept for retention.
 - Power audit (`p4_power_audit.py`, data/phase4/step3/power_audit.json): 80%-power detectable drop = 2.80 x SD_d /
   sqrt(clusters), SD_d from the pilot 777/778 checkpoint-60 vs sft-v5d paired differences (scene-clustered). copy5d
   0.046 (kept), copy5e 0.062 (kept), proxy_dice top-1 0.052 (kept), copy_fresh2 0.112 at 36 scenes (report-only for
-  retention), copy_fresh3 judged on its own scene count (one item per scene).
+  retention), copy_fresh3 0.061 (kept).
 - Drafts, nothing in force: `.agent_bridge/pending_analysis_plan.md` (P1 statistics); the transfer-grader echo check
   goes to `.agent_bridge/pending_grader_fix.md`. No grader and no analysis_plan.md line changes.
 

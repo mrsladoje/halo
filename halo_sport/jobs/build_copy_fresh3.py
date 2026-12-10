@@ -42,6 +42,17 @@ def _rows(p: Path) -> list[dict]:
     return [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
 
 
+def current_format(r: dict) -> bool:
+    """A row generated after the target echo landed: its target is already the current engine answer and its system
+    prompt the current one (rerender_targets only upgrades older rows)."""
+    from halo_sport.reward import SYSTEM_PROMPT, OptionTruth, engine_answer, option_targets  # noqa: PLC0415
+
+    t = option_targets(r["prompt"])
+    if len(t) != len(r["truth"]) or r["system"] != SYSTEM_PROMPT:
+        return False
+    return engine_answer([OptionTruth(**{**o, "target": w}) for o, w in zip(r["truth"], t, strict=True)]) == r["target"]
+
+
 def moved_base(prompt: str) -> str | None:
     """The prompt with ``dist_m`` moved right before ``type`` (None when either column is missing)."""
     lines, head, rows, table, at = g.parse_options(prompt)
@@ -95,8 +106,10 @@ def main(argv: list[str] | None = None) -> None:
         try:
             r = rerender(r)
         except ValueError:
-            rej["rerender"] += 1
-            continue
+            if not current_format(r):
+                rej["rerender"] += 1
+                continue
+            rej["already_current_format"] += 1
         by_scene[sc] = r
     # one item per scene: layouts summary / table balanced, the four cells balanced, scaled cells x0.1 / x100 balanced
     groups = {"summary": [], "table": []}
