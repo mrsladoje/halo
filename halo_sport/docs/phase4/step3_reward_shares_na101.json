@@ -1,0 +1,54 @@
+{
+ "na101": {
+  "weights": {
+   "choice": 0.114,
+   "p": 0.2059,
+   "vc": 0.4103,
+   "why": 0.2023,
+   "arith": 0.0674,
+   "audit": 0
+  },
+  "log": {
+   "1-30": {
+    "steps": 30,
+    "masked_groups": 0.0,
+    "clipped_steps": 6,
+    "valid_mean": 0.9922
+   },
+   "31-60": {
+    "steps": 30,
+    "masked_groups": 0.0083,
+    "clipped_steps": 2,
+    "valid_mean": 0.9911
+   }
+  },
+  "reward": {
+   "1-30": {
+    "groups": 240,
+    "reward_var_sum": 6.5205,
+    "shares": {
+     "r_choice": 0.2337,
+     "r_p": 0.2006,
+     "r_vc": 0.3522,
+     "r_why": 0.1399,
+     "r_arith": 0.0959,
+     "r_audit": 0.0,
+     "other": -0.0223
+    }
+   },
+   "31-60": {
+    "groups": 240,
+    "reward_var_sum": 1.6949,
+    "shares": {
+     "r_choice": 0.5913,
+     "r_p": 0.2656,
+     "r_vc": 0.3316,
+     "r_why": 0.1855,
+     "r_arith": 0.1371,
+     "r_audit": 0.0,
+     "other": -0.5111
+    }
+   }
+  }
+ }
+}
