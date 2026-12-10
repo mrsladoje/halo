@@ -412,6 +412,48 @@ def v4b(args) -> None:
                                 indent=1) + "\n")  # fmt: skip
 
 
+def shares(args) -> None:
+    """PRD 6.3 variance shares on the FIXED training ids (no re-selection), for this pool and a reference pool."""
+    from halo_sport.jobs import build_pool_v4 as v4  # noqa: PLC0415
+
+    out = {}
+    for label, d, ans in (("v4b", args.dir, args.answers), ("ref", args.ref_dir, args.ref_answers)):
+        items = {json.loads(x)["id"]: json.loads(x) for x in (d / "prefilter" / "prefilter.jsonl").read_text().splitlines()
+                 if x.strip()}  # fmt: skip
+        meta = [json.loads(x) for x in (d / "pool_meta.jsonl").read_text().splitlines() if x.strip()]
+        answers = [json.loads(x) for x in ans.read_text().splitlines() if x.strip()]
+        answers = [a for a in answers if a["id"] in items]
+        groups = v4.score_groups({}, items, answers)
+        rep = {}
+        for split in ("train", "val"):
+            ids = [m["id"] for m in meta if m["split_selected"] == split]
+            gs = [groups[i]["parts"] for i in ids if groups.get(i, {}).get("valid", 0) >= v4.MIN_VALID]
+            st = [m["id"] for m in meta if m["split_selected"] == split and m["type"] == "stakes"]
+            gst = [groups[i]["parts"] for i in st if groups.get(i, {}).get("valid", 0) >= v4.MIN_VALID]
+            rep[split] = {"groups": len(gs), "of": len(ids),
+                          "valid_share": round(sum(groups[i]["valid"] for i in ids if i in groups)
+                                               / max(1, sum(groups[i]["answers"] for i in ids if i in groups)), 4),
+                          "useful_share": round(float(np.mean([v4.useful(groups.get(i)) for i in ids])), 4),
+                          "zero_spread_share": round(float(np.mean([groups.get(i, {}).get("choice_spread", 0) == 0
+                                                                    for i in ids])), 4),
+                          "report": v4.share_report(gs),
+                          "stakes_before_diag": dict(zip(v4.PARTS, v4.variance_shares(gst, v4.PRD_WEIGHTS).tolist(),
+                                                         strict=True)) if gst else None}  # fmt: skip
+            if split == "train":
+                v4.print_shares(rep[split]["report"], f"{label} {split}")
+        out[label] = rep
+    t = out["v4b"]["train"]["report"]["scaled_diag"]
+    out["arms"] = {"full": {k: round(v, 4) for k, v in t["effective_weights_normalized"].items()},
+                   "choice_w": round(t["choice_only_vs_normalized"]["w_choice_mean_sd"], 4)}
+    args.out.write_text(json.dumps(out, indent=1, default=float) + "\n")
+    for label in ("ref", "v4b"):
+        r = out[label]["train"]
+        print(label, {k: r[k] for k in ("groups", "of", "valid_share", "useful_share", "zero_spread_share")},
+              "raw diag shares", {k: round(v, 4) for k, v in r["report"]["before"]["shares_diag"].items()},
+              "stakes-only", {k: round(v, 4) for k, v in (r["stakes_before_diag"] or {}).items()})
+    print("arms", out["arms"])
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -424,8 +466,14 @@ def main(argv: list[str] | None = None) -> None:
     b = sub.add_parser("v4b")
     b.add_argument("--src", type=Path, required=True)
     b.add_argument("--out", type=Path, required=True)
+    h = sub.add_parser("shares")
+    h.add_argument("--dir", type=Path, required=True)
+    h.add_argument("--answers", type=Path, required=True)
+    h.add_argument("--ref-dir", type=Path, required=True)
+    h.add_argument("--ref-answers", type=Path, required=True)
+    h.add_argument("--out", type=Path, required=True)
     a = ap.parse_args(argv)
-    {"copyfresh": copyfresh, "v4b": v4b}[a.cmd](a)
+    {"copyfresh": copyfresh, "v4b": v4b, "shares": shares}[a.cmd](a)
 
 
 if __name__ == "__main__":
