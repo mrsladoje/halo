@@ -13,21 +13,22 @@ Frozen before the pilot starts. Applies only if the one-shot sft-v5f rule (p4_v5
 - Pool validation eval input: data/phase4/ev_pv_v5d/pv/poolval.jsonl sha256 1c88b43f69268a596f8b7b9fbff9f9c7991a617c0822570bc461d36ef8f866fb
 
 ## Variance shares (PRD §6.3), training split, mean within-group SD
-| part | PRD w | share before (diag) | scale | full-arm w (SD-matched) | share after |
+| part | PRD w | share before (diag) | scale | full-arm w (normalized) | share after |
 |---|---|---|---|---|---|
-| choice | 0.45 | 0.9537 | 1.000 | 0.2761 | 0.45 |
-| p | 0.20 | 0.0239 | 4.210 | 0.5166 | 0.20 |
-| vc | 0.13 | 0.0013 | 14.524 | 1.1585 | 0.13 |
-| why | 0.10 | 0.0030 | 8.389 | 0.5147 | 0.10 |
-| arith | 0.08 | 0.0142 | 3.459 | 0.1698 | 0.08 |
-| audit | 0.04 | 0.0039 | 4.686 | 0.1150 | 0.04 |
+| choice | 0.45 | 0.9537 | 1.000 | 0.1004 | 0.45 |
+| p | 0.20 | 0.0239 | 4.210 | 0.1878 | 0.20 |
+| vc | 0.13 | 0.0013 | 14.524 | 0.4212 | 0.13 |
+| why | 0.10 | 0.0030 | 8.389 | 0.1871 | 0.10 |
+| arith | 0.08 | 0.0142 | 3.459 | 0.0617 | 0.08 |
+| audit | 0.04 | 0.0039 | 4.686 | 0.0418 | 0.04 |
 
-- Full arm total within-group SD 0.1300 (equal to the PRD-weight arm). Choice-only arm: choice 0.4992, other parts 0 -> SD 0.1300.
+- Weights sum to 1: Halo's grade is (R + 1) / 2 and must lie in [0, 1], so R must stay in [-1, 1]. (Amendment, before any gradient step: the first launch used SD-matched weights summing to 2.75; every rollout failed the [0, 1] check at step 1 and both jobs were cancelled.)
+- Full arm total within-group SD 0.0473 (0.36 x the PRD-weight arm; AdamW makes the update size nearly scale-free; effective KL weight rises about 2.75x, beta 0.002 -> ~0.0055). Choice-only arm: choice 0.1815, other parts 0 -> SD 0.0473.
 - Diagonal scaling (per-part SD), the literal §6.3 rule; covariance-aware shares after scaling: choice 0.423, p 0.206, vc 0.120, why 0.088, arith 0.103, audit 0.060.
 
 ## Arms
-- full: WEIGHTS {choice: 0.2761, p: 0.5166, vc: 1.1585, why: 0.5147, arith: 0.1698, audit: 0.1150}
-- choice (scale-matched): WEIGHTS {choice: 0.4992, p: 0, vc: 0, why: 0, arith: 0, audit: 0}
+- full: WEIGHTS {choice: 0.1004, p: 0.1878, vc: 0.4212, why: 0.1871, arith: 0.0617, audit: 0.0418}
+- choice (scale-matched): WEIGHTS {choice: 0.1815, p: 0, vc: 0, why: 0, arith: 0, audit: 0}
 - full-minus-audit (Step 3, seed 101 only): full weights with audit 0
 
 ## Training config (grpo_v3_gemma4.yaml)
