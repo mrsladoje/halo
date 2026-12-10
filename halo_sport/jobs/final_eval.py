@@ -185,10 +185,12 @@ def score_transfer(rows: Sequence[Mapping], comps: Mapping, mode: str) -> dict:
     strict and free-choice skill averaged over seeds for paired comparisons."""
     from halo_sport import transfer_eval as te  # noqa: PLC0415
 
+    # comps is m1m2.read_completions' {seed: [completion]} for this set (each completion carries its item "id").
+    # Dec 10: this loop read the outer keys as item ids, so every transfer answer counted as missing.
     by_seed: dict[int, dict[str, str]] = {}
-    for item_id, cs in comps.items():
+    for seed, cs in comps.items():
         for c in cs:
-            by_seed.setdefault(int(c.get("seed", 0)), {})[item_id] = c.get("text", "")
+            by_seed.setdefault(int(seed), {})[c["id"]] = c.get("text", "")
     per_seed, per_item = {}, {}
     for seed, texts in sorted(by_seed.items()):
         res = te.evaluate_predictions(rows, [texts.get(r["id"], "") for r in rows], allow_base_format=mode != "decision")

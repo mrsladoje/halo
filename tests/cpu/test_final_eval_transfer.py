@@ -45,10 +45,14 @@ def test_prepare_resume_and_score(tmp_path, monkeypatch, armed):
     m1 = fe.expected_manifest("sft", "m", "decision", sets, [42, 43], tmp_path / "prep")
     m2 = fe.expected_manifest("sft", "m", "decision", sets, [42, 44], tmp_path / "prep")
     assert {k: m1[k] for k in fe.RESUME_KEYS} != {k: m2[k] for k in fe.RESUME_KEYS}
-    # scoring: perfect answers on seed 42, one missing completion on seed 43
-    comps = {it["id"]: [{"text": it["target"], "seed": 42}] for it in items}
-    for it in items[1:]:
-        comps[it["id"]].append({"text": it["target"], "seed": 43})
+    # scoring through the real reader (m1m2.read_completions: {seed: [completion]}): perfect answers on seed 42,
+    # one missing completion on seed 43 (Dec 10: the scorer read the seed keys as item ids and lost every answer)
+    from halo_sport.eval import m1m2
+
+    raw = tmp_path / "raw2"
+    fe._write(raw / "t_m10a.seed42.jsonl", [{"id": it["id"], "text": it["target"], "seed": 42} for it in items])
+    fe._write(raw / "t_m10a.seed43.jsonl", [{"id": it["id"], "text": it["target"], "seed": 43} for it in items[1:]])
+    comps = m1m2.read_completions(raw)["t_m10a"]
     res = fe.score_transfer(items, comps, "decision")
     assert res["per_seed"][42]["valid_rate"] == 1.0 and res["per_seed"][43]["missing_completions"] == 1
     assert res["per_seed"][43]["valid_rate"] < 1.0
