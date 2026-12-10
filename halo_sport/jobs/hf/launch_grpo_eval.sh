@@ -10,8 +10,10 @@ HUBPY=${HUBPY:-/Users/admin/.venvs/hfjobs/bin/python}
 [ -z "$(git status --porcelain -- halo_sport)" ] || { echo "commit halo_sport first" >&2; exit 2; }
 LIST=
 for X in $ARMS; do
+  NC=$(tr -cd : <<< "$X" | wc -c | tr -d " ")
+  if [ "$NC" -ge 3 ]; then LIST="$LIST $X"; continue; fi  # resolved: label:repo:rev:step[:suites]
   L=${X%%:*}; REST=${X#*:}; REPO=${REST%:*}; S=${REST##*:}
-  if [ "$L" = parent ]; then LIST="$LIST parent:sft:0:0"; continue; fi
+  if [ "$L" = parent ]; then LIST="$LIST parent:sft:0:0"; continue; fi  # parent:<suites> is passed resolved
   REV=$("$HUBPY" -c "
 import sys
 from huggingface_hub import HfApi

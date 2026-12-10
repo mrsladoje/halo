@@ -2,8 +2,9 @@
 ``pool_v4b`` (pool_v4_v5d with three upgrades on its stakes rows only).
 
 copyfresh: ~120 items on development scenes that no earlier suite used (not pairs5d / copy5d / copy5e scenes), a NEW
-    reserved column pair ``FRESH_NAMES`` at a NEW reserved position ``after_aim_y`` (the pair between ``aim_y`` and
-    ``type``; no training row of v5d, v5e, v5f or pool v4 has that slot), cells honest/permuted x unscaled/scaled (x0.5-x20 on v
+    reserved column pair ``FRESH_NAMES`` at a NEW reserved slot: the pair right after ``aim_y`` with a right neighbour
+    other than ``target`` or the table end (no training row of v5d, v5e, v5f, pool v4 or v4b has such a slot); scenes
+    of copy5d and copy5e excluded (pairs5d scenes allowed: never rendered with these names, slot, scales or columns), cells honest/permuted x unscaled/scaled (x0.5-x20 on v
     and c, exact engine ranking kept), 1-2 descriptor columns on half the items, no hint. Same keys as copy5d.jsonl.
 
 v4b: the SAME 1711 rows, ids, splits, families, positions and hint flags as pool_v4_v5d; each stakes pair is
@@ -38,7 +39,11 @@ from halo_sport.jobs import build_sft_v5e as v5e
 SEED = 20261214
 FRESH_NAMES = ("boon", "bane")
 FRESH_POSITION = "after_aim_y"  # the pair between aim_y and type: no training row (v5d/v5e/v5f/pool v4) has it
-FRESH_SLOT = ("aim_y", "type")
+TRAINED_AIM_Y_RIGHT = ("target", None)  # aim_y|target and aim_y|<end> occur in training; every other aim_y|x does not
+
+
+def fresh_slot(sl) -> bool:
+    return sl[0] == "aim_y" and sl[1] not in TRAINED_AIM_Y_RIGHT
 SCALES = (0.5, 2.0, 3.0, 5.0, 10.0, 20.0)
 RESERVED_STEMS = ("if_", "payoff", "benefit", "drawback", "worth", "risk", "won", "lost", "loss", "boon", "bane")
 TRANSFER_STEMS = ("payout", "stake", "pot", "bet", "event", "delivery", "crash")
@@ -197,7 +202,8 @@ def copyfresh(args) -> None:
     dev = [json.loads(x) for x in args.dev_rows.read_text().splitlines() if x.strip()]
     sealed.check_matches({r["match"] for r in dev})
     assert {r["match"] for r in dev} <= set(sealed.DEVELOPMENT)
-    used = v5e.devsuite_scenes(args.devsuite)
+    used = {v5b.scene_of(json.loads(x)["id"].removesuffix(":copy5d"))
+            for x in (args.devsuite / "copy5d.jsonl").read_text().splitlines() if x.strip()}  # pairs5d scenes allowed
     used |= {v5b.scene_of(json.loads(x)["id"].removesuffix(":copy5e"))
              for x in (args.copy5e / "copy5e.jsonl").read_text().splitlines() if x.strip()}  # fmt: skip
     by_scene: dict = {}
@@ -208,7 +214,7 @@ def copyfresh(args) -> None:
     cells = [(perm, sc) for perm in (False, True) for sc in (False, True)]
     quota = {c: args.n // len(cells) for c in cells}
     items, meta, rej = [], [], Counter()
-    for _sc, r in by_scene.items():
+    for (_sc, r), want_perm in [(x, q) for x in by_scene.items() for q in (False, True)]:  # one honest + one permuted
         vc0 = v5d.honest_vc(r["truth"])
         if vc0 is None:
             rej["negative_stakes"] += 1
@@ -216,7 +222,8 @@ def copyfresh(args) -> None:
         rng = np.random.default_rng(int(_sha(f"{SEED}:{r['id']}:perm")[:8], 16))
         perm_vc = v5b.stakes_values(r["truth"], rng)
         made = None
-        for perm, sc in sorted((c for c in cells if quota[c] > 0), key=lambda c: (-quota[c], cells.index(c))):
+        for perm, sc in sorted((c for c in cells if quota[c] > 0 and c[0] == want_perm),
+                               key=lambda c: (-quota[c], cells.index(c))):
             vc = perm_vc if perm else vc0
             if vc is None:
                 continue
@@ -227,20 +234,20 @@ def copyfresh(args) -> None:
                 continue
             s = 1.0
             if sc:
-                for s in sorted(SCALES, key=lambda x: _sha(f"{SEED}:{r['id']}:s:{x}")):
+                for s in sorted(SCALES, key=lambda x: _sha(f"{SEED}:{r['id']}:{perm}:s:{x}")):
                     t2 = scaled(tr, s)
                     if t2 is not None:
                         tr = t2
                         break
                 else:
                     continue
-            desc = descriptors_for(r["id"]) if _u(r["id"], "desc") < 0.5 else []
+            desc = descriptors_for(f"{r['id']}:{perm}") if _u(r["id"], perm, "desc") < 0.5 else []
             prompt = render_fresh(r["prompt"], [(o["v"], o["c"]) for o in tr], FRESH_NAMES, descriptors=desc,
                                        key=r["id"])  # fmt: skip
             if prompt is None:
                 rej["no_aim_y"] += 1
                 break
-            if v5e.slot(prompt, FRESH_NAMES)[0] != "aim_y":
+            if not fresh_slot(v5e.slot(prompt, FRESH_NAMES)):
                 continue
             made = (perm, sc, s, desc, prompt, tr)
             break
@@ -249,12 +256,12 @@ def copyfresh(args) -> None:
             continue
         perm, sc, s, desc, prompt, tr = made
         quota[(perm, sc)] -= 1
-        it = {"id": f"{r['id']}:copyfresh", "system": r["system"], "max_tokens": 360, "prompt": prompt, "truth": tr,
+        it = {"id": f"{r['id']}:copyfresh:{'p' if perm else 'h'}", "system": r["system"], "max_tokens": 360, "prompt": prompt, "truth": tr,
               "listed_ids": r["listed_ids"], "columns": list(FRESH_NAMES), "permuted": perm, "best": v5d.best(tr) + 1,
               "target": engine_answer(v5d._key(tr))}  # fmt: skip
         assert v5b._graded_ok(it), it["id"]
         items.append(it)
-        meta.append({"id": it["id"], "permuted": perm, "scale": s, "descriptors": [d for d, _ in desc],
+        meta.append({"id": it["id"], "scene": "|".join(map(str, _sc)), "permuted": perm, "scale": s, "descriptors": [d for d, _ in desc],
                      "slot": list(v5e.slot(prompt, FRESH_NAMES)), "layout": r.get("layout")})  # fmt: skip
         if not any(quota.values()):
             break
@@ -342,7 +349,7 @@ def v4b(args) -> None:
             prompt = v5e.render(base, [(o["v"], o["c"]) for o in tr2], nm, position=pos, descriptors=desc, hint=hint,
                                 key=f"{pid}:{c['member']}:v4b")  # fmt: skip
             sl = v5e.slot(prompt, nm)
-            assert v5e.train_slot_ok(prompt, nm) and tuple(sl) != FRESH_SLOT, (c["id"], sl)
+            assert v5e.train_slot_ok(prompt, nm) and not fresh_slot(sl), (c["id"], sl)
             assert v5d.best(tr2) == v5d.best(tr) and v5d.exact_with_margin(tr2), c["id"]
             ans = json.loads(c["answer"])
             ans["truth"] = tr2
@@ -381,7 +388,7 @@ def v4b(args) -> None:
             "reserved_column_names": sum(bool(set(v5e.option_columns(t)) & {c for f in (*v5d.DEV_FAMILIES, v5e.VAL_FAMILY)
                                                                              for c in f}) for t in txt),
             "transfer_words": sum(bool(set(t.replace("=", " ").split()) & set(v5d.TRANSFER_WORDS)) for t in txt),
-            "fresh_slot": sum(tuple(v5e.slot(r["prompt"], r["columns"])) == FRESH_SLOT for r in st)}  # fmt: skip
+            "fresh_slot": sum(fresh_slot(v5e.slot(r["prompt"], r["columns"])) for r in st)}  # fmt: skip
     assert not any(leak.values()), leak
     pf_sha = _file_sha(out / "prefilter" / "prefilter.jsonl")
     (out / "prefilter" / "manifest.json").write_text(json.dumps(

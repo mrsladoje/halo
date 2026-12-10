@@ -10,6 +10,8 @@
 #   __ARMS__     space-separated label:repo:revision:step entries (revision: the sealed commit, 40 characters)
 #   __SUITES__   comma list of g2, sp, s2, pv (pv: the pool validation split at /ev/pv, sampled with __PV_PLAN__)
 #   __PV_PLAN__  spike.py --plan for pv, e.g. poolval:4:42:0.8 (4 answers at the rollout temperature)
+# Phase 4 additions: an arm may end in :<suites joined by +> (its own suite list); step "sft" = a standalone sealed SFT
+# adapter (repo@rev, merged on the base); suite cf = copy_fresh at /ev/cf, c5 = copy5e only (/ev/c5e).
 set -uo pipefail
 cd /workspace
 SFT_REPO=__SFT_REPO__; SFT_REV=__SFT_REV__; ARMS="__ARMS__"; SUITES=__SUITES__; PV_PLAN='__PV_PLAN__'
@@ -28,11 +30,19 @@ test -f $R/sft-merged/config.json || { echo 'SFT merge failed' >&2; exit 1; }
 wait $VP || { tail -30 $O/vllm_install.log; exit 1; }
 source /workspace/halo_sport/jobs/modal/vllm_env.sh >> $O/vllm_install.log 2>&1
 echo "EVAL setup done $(date +%T)"
+ALL_SUITES=$SUITES
 for X in $ARMS; do
-  A=${X%%:*}; REST=${X#*:}; REPO=${REST%%:*}; REST=${REST#*:}; REV=${REST%%:*}; S=${REST##*:}
+  IFS=: read -r A REPO REV S ARM_SUITES <<< "$X"
+  SUITES=${ARM_SUITES:-$ALL_SUITES}; SUITES=${SUITES//+/,}
+  echo "EVAL_SUITES $A $SUITES"
   echo "EVAL_ARM $A $REPO@$REV checkpoint-$S $(date +%T)"
   mkdir -p $O/$A
-  if [ "$A" = parent ]; then M=$R/sft-merged; REPO=$SFT_REPO; REV=$SFT_REV; else
+  if [ "$A" = parent ]; then M=$R/sft-merged; REPO=$SFT_REPO; REV=$SFT_REV; elif [ "$S" = sft ]; then
+    python -c "import json; from huggingface_hub import hf_hub_download as d, snapshot_download as s; m=json.load(open(d('$REPO', '_verified.json', revision='$REV'))); a=m['adapter']; s('$REPO', revision='$REV', local_dir='$R/alt-$A', allow_patterns=[a + '/*']); open('$R/alt-$A.path','w').write('$R/alt-$A/' + a)" || { echo "EVAL_RC $A download 1"; continue; }
+    sha256sum $(cat $R/alt-$A.path)/adapter_model.safetensors | tee $O/$A/adapter_sha256.txt
+    python scripts/after_training/merge_peft_adapters.py --adapter_dir $(cat $R/alt-$A.path) --output_dir $R/m-$A --device_map auto; echo "EVAL_RC $A merge $?"
+    M=$R/m-$A
+  else
     python -c "from huggingface_hub import snapshot_download as s; print(s('$REPO', revision='$REV', local_dir='$R/grpo-$A', allow_patterns=['checkpoint-$S/*']))" || { echo "EVAL_RC $A download 1"; continue; }
     AD=$R/grpo-$A/checkpoint-$S
     sha256sum $AD/adapter_model.safetensors | tee $O/$A/adapter_sha256.txt
@@ -55,10 +65,16 @@ for X in $ARMS; do
         --plan "copy5d:1:$SEEDS" --out $O/$A/cp5d; echo "EVAL_RC $A cp5d $?"
       $PYV -m halo_sport.jobs.spike run --inputs /ev/c5e --model $M --tokenizer $MODEL --serve-args "$SERVE" \
         --plan "copy5d:1:$SEEDS" --out $O/$A/cp5e; echo "EVAL_RC $A cp5e $?";; esac
+    case ",$SUITES," in *,cf,*)
+      $PYV -m halo_sport.jobs.spike run --inputs /ev/cf --model $M --tokenizer $MODEL --serve-args "$SERVE" \
+        --plan "copy5d:1:$SEEDS" --out $O/$A/cf; echo "EVAL_RC $A cf $?";; esac
+    case ",$SUITES," in *,c5,*)
+      $PYV -m halo_sport.jobs.spike run --inputs /ev/c5e --model $M --tokenizer $MODEL --serve-args "$SERVE" \
+        --plan "copy5d:1:$SEEDS" --out $O/$A/cp5e; echo "EVAL_RC $A cp5e $?";; esac
     case ",$SUITES," in *,pv,*)
       $PYV -m halo_sport.jobs.spike run --inputs /ev/pv --model $M --tokenizer $MODEL --serve-args "$SERVE" \
         --plan "$PV_PLAN" --out $O/$A/pv; echo "EVAL_RC $A pv $?";; esac
   )
-  [ "$A" = parent ] || rm -rf $R/m-$A $R/grpo-$A
+  [ "$A" = parent ] || rm -rf $R/m-$A $R/grpo-$A $R/alt-$A
 done
 echo "EVAL done $(date +%T)"; ls -R $O | head -80
