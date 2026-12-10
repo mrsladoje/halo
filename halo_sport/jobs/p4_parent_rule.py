@@ -64,10 +64,21 @@ def main(argv: list[str] | None = None) -> None:
                     "mcnemar_best": mcnemar([be[i] for i in ids], [bd[i] for i in ids]),
                     "pass": bool(sd["ci95"][1] >= 0 and sd["diff"] >= -SKILL_DROP_MAX)}  # fmt: skip
 
-    c5e = ss.compare(a.ev / "c5e", a.v5e / "c5e", a.v5d_c5e / "c5e")
-    res["copy5e"] = {"v5e": ss.score(a.ev / "c5e", a.v5e / "c5e")["copy5d"],
-                     "v5d": ss.score(a.ev / "c5e", a.v5d_c5e / "c5e")["copy5d"],
-                     "paired_complete": c5e["copy5d_copy_complete"], "mcnemar": c5e["copy5d_complete_mcnemar"]}  # fmt: skip
+    ce, cd = ss.per_copy(a.ev / "c5e", a.v5e / "c5e"), ss.per_copy(a.ev / "c5e", a.v5d_c5e / "c5e")  # copy5e only
+
+    def csum(cp: dict) -> dict:
+        out = {}
+        for part, sel in (("all", list(cp.values())), ("honest", [v for v in cp.values() if not v["permuted"]]),
+                          ("permuted", [v for v in cp.values() if v["permuted"]])):  # fmt: skip
+            out[part] = {k: ss.boot([v[k] for v in sel]) for k in ("copy_complete", "copy_per_cell", "valid", "top1")}
+        return out
+
+    keys = sorted(set(ce) & set(cd))
+    c5e = {"copy5d_copy_complete": ss.paired({k: v["copy_complete"] for k, v in ce.items()}, {k: v["copy_complete"] for k, v in cd.items()}),
+           "copy5d_complete_mcnemar": ss.mcnemar_exact([ce[k]["complete_majority"] for k in keys], [cd[k]["complete_majority"] for k in keys])}  # fmt: skip
+    res["copy5e"] = {"v5e": csum(ce), "v5d": csum(cd), "paired_complete": c5e["copy5d_copy_complete"],
+                     "paired_per_cell": ss.paired({k: v["copy_per_cell"] for k, v in ce.items()}, {k: v["copy_per_cell"] for k, v in cd.items()}),
+                     "mcnemar": c5e["copy5d_complete_mcnemar"]}  # fmt: skip
     res["copy5e"]["pass"] = bool(c5e["copy5d_copy_complete"]["delta"] > 0)
 
     res["s2_v5e"] = ss.score(a.ev / "s2", a.v5e / "s2")
