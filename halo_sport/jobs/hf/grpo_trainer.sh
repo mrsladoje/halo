@@ -37,6 +37,10 @@ python -c "from transformers import AutoTokenizer as T; t=T.from_pretrained('$MO
 CFG=$R/grpo.yaml; cp $CFG_SRC $CFG
 [ -n "$WEIGHTS" ] && printf 'environment_kwargs:\n  weights: %s\n' "$WEIGHTS" >> $CFG
 cp $CFG $O/grpo.yaml; grep -n 'environment_kwargs\|weights\|sync_weights\|lr_scheduler\|min_lr' $CFG || true
+if grep -q '^max_grad_norm:' $CFG; then
+  python -m halo_sport.jobs.clip_check $CFG 2>/dev/null | tee $O/clip_check.txt; [ ${PIPESTATUS[0]} = 0 ] || { echo 'CLIP_CHECK_FAILED: max_grad_norm not honored; stop' >&2; exit 96; }
+fi
+MAXGN=$(sed -n 's/^max_grad_norm: *//p' $CFG | head -1); MAXGN=${MAXGN:-0}
 
 for i in $(seq 1 120); do curl -sf $URL/health >/dev/null && break; sleep 10; done
 curl -sf $URL/health >/dev/null || { echo "server $URL not healthy after 20 min" >&2; exit 1; }
@@ -52,7 +56,8 @@ touch $O/train.log
 ( tail -F $O/train.log 2>/dev/null | python -u -c "
 import ast, re, sys
 n = 0
-K = ('reward', 'reward/within_group_std', 'kl', 'entropy', 'outcome/valid', 'sampling/is_ess_frac', 'sampling/degenerate_group_frac', 'grad_norm', 'learning_rate', 'phase_time/sync_s', 'step_time')
+K = ('reward', 'reward/within_group_std', 'kl', 'entropy', 'outcome/valid', 'sampling/is_ess_frac', 'sampling/degenerate_group_frac', 'grad_norm', 'learning_rate', 'phase_time/sync_s', 'step_time', 'advantage/net_token_mass')
+MAXGN = float('$MAXGN' or 0)
 for line in sys.stdin:
     for part in line.split(chr(13)):
         m = re.search(r\"\\{'loss'.*\\}\", part)
@@ -61,7 +66,9 @@ for line in sys.stdin:
             try:
                 d = ast.literal_eval(m.group(0))
                 tot = sum(float(v) for k, v in d.items() if k.startswith('phase_time/') and k.endswith('_s') and '_max' not in k)
-                print('STEP', n, ' '.join(f'{k.split(\"/\")[-1]}={d[k]}' for k in K if k in d), f'wall_s={tot:.1f}', flush=True)
+                clip = int(MAXGN > 0 and float(d.get('grad_norm', 0)) > MAXGN)
+                inv = round((1 - float(d.get('outcome/valid', 1))) * 512)
+                print('STEP', n, ' '.join(f'{k.split(\"/\")[-1]}={d[k]}' for k in K if k in d), f'clipped={clip} invalid={inv}', f'wall_s={tot:.1f}', flush=True)
             except Exception:
                 print('STEP', n, part[:200], flush=True)
         elif re.search(r'Traceback|Error|error:|CUDA out of memory', part):
