@@ -49,6 +49,24 @@ evidence. Held-out matches and transfer sets m5, m8, m10a, m10b stay unread (M8 
   8 brand-new opaque pairs (0 name or underscore-token overlap with 246 earlier names / 118 tokens, transfer words,
   copy_fresh/2/3 names) and scales x0.25, x0.4, x2.5, x4, x8, x15, x30, x40 (disjoint from v4b). Leak and slot checks 0.
 
+## Frozen suites, power audit and drafts (Step 0 items 5-8)
+- dicex (`p4_dice_suites.py`, seed 20261216): 210 new cost-critical proxy_dice items (the cost-blind rule argmax
+  p x payout picks a non-best option), same unsealed generator, renderer, key and scorer (dice_lenient.score_fixed);
+  112 trap / 98 safe; 72/72/66 items with 2/3/4 options. sha256
+  `b911ef0e9de1b46ce0e6c75de63a45e92085c50a0ebae7964dda8e41cb438fb8`. Reported with the 21 cost-critical items of
+  the frozen 200-item proxy_dice set (231 in all).
+- dice_contrast32 (dc32, seed 20261217, diagnostic only, outside model selection): 32 situations x 3 prompts
+  (original / crossing / control) with identical events, exact probabilities, payouts and option order; only one
+  stake changes (16 raise the winner's stake, 16 lower the runner-up's). Unique exact best with MIN_GAP, no
+  printed-precision or audit reversal; original winners 8/8/8/8 by position. Cost-blind rule all-3-correct: 0/32.
+  sha256 `486e5aba04dce069fd66d49d176da438611c0ae119dca6bd9361efd47fc65856`.
+- Power audit (`p4_power_audit.py`, data/phase4/step3/power_audit.json): 80%-power detectable drop = 2.80 x SD_d /
+  sqrt(clusters), SD_d from the pilot 777/778 checkpoint-60 vs sft-v5d paired differences (scene-clustered). copy5d
+  0.046 (kept), copy5e 0.062 (kept), proxy_dice top-1 0.052 (kept), copy_fresh2 0.112 at 36 scenes (report-only for
+  retention), copy_fresh3 judged on its own scene count (one item per scene).
+- Drafts, nothing in force: `.agent_bridge/pending_analysis_plan.md` (P1 statistics); the transfer-grader echo check
+  goes to `.agent_bridge/pending_grader_fix.md`. No grader and no analysis_plan.md line changes.
+
 ## Step 1: prefilter and weights (rule fixed now)
 - One H200 job: sft-v5g, G = 8, T = 0.8, top-p 0.95, 360 tokens, seed 42, on all 1,711 v4b rows + the 900 v4c stakes
   rows (v4c plain rows reuse the identical v4b plain answers). Input sha256
@@ -82,7 +100,8 @@ evidence. Held-out matches and transfer sets m5, m8, m10a, m10b stay unread (M8 
 
 ## Step 3: Pool Rule (scripted on checkpoint 60, no human wait)
 - Retention (parent v5g; suites the power audit keeps): no drop > 0.03 with paired 95% CI excluding 0 on copy5d
-  complete, copy5e complete, copy_fresh2 complete, copy_fresh3 complete, proxy_dice top-1.
+  complete, copy5e complete, copy_fresh2 complete, copy_fresh3 complete, proxy_dice top-1. A report-only suite
+  (copy_fresh2: detectable drop 0.112 > 0.10) is shown with its CI but does not decide.
 - Acceptable probe: Gate 2 green (all 13 measurable checks; rho_below_base is the documented operational exception),
   valid >= 0.99 (training log, steps 1-60), retention holds on the evaluated suites, verdict follow-edit > 0.60, and
   NOT (paired dev skill diff < -0.02 with its 95% CI excluding 0).
