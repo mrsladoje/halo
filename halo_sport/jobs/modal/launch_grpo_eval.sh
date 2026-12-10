@@ -30,7 +30,7 @@ sed -e "s|__SFT_REPO__|$SFT_REPO|" -e "s|__SFT_REV__|$SFT_REV|" -e "s|__ARMS__|$
   halo_sport/jobs/modal/grpo_eval.sh > "$JOB"
 echo "REPO_COMMIT=$(git rev-parse HEAD) NAME=$NAME ARMS=${LIST# } SUITES=$SUITES" | tee "$OUTDIR/$NAME.launch.txt"
 cp "$JOB" "$OUTDIR/$NAME.job.sh"
-HALO_IMAGE=train HALO_GPU=H200 HALO_TIMEOUT_MIN=$TIMEOUT_MIN \
+HALO_SPAWN=1 HALO_IMAGE=train HALO_GPU=H200 HALO_TIMEOUT_MIN=$TIMEOUT_MIN \
 HALO_MOUNTS="$PWD/halo_sport:/workspace/halo_sport,$EV:/ev" \
   nohup "$MODAL" run --detach halo_sport/jobs/modal_runner.py --script "$JOB" --name "$NAME" --local-out "$OUTDIR" \
   > "$OUTDIR/$NAME.modal.log" 2>&1 &

@@ -10,9 +10,9 @@
 #   __PV_PLAN__  spike.py --plan for pv, e.g. poolval:4:42:0.8 (4 answers at the rollout temperature)
 set -uo pipefail
 cd /workspace
+SFT_REPO=__SFT_REPO__; SFT_REV=__SFT_REV__; ARMS="__ARMS__"; SUITES=__SUITES__; PV_PLAN='__PV_PLAN__'
 case ",$SUITES," in *,pv,*) test -f /ev/pv/manifest.json || { echo 'pool validation inputs not mounted at /ev/pv' >&2; exit 97; };; esac
 case ",$SUITES," in *,g2,*|*,sp,*|*,s2,*) test -f /ev/gate2/dev_rows.jsonl && test -f /ev/spike/manifest.json && test -f /ev/s2/manifest.json || { echo 'eval inputs not mounted at /ev' >&2; exit 97; };; esac
-SFT_REPO=__SFT_REPO__; SFT_REV=__SFT_REV__; ARMS="__ARMS__"; SUITES=__SUITES__; PV_PLAN='__PV_PLAN__'
 MODEL=google/gemma-4-26B-A4B-it
 R=/tmp/run; O=$HALO_OUT; mkdir -p $R $O
 SERVE='--moe-backend triton --max-model-len 4096'

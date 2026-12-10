@@ -21,7 +21,7 @@ sed -e "s|__CFG__|$CFG|" -e "s|__ARM__|$ARM|" -e "s|__WEIGHTS__|$WEIGHTS|" -e "s
 ! grep -n "__[A-Z_]*__" "$JOB" || { echo "unfilled placeholder" >&2; exit 2; }
 echo "REPO_COMMIT=$(git rev-parse HEAD) NAME=$NAME ARM=$ARM WEIGHTS=$WEIGHTS SEED=$SEED STEPS=$STEPS STOP=$STOP REPO=$REPO DATA=$DATA" | tee "$OUTDIR/$NAME.launch.txt"
 cp "$JOB" "$OUTDIR/$NAME.job.sh"
-HALO_IMAGE=grpo HALO_GPU=H200:2 HALO_TIMEOUT_MIN=$TIMEOUT_MIN \
+HALO_SPAWN=1 HALO_IMAGE=grpo HALO_GPU=H200:2 HALO_TIMEOUT_MIN=$TIMEOUT_MIN \
 HALO_MOUNTS="$PWD/halo_sport:/workspace/halo_sport,$PWD/jinja-templates:/workspace/jinja-templates,$DATA:/data" \
   nohup "$MODAL" run --detach halo_sport/jobs/modal_runner.py --script "$JOB" --name "$NAME" --local-out "$OUTDIR" \
   > "$OUTDIR/$NAME.modal.log" 2>&1 &

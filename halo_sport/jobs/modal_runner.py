@@ -101,6 +101,13 @@ def main(script: str, name: str, local_out: str = ""):
     run_id = f"{name}-{time.strftime('%m%d-%H%M%S')}"
     body = open(script).read()
     print(f"HALO_JOB_START run={run_id} image={KIND} gpu={GPU} timeout={TIMEOUT_MIN} min mounts={MOUNTS}", flush=True)
+    if os.environ.get("HALO_SPAWN") == "1":
+        # Spawn and return: with `modal run --detach` the call keeps running when this local process ends or is
+        # killed (Dec 9: three jobs were cancelled together when their local `.remote()` clients died). Progress:
+        # `modal app logs <app>`; outputs: `modal volume get halo-outputs /<run id>` once /<run id>/_exit.txt exists.
+        call = run_script.spawn(body, run_id, float(TIMEOUT_MIN))
+        print(f"HALO_JOB_SPAWNED run={run_id} call={call.object_id}", flush=True)
+        return
     rc = run_script.remote(body, run_id, float(TIMEOUT_MIN))
     if local_out:
         os.makedirs(local_out, exist_ok=True)
