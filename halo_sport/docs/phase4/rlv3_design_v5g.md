@@ -87,6 +87,15 @@ evidence. Held-out matches and transfer sets m5, m8, m10a, m10b stay unread (M8 
     arith 0.0674, audit 0.0466}, choice-only 0.2156 (minus-audit: the same with audit 0), and the realized shares
     they produce on v5g are reported. Covariance-aware shares are reported too. Weights are committed before launch.
 
+## Step 1 result: weights locked (prefilter job p4-prefilter-v5g-1210-193542, out.tgz sha256 63cba910...0cc8)
+| pool | valid | useful (train) | invalid share of sq adv | fallback | v3-full {choice, p, vc, why, arith, audit} | v3-choice | minus-audit |
+|---|---|---|---|---|---|---|---|
+| v4c | 0.9960 | 0.7629 | 0.503 | no | 0.1092, 0.1971, 0.3929, 0.1938, 0.0646, 0.0424 | 0.2012 | 0.1140, 0.2059, 0.4103, 0.2023, 0.0674, 0 |
+| v4b | 0.9955 | 0.7457 | 0.535 | no | 0.1027, 0.1837, 0.4324, 0.1838, 0.0581, 0.0394 | 0.1924 | 0.1069, 0.1912, 0.4501, 0.1913, 0.0604, 0 |
+Both pools eligible (valid >= 0.99, useful >= 0.60); every raw-share CI excludes 0; max weight 0.43 <= 0.45; choice
+>= 0.09. Minus-audit SD match would need a weight sum > 1, so sum 1 (SD ratio 0.999 v4c, 0.994 v4b). Full per-type
+validity, shares and masking overlap: `prefilter_v5g.json` beside this note.
+
 ## Step 2: Probe Wave (not part of P1)
 - One v3-full run per eligible pool: seed 404, STEPS 90, STOP 60, SAVE 30, sync 3, max_grad_norm 0.010972,
   LoRA adapters only, both started together.

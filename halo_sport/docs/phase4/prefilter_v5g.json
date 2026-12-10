@@ -1,0 +1,366 @@
+{
+ "v4c": {
+  "pool": "v4c",
+  "rows": 1711,
+  "train_rows": 1451,
+  "answers": 13688,
+  "valid": 0.996,
+  "valid_by_type": {
+   "plain": {
+    "answers": 6488,
+    "valid": 0.9989
+   },
+   "stakes:crossing": {
+    "answers": 3184,
+    "valid": 0.9881
+   },
+   "stakes:noncrossing": {
+    "answers": 1744,
+    "valid": 0.9971
+   },
+   "stakes:permuted": {
+    "answers": 1728,
+    "valid": 1.0
+   },
+   "stakes:physical": {
+    "answers": 544,
+    "valid": 0.9908
+   },
+   "stakes:descriptor_rows": {
+    "answers": 2704,
+    "valid": 0.9893
+   },
+   "stakes:no_descriptor": {
+    "answers": 4496,
+    "valid": 0.9958
+   },
+   "stakes:opaque": {
+    "answers": 864,
+    "valid": 0.9931
+   },
+   "stakes:scaled": {
+    "answers": 2928,
+    "valid": 0.9843
+   }
+  },
+  "invalid_reasons": {
+   "cut by the length cap": 21,
+   "option line does not parse": 17,
+   "audit line does not parse": 16,
+   "option 1 target 'lane=centre' is not 'T1'": 1
+  },
+  "useful_share_train": 0.7629,
+  "groups_train_ge6_valid": 1444,
+  "eligible": true,
+  "raw_shares_prd_diag_ci": {
+   "r_choice": {
+    "share": 0.94965,
+    "lo": 0.94714,
+    "hi": 0.95204
+   },
+   "r_p": {
+    "share": 0.02559,
+    "lo": 0.0239,
+    "hi": 0.02725
+   },
+   "r_vc": {
+    "share": 0.00177,
+    "lo": 0.00141,
+    "hi": 0.0022
+   },
+   "r_why": {
+    "share": 0.00331,
+    "lo": 0.00313,
+    "hi": 0.0035
+   },
+   "r_arith": {
+    "share": 0.01527,
+    "lo": 0.014,
+    "hi": 0.01661
+   },
+   "r_audit": {
+    "share": 0.00441,
+    "lo": 0.00412,
+    "hi": 0.00472
+   }
+  },
+  "invalid_share_sq_adv_full": 0.5029,
+  "masking_train_groups": {
+   "full_only": 321,
+   "both": 1128,
+   "neither": 2
+  },
+  "solved": {
+   "full": {
+    "choice": 0.1092,
+    "p": 0.1971,
+    "vc": 0.3929,
+    "why": 0.1938,
+    "arith": 0.0646,
+    "audit": 0.0424
+   },
+   "choice": 0.2012,
+   "minus_audit": {
+    "choice": 0.114,
+    "p": 0.2059,
+    "vc": 0.4103,
+    "why": 0.2023,
+    "arith": 0.0674,
+    "audit": 0.0
+   },
+   "minus_audit_how": "sum 1 (SD match needs x1.0008 > 1: SD ratio 0.9992 of full)",
+   "full_mean_sd": 0.04676,
+   "minus_audit_mean_sd": 0.04672,
+   "shares_after_diag": {
+    "r_choice": 0.45,
+    "r_p": 0.2,
+    "r_vc": 0.13,
+    "r_why": 0.1,
+    "r_arith": 0.08,
+    "r_audit": 0.04
+   },
+   "shares_after_cov": {
+    "r_choice": 0.4312,
+    "r_p": 0.2053,
+    "r_vc": 0.1206,
+    "r_why": 0.0816,
+    "r_arith": 0.1033,
+    "r_audit": 0.0581
+   }
+  },
+  "fallback": false,
+  "fallback_reasons": [],
+  "weights": {
+   "v3-full": {
+    "choice": 0.1092,
+    "p": 0.1971,
+    "vc": 0.3929,
+    "why": 0.1938,
+    "arith": 0.0646,
+    "audit": 0.0424
+   },
+   "v3-choice": {
+    "choice": 0.2012
+   },
+   "v3-full-minus-audit": {
+    "choice": 0.114,
+    "p": 0.2059,
+    "vc": 0.4103,
+    "why": 0.2023,
+    "arith": 0.0674,
+    "audit": 0.0
+   }
+  },
+  "realized_shares": {
+   "full_diag": {
+    "r_choice": 0.45,
+    "r_p": 0.2,
+    "r_vc": 0.13,
+    "r_why": 0.1,
+    "r_arith": 0.08,
+    "r_audit": 0.04
+   },
+   "full_cov": {
+    "r_choice": 0.4312,
+    "r_p": 0.2053,
+    "r_vc": 0.1206,
+    "r_why": 0.0816,
+    "r_arith": 0.1033,
+    "r_audit": 0.0581
+   },
+   "minus_audit_diag": {
+    "r_choice": 0.4688,
+    "r_p": 0.2083,
+    "r_vc": 0.1354,
+    "r_why": 0.1042,
+    "r_arith": 0.0833,
+    "r_audit": 0.0
+   }
+  }
+ },
+ "v4b": {
+  "pool": "v4b",
+  "rows": 1711,
+  "train_rows": 1451,
+  "answers": 13688,
+  "valid": 0.9955,
+  "valid_by_type": {
+   "plain": {
+    "answers": 6488,
+    "valid": 0.9989
+   },
+   "stakes:crossing": {
+    "answers": 3184,
+    "valid": 0.9884
+   },
+   "stakes:noncrossing": {
+    "answers": 1744,
+    "valid": 0.9931
+   },
+   "stakes:permuted": {
+    "answers": 1728,
+    "valid": 0.9988
+   },
+   "stakes:physical": {
+    "answers": 544,
+    "valid": 0.9945
+   },
+   "stakes:descriptor_rows": {
+    "answers": 2704,
+    "valid": 0.9822
+   },
+   "stakes:no_descriptor": {
+    "answers": 4496,
+    "valid": 0.9987
+   },
+   "stakes:opaque": {
+    "answers": 864,
+    "valid": 0.9988
+   },
+   "stakes:scaled": {
+    "answers": 2928,
+    "valid": 0.9884
+   }
+  },
+  "invalid_reasons": {
+   "option line does not parse": 21,
+   "audit line does not parse": 14,
+   "option 1 target 'lane=centre' is not 'T1'": 10,
+   "cut by the length cap": 8,
+   "option 5 target 'ahead": 3,
+   "6 option lines for 7 options": 2,
+   "option 1 target 'mid_third' is not 'ahead": 1,
+   "probability 2.2 outside [0, 1]": 1,
+   "invalid obstacle tag 'O6": 1
+  },
+  "useful_share_train": 0.7457,
+  "groups_train_ge6_valid": 1443,
+  "eligible": true,
+  "raw_shares_prd_diag_ci": {
+   "r_choice": {
+    "share": 0.94828,
+    "lo": 0.94568,
+    "hi": 0.95077
+   },
+   "r_p": {
+    "share": 0.02601,
+    "lo": 0.02444,
+    "hi": 0.0277
+   },
+   "r_vc": {
+    "share": 0.00129,
+    "lo": 0.00113,
+    "hi": 0.00148
+   },
+   "r_why": {
+    "share": 0.00325,
+    "lo": 0.00308,
+    "hi": 0.00343
+   },
+   "r_arith": {
+    "share": 0.01666,
+    "lo": 0.01531,
+    "hi": 0.01807
+   },
+   "r_audit": {
+    "share": 0.00452,
+    "lo": 0.00422,
+    "hi": 0.00483
+   }
+  },
+  "invalid_share_sq_adv_full": 0.5348,
+  "masking_train_groups": {
+   "full_only": 342,
+   "both": 1107,
+   "neither": 2
+  },
+  "solved": {
+   "full": {
+    "choice": 0.1027,
+    "p": 0.1837,
+    "vc": 0.4324,
+    "why": 0.1838,
+    "arith": 0.0581,
+    "audit": 0.0394
+   },
+   "choice": 0.1924,
+   "minus_audit": {
+    "choice": 0.1069,
+    "p": 0.1912,
+    "vc": 0.4501,
+    "why": 0.1913,
+    "arith": 0.0604,
+    "audit": 0.0
+   },
+   "minus_audit_how": "sum 1 (SD match needs x1.0056 > 1: SD ratio 0.9944 of full)",
+   "full_mean_sd": 0.04354,
+   "minus_audit_mean_sd": 0.04329,
+   "shares_after_diag": {
+    "r_choice": 0.45,
+    "r_p": 0.2,
+    "r_vc": 0.13,
+    "r_why": 0.1,
+    "r_arith": 0.08,
+    "r_audit": 0.04
+   },
+   "shares_after_cov": {
+    "r_choice": 0.4261,
+    "r_p": 0.2035,
+    "r_vc": 0.1187,
+    "r_why": 0.0861,
+    "r_arith": 0.1054,
+    "r_audit": 0.0602
+   }
+  },
+  "fallback": false,
+  "fallback_reasons": [],
+  "weights": {
+   "v3-full": {
+    "choice": 0.1027,
+    "p": 0.1837,
+    "vc": 0.4324,
+    "why": 0.1838,
+    "arith": 0.0581,
+    "audit": 0.0394
+   },
+   "v3-choice": {
+    "choice": 0.1924
+   },
+   "v3-full-minus-audit": {
+    "choice": 0.1069,
+    "p": 0.1912,
+    "vc": 0.4501,
+    "why": 0.1913,
+    "arith": 0.0604,
+    "audit": 0.0
+   }
+  },
+  "realized_shares": {
+   "full_diag": {
+    "r_choice": 0.45,
+    "r_p": 0.2,
+    "r_vc": 0.13,
+    "r_why": 0.1,
+    "r_arith": 0.08,
+    "r_audit": 0.04
+   },
+   "full_cov": {
+    "r_choice": 0.4261,
+    "r_p": 0.2035,
+    "r_vc": 0.1187,
+    "r_why": 0.0861,
+    "r_arith": 0.1054,
+    "r_audit": 0.0602
+   },
+   "minus_audit_diag": {
+    "r_choice": 0.4687,
+    "r_p": 0.2083,
+    "r_vc": 0.1354,
+    "r_why": 0.1042,
+    "r_arith": 0.0833,
+    "r_audit": 0.0
+   }
+  }
+ },
+ "rule": "rlv3_design_v5g.md Step 1 (frozen before the prefilter result)"
+}
