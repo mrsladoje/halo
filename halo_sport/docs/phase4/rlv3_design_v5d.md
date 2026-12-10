@@ -41,3 +41,19 @@ Frozen before the pilot starts. Applies only if the one-shot sft-v5f rule (p4_v5
 ## Rules (fixed now)
 - Retention: unhinted complete copy (copy5d) >= parent - 0.05
 - Promotion of an RL arm: Gate 2 green + retention + paired dev skill >= parent - 0.02; else the SFT parent is promoted
+
+## Amendment (user plan, Dec 10): schema-generalization A/B before Stop 1 — pilot 778 on pool v4b
+Frozen before pilot 778 starts. Parent unchanged (sft-v5d @ 3c9be5c1).
+- Pool v4b (data/pool_v4b, build_pool_v4b.py): the same 1711 rows / ids / splits / families / positions / hint flags as
+  pool_v4_v5d; stakes pairs re-rendered (byte-exact strip round trip checked) with 100 ordinary + 8 opaque (hint-defined)
+  name pairs (opaque on 25% of hinted pairs), 1-2 descriptor columns on 38% of pairs, exact x0.5-x20 scale on 41% of
+  pairs (p, ranking and margin kept). Leak check ok; the copy_fresh pair (boon/bane) and slot (after aim_y, right
+  neighbour not target/end) never occur.
+- Prefilter p4-prefilter-v4b-1210-135813 (sft-v5d, G=8, T=0.8, seed 42): valid 0.9917 (descriptor rows 0.946-0.970);
+  useful share 0.807 (v4: 0.865); raw r_vc share 0.0029 (v4: 0.0013), stakes-only 0.0041 (v4: 0.0005).
+- PRD 6.3 normalized diag weights on the v4b training split (1439 groups):
+  full {choice: 0.1187, p: 0.2158, vc: 0.3325, why: 0.2190, arith: 0.0674, audit: 0.0466}; matched choice-only 0.2156.
+- Pilot 778: full arm, seed 778, 90 steps, sync 3, checkpoints 30/60/90; same config as pilot 777 otherwise.
+- Comparison (dev only): sft-v5d vs pilot 777 vs pilot 778 on Gate 2 dev skill (+ MMLU/IFEval drift), copy5d, copy5e,
+  copy_fresh (95 items, 70 scenes, paired by scene), proxy_dice, shared-prefix, own pool validation. One seed per arm:
+  direction, not proof. Step 3 runs wait for user approval.

@@ -377,7 +377,7 @@ def v4b(args) -> None:
     for i in keep:
         r = dict(pf[i])
         if i in new:
-            r["prompt"], r["truth"] = new[i]["prompt"], str(new[i]["truth"])
+            r["prompt"], r["truth"] = new[i]["prompt"], new[i]["truth"]
         pf_rows.append(r)
     v5b._write(out / "prefilter" / "prefilter.jsonl", pf_rows)
     v5b._write(out / "pool_meta.jsonl", [m | ({k: new[m["id"]][k] for k in ("columns", "descriptors", "scale", "opaque")}
