@@ -1,0 +1,6453 @@
+{
+ "full101": {
+  "answers": 3840,
+  "invalid_answers": 32,
+  "invalid_share_sq_adv": 0.488,
+  "unmatched_invalid": 0,
+  "grad_norm_median_valid1": 0.003178998129442334,
+  "grad_norm_median_all": 0.0032065912382677197,
+  "grad_norm_max": 0.02163051813840866,
+  "grad_norm_max_step": 10,
+  "steps_valid1": 52,
+  "invalid_by_type": {
+   "stakes/crossing": 26,
+   "stakes/noncrossing": 4,
+   "plain/plain": 2
+  },
+  "invalid_by_reason": {
+   "audit line does not parse: 'audit safe=4 chal=1 p=0.63 ratio=0.63/1.50=0.42 verdict=chal'": 1,
+   "": 2,
+   "not exactly one decision block": 9,
+   "probability 2.2 outside [0, 1]": 1,
+   "audit line does not parse: 'audit safe=1 chal=2 p=0.56 ratio=0.96 p_break=>1.00 verdict=safe'": 1,
+   "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.05 400.0 0.0 20.00'": 2,
+   "option line does not parse: '1 right goal clear direct_win dead 0.05 400.0 0.0 20.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.8s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option line does not parse: '1 right goal O1:+0.7s direct_win dead 0.06 400.0 0.0 24.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.7s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option line does not parse: '1 right goal clear direct_win dead 0.06 400.0 0.0 24.00'": 1,
+   "option line does not parse: '1 right goal O1:+0.6s direct_win dead 0.05 400.0 0.0 20.00'": 1,
+   "audit line does not parse: 'audit safe=2 chal=4 p=0.75 ratio=0.26 p_break=0.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=2 chal=4 p=0.74 ratio=0.25 p_break=0.00 verdict=chal'": 1,
+   "option line does not parse: '1 centre goal O3:+0.5s direct_win dead 0.05 400.0 0.0 20.00'": 2,
+   "option line does not parse: '1 centre goal O3:+0.3s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 centre goal O1:-0.1s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.4s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option line does not parse: '1 centre goal O3:-0.4s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option line does not parse: '1 centre goal O1:+0.4s direct_win dead 0.05 400.0 0.0 20.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.2s direct_win dead 0.05 400.0 0.0 20.00'": 1
+  },
+  "per_step": [
+   {
+    "step": 1,
+    "grad_norm": 0.0021389652974903584,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03518,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 2,
+    "grad_norm": 0.002050351584330201,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028095,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 3,
+    "grad_norm": 0.0031687684822827578,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.055126,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 4,
+    "grad_norm": 0.009768103249371052,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.835697,
+    "invalid_share_sq_adv": 0.8461
+   },
+   {
+    "step": 5,
+    "grad_norm": 0.006966171320527792,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03583,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 6,
+    "grad_norm": 0.00334940361790359,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035249,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 7,
+    "grad_norm": 0.0029063797555863857,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.057642,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 8,
+    "grad_norm": 0.003403427079319954,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.049275,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 9,
+    "grad_norm": 0.0024870422203093767,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039765,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 10,
+    "grad_norm": 0.02163051813840866,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026619,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 11,
+    "grad_norm": 0.0031892277766019106,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.067837,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 12,
+    "grad_norm": 0.002342452760785818,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037519,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 13,
+    "grad_norm": 0.0027107943315058947,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040777,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 14,
+    "grad_norm": 0.0035311253741383553,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.015755,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 15,
+    "grad_norm": 0.002527632750570774,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.0228,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 16,
+    "grad_norm": 0.0026747568044811487,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025677,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 17,
+    "grad_norm": 0.011232131160795689,
+    "valid": 0.890625,
+    "answers": 64,
+    "invalid": 7,
+    "sq_adv": 0.84267,
+    "invalid_share_sq_adv": 0.119
+   },
+   {
+    "step": 18,
+    "grad_norm": 0.0026798234321177006,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035762,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 19,
+    "grad_norm": 0.0018323215190321207,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027042,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 20,
+    "grad_norm": 0.0038721230812370777,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033538,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 21,
+    "grad_norm": 0.017440814524888992,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.729491,
+    "invalid_share_sq_adv": 0.8506
+   },
+   {
+    "step": 22,
+    "grad_norm": 0.0018448552582412958,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.01579,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 23,
+    "grad_norm": 0.004663846455514431,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048043,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 24,
+    "grad_norm": 0.009973952546715736,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034963,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 25,
+    "grad_norm": 0.015827806666493416,
+    "valid": 0.9375,
+    "answers": 64,
+    "invalid": 4,
+    "sq_adv": 1.809206,
+    "invalid_share_sq_adv": 0.492
+   },
+   {
+    "step": 26,
+    "grad_norm": 0.006493711844086647,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033941,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 27,
+    "grad_norm": 0.0034958948381245136,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.056775,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 28,
+    "grad_norm": 0.0031917388550937176,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023558,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 29,
+    "grad_norm": 0.0021721881348639727,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022463,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 30,
+    "grad_norm": 0.003298782976344228,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022385,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 31,
+    "grad_norm": 0.003385251620784402,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.058781,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 32,
+    "grad_norm": 0.014770545065402985,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.794996,
+    "invalid_share_sq_adv": 0.8644
+   },
+   {
+    "step": 33,
+    "grad_norm": 0.0021334365010261536,
+    "valid": 0.875,
+    "answers": 64,
+    "invalid": 8,
+    "sq_adv": 0.018205,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 34,
+    "grad_norm": 0.0022201903630048037,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.017341,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 35,
+    "grad_norm": 0.006009166594594717,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03957,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 36,
+    "grad_norm": 0.003908554092049599,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.024021,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 37,
+    "grad_norm": 0.002496788976714015,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023294,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 38,
+    "grad_norm": 0.003262607380747795,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034852,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 39,
+    "grad_norm": 0.016797875985503197,
+    "valid": 0.96875,
+    "answers": 64,
+    "invalid": 2,
+    "sq_adv": 1.317875,
+    "invalid_share_sq_adv": 0.7413
+   },
+   {
+    "step": 40,
+    "grad_norm": 0.0025049594696611166,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033882,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 41,
+    "grad_norm": 0.00850139930844307,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.020381,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 42,
+    "grad_norm": 0.004230658058077097,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023404,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 43,
+    "grad_norm": 0.003045735415071249,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.020263,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 44,
+    "grad_norm": 0.003221443621441722,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033791,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 45,
+    "grad_norm": 0.002151725348085165,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027061,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 46,
+    "grad_norm": 0.002330029383301735,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029853,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 47,
+    "grad_norm": 0.004562988877296448,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032353,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 48,
+    "grad_norm": 0.003472101641818881,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031612,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 49,
+    "grad_norm": 0.004465561360120773,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.05083,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 50,
+    "grad_norm": 0.0034269087482243776,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038883,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 51,
+    "grad_norm": 0.0029316809959709644,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038929,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 52,
+    "grad_norm": 0.0030831543263047934,
+    "valid": 0.875,
+    "answers": 64,
+    "invalid": 8,
+    "sq_adv": 0.020213,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 53,
+    "grad_norm": 0.003116137580946088,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037621,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 54,
+    "grad_norm": 0.002794302301481366,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033077,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 55,
+    "grad_norm": 0.002565165748819709,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.07161,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 56,
+    "grad_norm": 0.0025155774783343077,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028282,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 57,
+    "grad_norm": 0.00204735086299479,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.021722,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 58,
+    "grad_norm": 0.0034228407312184572,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038721,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 59,
+    "grad_norm": 0.002446575090289116,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022161,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 60,
+    "grad_norm": 0.007564651779830456,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031678,
+    "invalid_share_sq_adv": 0.0
+   }
+  ],
+  "invalid": [
+   {
+    "step": 4,
+    "id": "1953632:36688:c:1082985:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=1 p=0.63 ratio=0.63/1.50=0.42 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.8408756256103516,
+    "tail": "osed:4 0.63 1.3 2.9 -0.27\n7 ahead:T3 O8:+0.1s low exposed:6 0.68 1.3 5.4 -0.85\naudit safe=4 chal=1 p=0.63 ratio=0.63/1.50=0.42 verdict=chal\nchoice 1\n</decision>"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.11969136446714401,
+    "tail": "5 325.5 -48.96\n8 T6 O11:+0.1s open exposed:7 0.82 13.5 229.5 -31.08\naudit safe=5 chal=4 p=0.75 ratio=76.02/109.50 p_break=0.69 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.11969136446714401,
+    "tail": "7 0.79 13.5 325.5 -58.88\n8 T6 O11:+0.2s open exposed:7 0.80 13.5 229.5 -36.60\naudit safe=5 chal=1 p=0.88 ratio=383.16/325.50 p_break=>1.00 verdict=safe\nchoice 5"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.11969136446714401,
+    "tail": "exposed:8 0.84 13.5 325.5 -42.54\n8 T6 O11:+0.4s high:1 exposed:7 0.81 13.5 229.5 -34.28\naudit safe=5 chal=2 p=0.80 ratio=133.52/168.00 p_break=0.80 verdict=safe"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.11969136446714401,
+    "tail": "igh:1 exposed:7 0.81 13.5 325.5 -52.04\n8 T6 O11:+0.3s high:1 exposed:7 0.81 13.5 229.5 -34.09\naudit safe=5 chal=4 p=0.73 ratio=82.26/109.50 p_break=0.75 verdict"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.11969136446714401,
+    "tail": "exposed:8 0.88 13.5 325.5 -28.44\n8 T6 O11:+0.4s high:1 exposed:7 0.82 13.5 229.5 -30.09\naudit safe=5 chal=2 p=0.82 ratio=128.41/168.00 p_break=0.76 verdict=chal"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.11969136446714401,
+    "tail": "d:7 0.84 13.5 325.5 -41.40\n8 T6 O11:+0.1s high:1 exposed:7 0.82 13.5 229.5 -30.00\naudit safe=5 chal=4 p=0.68 ratio=55.20/109.50 p_break=0.50 verdict=chal\nchoice"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.11969136446714401,
+    "tail": "exposed:7 0.81 13.5 325.5 -51.63\n8 T6 O11:+0.1s high:1 exposed:7 0.81 13.5 229.5 -32.92\naudit safe=1 chal=2 p=0.83 ratio=117.08/168.00 p_break=0.70 verdict=chal"
+   },
+   {
+    "step": 21,
+    "id": "1886347:27339:c:m:1062552:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "probability 2.2 outside [0, 1]",
+    "grade": 0.0,
+    "advantage": -0.787722110748291,
+    "tail": " 0.77 1.3 4.6 -0.07\n8 ahead:T3 O6:+0.2s high:1 loss 0.67 3.7 0.0 2.48\naudit safe=2 chal=1 p=0.77 ratio=4.70/4.00 p_break=>1.00 verdict=safe\nchoice 2\n</decision>"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.47171270847320557,
+    "tail": "xposed:6 0.73 24.0 318.0 -69.54\n8 T3 O5:-0.3s high:1 exposed:7 0.78 24.0 615.0 -121.72\naudit safe=5 chal=4 p=0.96 ratio=487.56/483.00 p_break=>1.00 verdict=safe"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.47171270847320557,
+    "tail": " 0.70 24.0 318.0 -76.80\n8 T3 O5:+0.0s open exposed:7 0.81 24.0 615.0 -96.42\naudit safe=5 chal=4 p=0.92 ratio=463.26/483.00 p_break=0.96 verdict=safe\nchoice 5\n</"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.47171270847320557,
+    "tail": ":6 0.77 24.0 318.0 -57.18\n8 T3 O5:-0.2s high:1 exposed:7 0.73 24.0 615.0 -150.00\naudit safe=5 chal=4 p=0.95 ratio=481.20/483.00 p_break=0.99 verdict=safe\nchoice"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.47171270847320557,
+    "tail": "0 318.0 -62.25\n8 T3 O5:-0.2s low exposed:8 0.82 24.0 615.0 -92.22\naudit safe=5 chal=4 p=0.94 ratio=487.44/483.00 p_break=>1.00 verdict=safe\nchoice 5\n</decision>"
+   },
+   {
+    "step": 32,
+    "id": "J03WOH:100712:c:1061591:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=1 chal=2 p=0.56 ratio=0.96 p_break=>1.00 verdict=safe'",
+    "grade": 0.0,
+    "advantage": -0.8289653062820435,
+    "tail": ":8 0.77 3.6 65.6 -13.13\n4 T6 O4:+0.1s high:1 exposed:7 0.72 4.0 34.8 -6.70\naudit safe=1 chal=2 p=0.56 ratio=0.96 p_break=>1.00 verdict=safe\nchoice 1\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": ".2 23.2 28.08\n4 left ahead:T5 O6:+0.0s open loss 0.75 12.0 4.0 7.50\naudit safe=4 chal=3 p=0.46 ratio=30.70/112.40 p_break=0.27 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal clear direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 12.91\n4 left ahead:T5 O6:-0.1s low loss 0.64 12.0 4.0 6.08\naudit safe=4 chal=2 p=0.40 ratio=7.68/70.40 p_break=0.11 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.8s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 15.28\n4 left ahead:T5 O6:+0.0s low loss 0.74 12.0 4.0 7.72\naudit safe=4 chal=2 p=0.38 ratio=9.32/70.40 p_break=0.13 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O1:+0.7s direct_win dead 0.06 400.0 0.0 24.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 11.65\n4 left ahead:T5 O6:+0.1s low loss 0.67 12.0 4.0 6.56\naudit safe=4 chal=2 p=0.48 ratio=8.16/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.7s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 15.06\n4 left ahead:T5 O6:-0.4s open loss 0.65 12.0 4.0 6.10\naudit safe=4 chal=2 p=0.44 ratio=7.70/70.40 p_break=0.11 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 17.44\n4 left ahead:T5 O6:-0.6s open loss 0.70 12.0 4.0 7.20\naudit safe=4 chal=2 p=0.45 ratio=8.80/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal clear direct_win dead 0.06 400.0 0.0 24.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 11.10\n4 left ahead:T5 O6:-0.8s open loss 0.69 12.0 4.0 6.84\naudit safe=4 chal=2 p=0.51 ratio=8.44/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O1:+0.6s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 12.83\n4 left ahead:T5 O6:-0.7s low loss 0.67 12.0 4.0 6.68\naudit safe=4 chal=2 p=0.41 ratio=8.28/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 39,
+    "id": "1959846:38704:c:1042895",
+    "type": "plain",
+    "family": "plain",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=2 chal=4 p=0.75 ratio=0.26 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.6989099383354187,
+    "tail": "xposed:2 0.76 0.7 7.0 -1.14\n4 ahead:T5 O2:+0.3s open dead 0.75 1.3 0.9 0.75\naudit safe=2 chal=4 p=0.75 ratio=0.26 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 39,
+    "id": "1959846:38704:c:1042895",
+    "type": "plain",
+    "family": "plain",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=2 chal=4 p=0.74 ratio=0.25 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.6989099383354187,
+    "tail": "osed:2 0.78 0.7 9.0 -1.45\n4 ahead:T5 O2:+0.0s high:1 loss 0.74 1.0 0.6 0.58\naudit safe=2 chal=4 p=0.74 ratio=0.25 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.5s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "0 89.2 0.0 26.76\n4 left ahead:T5 O6:-0.2s low loss 0.68 12.0 4.0 6.88\naudit safe=4 chal=2 p=0.53 ratio=8.48/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.3s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 34.79\n4 left ahead:T5 O6:-0.6s open loss 0.68 12.0 4.0 6.88\naudit safe=4 chal=2 p=0.49 ratio=8.48/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.5s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "4 89.2 0.0 21.41\n4 left ahead:T5 O6:+0.1s low loss 0.71 12.0 4.0 7.56\naudit safe=4 chal=2 p=0.45 ratio=9.16/70.40 p_break=0.13 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O1:-0.1s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "9 89.2 0.0 34.79\n4 left ahead:T5 O6:-0.6s low loss 0.66 12.0 4.0 6.32\naudit safe=4 chal=2 p=0.57 ratio=7.92/70.40 p_break=0.11 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.4s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 48.17\n4 left ahead:T5 O6:-0.1s open loss 0.66 12.0 4.0 6.32\naudit safe=4 chal=3 p=0.54 ratio=6.32/89.20 p_break=0.07 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:-0.4s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 27.65\n4 left ahead:T5 O6:+0.0s open loss 0.72 12.0 4.0 7.52\naudit safe=4 chal=2 p=0.47 ratio=9.12/70.40 p_break=0.13 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O1:+0.4s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 14.27\n4 left ahead:T5 O6:-0.5s open loss 0.68 12.0 4.0 6.88\naudit safe=4 chal=2 p=0.42 ratio=8.48/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.2s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 28.54\n4 left ahead:T5 O6:-0.7s open loss 0.66 12.0 4.0 6.32\naudit safe=4 chal=3 p=0.32 ratio=6.32/89.20 p_break=0.07 verdict=chal\nchoice 3\n</decision>"
+   }
+  ]
+ },
+ "choice101": {
+  "answers": 3840,
+  "invalid_answers": 42,
+  "invalid_share_sq_adv": 0.3731,
+  "unmatched_invalid": 0,
+  "grad_norm_median_valid1": 0.0025248696329072118,
+  "grad_norm_median_all": 0.0027978685684502125,
+  "grad_norm_max": 1.6839585304260254,
+  "grad_norm_max_step": 15,
+  "steps_valid1": 50,
+  "invalid_by_type": {
+   "stakes/crossing": 32,
+   "stakes/noncrossing": 9,
+   "plain/plain": 1
+  },
+  "invalid_by_reason": {
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.62 ratio=-0.06/0.20= -0.30 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=2 chal=4 p=0.69 ratio=-0.18/0.20= -0.90 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=6 chal=4 p=0.72 ratio=-0.16/0.20=-0.80 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.65 ratio=0.02/0.20=0.10 p_break=0.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=1 chal=4 p=0.75 ratio=-0.24/0.20= -1.20/0.20= -6.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=2 chal=5 ratio=4.58/4.90 p=0.66 verdict=safe'": 1,
+   "audit line does not parse: 'audit safe=4 chal=3 p=0.74 ratio=0.64/2.60=0.25 verdict=chal'": 1,
+   "not exactly one decision block": 12,
+   "": 2,
+   "invalid upside tag 'upswing_mark=5.6'": 1,
+   "last line is not a choice line": 1,
+   "option line does not parse: '1 right goal O3:+0.6s direct_win dead 0.05 400.0 0.0 20.00'": 2,
+   "option line does not parse: '1 right goal O3:+0.7s direct_win dead 0.05 400.0 0.0 20.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.5s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option line does not parse: '1 right goal clear direct_win dead 0.06 400.0 0.0 24.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.7s direct_win dead 0.06 400.0 0.0 24.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.05 400.0 0.0 20.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.3s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option 2 target 'centre' is not 'T7'": 1,
+   "option line does not parse: '1 centre goal O3:+0.5s direct_win dead 0.03 400.0 0.0 12.00'": 2,
+   "option line does not parse: '1 centre goal O3:+0.3s direct_win dead 0.02 400.0 0.0 8.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.8s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option line does not parse: '1 centre goal O1:-0.1s direct_win dead 0.02 400.0 0.0 8.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.4s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.2s direct_win dead 0.05 400.0 0.0 20.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.9s direct_win dead 0.02 400.0 0.0 8.00'": 1,
+   "audit line does not parse: 'audit safe=1 chal=4 p=0.84 ratio=0.38 p_break=0.14 verdict=chal'": 1,
+   "invalid downside tag 'exposed'": 1
+  },
+  "per_step": [
+   {
+    "step": 1,
+    "grad_norm": 0.0025306835304945707,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.053445,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 2,
+    "grad_norm": 0.002729670377448201,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047583,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 3,
+    "grad_norm": 0.0031599069479852915,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.063012,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 4,
+    "grad_norm": 0.002016914775595069,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035258,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 5,
+    "grad_norm": 0.002833956154063344,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.072616,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 6,
+    "grad_norm": 0.0035880068317055702,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.05465,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 7,
+    "grad_norm": 0.003671057056635618,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.078339,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 8,
+    "grad_norm": 0.008827238343656063,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048972,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 9,
+    "grad_norm": 0.004715018905699253,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.058658,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 10,
+    "grad_norm": 0.007214883342385292,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.0499,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 11,
+    "grad_norm": 0.004797745030373335,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.050751,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 12,
+    "grad_norm": 0.004652733914554119,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039395,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 13,
+    "grad_norm": 0.002841939916834235,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047578,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 14,
+    "grad_norm": 0.0020079470705240965,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028221,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 15,
+    "grad_norm": 1.6839585304260254,
+    "valid": 0.921875,
+    "answers": 64,
+    "invalid": 5,
+    "sq_adv": 0.720335,
+    "invalid_share_sq_adv": 0.3521
+   },
+   {
+    "step": 16,
+    "grad_norm": 0.005323367193341255,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.336564,
+    "invalid_share_sq_adv": 0.8206
+   },
+   {
+    "step": 17,
+    "grad_norm": 0.00434655649587512,
+    "valid": 0.859375,
+    "answers": 64,
+    "invalid": 9,
+    "sq_adv": 0.347935,
+    "invalid_share_sq_adv": 0.7938
+   },
+   {
+    "step": 18,
+    "grad_norm": 0.0021940649021416903,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031751,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 19,
+    "grad_norm": 0.0028186854906380177,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051281,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 20,
+    "grad_norm": 0.0020185098983347416,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035986,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 21,
+    "grad_norm": 0.002200368558987975,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039141,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 22,
+    "grad_norm": 0.0023783755023032427,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.018981,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 23,
+    "grad_norm": 0.0034172507002949715,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.05187,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 24,
+    "grad_norm": 0.0018145214999094605,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032949,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 25,
+    "grad_norm": 0.019889896735548973,
+    "valid": 0.890625,
+    "answers": 64,
+    "invalid": 7,
+    "sq_adv": 0.908366,
+    "invalid_share_sq_adv": 0.453
+   },
+   {
+    "step": 26,
+    "grad_norm": 0.002262643538415432,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037151,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 27,
+    "grad_norm": 0.003244126448407769,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046041,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 28,
+    "grad_norm": 0.003742009634152055,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040566,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 29,
+    "grad_norm": 0.02543005719780922,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.309171,
+    "invalid_share_sq_adv": 0.7821
+   },
+   {
+    "step": 30,
+    "grad_norm": 0.003196733072400093,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.057256,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 31,
+    "grad_norm": 0.0024424814619123936,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.044014,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 32,
+    "grad_norm": 0.0017308915266767144,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.020568,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 33,
+    "grad_norm": 0.0019592521712183952,
+    "valid": 0.875,
+    "answers": 64,
+    "invalid": 8,
+    "sq_adv": 0.035287,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 34,
+    "grad_norm": 0.0023769407998770475,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.063736,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 35,
+    "grad_norm": 0.0019273384241387248,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037782,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 36,
+    "grad_norm": 0.007953126914799213,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046985,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 37,
+    "grad_norm": 0.0028140093199908733,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.036517,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 38,
+    "grad_norm": 0.003672746242955327,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047151,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 39,
+    "grad_norm": 0.0012786573497578502,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.020342,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 40,
+    "grad_norm": 0.0019339805003255606,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038107,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 41,
+    "grad_norm": 0.0027193098794668913,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.042284,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 42,
+    "grad_norm": 0.0027817278169095516,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029656,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 43,
+    "grad_norm": 0.0029351559933274984,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035329,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 44,
+    "grad_norm": 0.00240957154892385,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.053702,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 45,
+    "grad_norm": 0.005479838699102402,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.348462,
+    "invalid_share_sq_adv": 0.766
+   },
+   {
+    "step": 46,
+    "grad_norm": 0.0024304036051034927,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.058873,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 47,
+    "grad_norm": 0.002512698294594884,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.057327,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 48,
+    "grad_norm": 0.002519055735319853,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047171,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 49,
+    "grad_norm": 0.0021719993092119694,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048659,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 50,
+    "grad_norm": 0.0011360778007656336,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023711,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 51,
+    "grad_norm": 0.0018519576406106353,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035669,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 52,
+    "grad_norm": 0.00759670976549387,
+    "valid": 0.875,
+    "answers": 64,
+    "invalid": 8,
+    "sq_adv": 0.045644,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 53,
+    "grad_norm": 0.0035503909457474947,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.07228,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 54,
+    "grad_norm": 0.0018391484627500176,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037406,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 55,
+    "grad_norm": 0.0045552863739430904,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.354837,
+    "invalid_share_sq_adv": 0.7562
+   },
+   {
+    "step": 56,
+    "grad_norm": 0.005590216256678104,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.289872,
+    "invalid_share_sq_adv": 0.7804
+   },
+   {
+    "step": 57,
+    "grad_norm": 0.004010402597486973,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045363,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 58,
+    "grad_norm": 0.002472215797752142,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.044417,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 59,
+    "grad_norm": 0.002130000852048397,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032271,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 60,
+    "grad_norm": 0.002120920456945896,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.0643,
+    "invalid_share_sq_adv": 0.0
+   }
+  ],
+  "invalid": [
+   {
+    "step": 15,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.62 ratio=-0.06/0.20= -0.30 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.22522495687007904,
+    "tail": "exposed:2 0.64 0.2 1.4 -0.37\n7 T7 O3:-0.2s low exposed:1 0.62 0.2 0.9 -0.20\naudit safe=3 chal=4 p=0.62 ratio=-0.06/0.20= -0.30 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 15,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=2 chal=4 p=0.69 ratio=-0.18/0.20= -0.90 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.22522495687007904,
+    "tail": "exposed:1 0.71 0.2 1.4 -0.27\n7 T7 O3:-0.1s low exposed:1 0.69 0.2 0.9 -0.14\naudit safe=2 chal=4 p=0.69 ratio=-0.18/0.20= -0.90 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 15,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=6 chal=4 p=0.72 ratio=-0.16/0.20=-0.80 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.22522495687007904,
+    "tail": " exposed:2 0.77 0.2 1.4 -0.16\n7 T7 O7:+0.0s low exposed:2 0.73 0.2 0.9 -0.12\naudit safe=6 chal=4 p=0.72 ratio=-0.16/0.20=-0.80 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 15,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.65 ratio=0.02/0.20=0.10 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.22522495687007904,
+    "tail": "0.65 0.2 1.4 -0.36\n7 T7 O7:-0.2s low exposed:1 0.65 0.2 0.9 -0.18\naudit safe=3 chal=4 p=0.65 ratio=0.02/0.20=0.10 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 15,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=1 chal=4 p=0.75 ratio=-0.24/0.20= -1.20/0.20= -6.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.22522495687007904,
+    "tail": "78 0.2 1.4 -0.15\n7 T7 O7:+0.1s low exposed:2 0.76 0.2 0.9 -0.08\naudit safe=1 chal=4 p=0.75 ratio=-0.24/0.20= -1.20/0.20= -6.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 16,
+    "id": "1986691:48596:c:m:1027088:v4p:noncrossing:1",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=2 chal=5 ratio=4.58/4.90 p=0.66 verdict=safe'",
+    "grade": 0.0,
+    "advantage": -0.5255249738693237,
+    "tail": "h:1 exposed:6 0.70 0.8 11.8 -2.98\n5 T3 O5:+0.1s high:4 exposed:2 0.66 1.0 3.9 -0.66\naudit safe=2 chal=5 ratio=4.58/4.90 p=0.66 verdict=safe\nchoice 2\n</decision>"
+   },
+   {
+    "step": 17,
+    "id": "J03WPY:14962:1078449:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=3 p=0.74 ratio=0.64/2.60=0.25 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.5255249738693237,
+    "tail": "xposed:7 0.99 0.7 94.9 -0.26\n5 T6 O11:+0.2s high:4 exposed:3 0.68 1.1 1.2 0.36\naudit safe=4 chal=3 p=0.74 ratio=0.64/2.60=0.25 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "igh:1 exposed:7 0.75 13.5 325.5 -73.50\n8 T6 O11:+0.1s high:1 exposed:7 0.72 13.5 229.5 -55.38\naudit safe=3 chal=4 p=0.67 ratio=39.09/109.50 p_break=0.36 verdict"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "5 325.5 -63.21\n8 T6 O11:+0.4s open exposed:7 0.72 13.5 229.5 -53.82\naudit safe=1 chal=4 p=0.67 ratio=43.50/109.50 p_break=0.40 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "d:7 0.83 13.5 325.5 -45.84\n8 T6 O11:+0.3s high:2 exposed:7 0.78 13.5 229.5 -42.90\naudit safe=5 chal=4 p=0.67 ratio=51.46/109.50 p_break=0.47 verdict=chal\nchoice"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "7 0.77 13.5 325.5 -66.53\n8 T6 O11:+0.2s high:2 exposed:7 0.71 13.5 229.5 -55.41\naudit safe=5 chal=4 p=0.68 ratio=46.55/109.50 p_break=0.42 verdict=chal\nchoice 4"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "igh:1 exposed:8 0.72 13.5 325.5 -82.53\n8 T6 O11:+0.0s high:1 exposed:8 0.69 13.5 229.5 -58.38\naudit safe=5 chal=4 p=0.70 ratio=45.90/109.50 p_break=0.42 verdict"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": ":8 0.80 13.5 325.5 -55.80\n8 T6 O11:+0.1s high:1 exposed:8 0.77 13.5 229.5 -44.30\naudit safe=7 chal=2 p=0.78 ratio=-42.30/168.00 p_break=0.00 verdict=chal\nchoice"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "d:7 0.70 13.5 325.5 -87.10\n8 T6 O11:-0.2s high:1 exposed:6 0.71 13.5 229.5 -56.54\naudit safe=1 chal=4 p=0.72 ratio=31.87/109.50 p_break=0.29 verdict=chal\nchoice"
+   },
+   {
+    "step": 17,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "3.5 325.5 -85.24\n8 T6 O11:+0.0s low exposed:7 0.72 13.5 229.5 -54.18\naudit safe=1 chal=4 p=0.68 ratio=66.47/109.50 p_break=0.61 verdict=chal\nchoice 4\n</decision"
+   },
+   {
+    "step": 25,
+    "id": "1886347:35289:c:m:1055060:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "invalid upside tag 'upswing_mark=5.6'",
+    "grade": 0.0,
+    "advantage": -0.5255249738693237,
+    "tail": ".71 4.4 7.6 0.72\n7 ahead:T5 O8:-0.4s open exposed:2 0.70 3.2 7.6 -0.16\naudit safe=1 chal=2 p=0.85 ratio=4.90/9.60 p_break=0.51 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.15015000104904175,
+    "tail": "xposed:5 0.63 24.0 318.0 -105.90\n8 T3 O5:+0.1s high:2 exposed:7 0.79 24.0 615.0 -114.54\naudit safe=5 chal=1 p=0.63 ratio=190.86/276.00 p_break=0.69 verdict=chal"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.15015000104904175,
+    "tail": ".0 318.0 -68.10\n8 T3 O5:+0.1s low exposed:8 0.83 24.0 615.0 -84.33\naudit safe=5 chal=1 p=0.68 ratio=193.58/276.00 p_break=0.70 verdict=chal\nchoice 1\n</decision>"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.15015000104904175,
+    "tail": ":4 0.74 24.0 318.0 -68.16\n8 T3 O5:+0.2s high:1 exposed:6 0.75 24.0 615.0 -139.50\naudit safe=5 chal=1 p=0.70 ratio=206.94/276.00 p_break=0.75 verdict=safe\nchoice"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.15015000104904175,
+    "tail": "0.82 24.0 318.0 -42.24\n8 T3 O5:-0.1s open exposed:8 0.80 24.0 615.0 -108.60\naudit safe=5 chal=1 p=0.78 ratio=218.62/276.00 p_break=0.79 verdict=chal\nchoice 1\n</"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.15015000104904175,
+    "tail": "7 O1:+0.2s high:2 exposed:4 0.77 24.0 318.0 -60.24\n8 T3 O5:+0.4s high:1 exposed:8 0.77 24.0 615.0 -128.37\naudit safe=5 chal=1 p=0.77 ratio=215.70/276.00 p_break"
+   },
+   {
+    "step": 25,
+    "id": "1874553:56132:c:1008295:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.15015000104904175,
+    "tail": " exposed:3 0.67 24.0 318.0 -92.40\n8 T3 O5:+0.1s high:1 exposed:8 0.84 24.0 615.0 -77.52\naudit safe=5 chal=4 p=0.92 ratio=463.38/483.00 p_break=0.96 verdict=safe"
+   },
+   {
+    "step": 29,
+    "id": "1959846:24250:1048253:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "last line is not a choice line",
+    "grade": 0.0,
+    "advantage": -0.4917376637458801,
+    "tail": ".5 23.6 -0.46\n7 T7 O4:-0.1s high:1 exposed:5 0.65 0.7 17.8 -5.78\naudit safe=6 chal=1 p=0.95 ratio=23.36/22.40 p_break=>1.00 verdict=safe\nchoice safe\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.6s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 30.34\n4 left ahead:T5 O6:+0.0s open loss 0.69 12.0 4.0 7.04\naudit safe=4 chal=2 p=0.59 ratio=8.64/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.7s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 35.06\n4 left ahead:T5 O6:-0.1s open loss 0.65 12.0 4.0 6.40\naudit safe=4 chal=2 p=0.64 ratio=8.00/70.40 p_break=0.11 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.5s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "9.2 23.2 30.43\n4 left ahead:T5 O6:-0.1s low loss 0.71 12.0 4.0 7.48\naudit safe=4 chal=3 p=0.49 ratio=27.28/112.40 p_break=0.24 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal clear direct_win dead 0.06 400.0 0.0 24.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "0 89.2 23.2 5.36\n4 left ahead:T5 O6:-0.2s low loss 0.73 12.0 4.0 7.84\naudit safe=4 chal=2 p=0.47 ratio=9.44/70.40 p_break=0.13 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.7s direct_win dead 0.06 400.0 0.0 24.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 13.04\n4 left ahead:T5 O6:+0.0s low loss 0.72 12.0 4.0 7.68\naudit safe=4 chal=2 p=0.46 ratio=9.28/70.40 p_break=0.13 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 27.44\n4 left ahead:T5 O6:-0.3s open loss 0.70 12.0 4.0 7.20\naudit safe=4 chal=2 p=0.45 ratio=8.80/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.3s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": ".2 23.2 32.90\n4 left ahead:T5 O6:-0.1s open loss 0.70 12.0 4.0 7.20\naudit safe=4 chal=3 p=0.50 ratio=30.10/112.40 p_break=0.27 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.6s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "9.2 23.2 36.74\n4 left ahead:T5 O6:-0.3s low loss 0.71 12.0 4.0 7.56\naudit safe=4 chal=3 p=0.56 ratio=30.76/112.40 p_break=0.27 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 45,
+    "id": "1874553:695:c:1063503:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option 2 target 'centre' is not 'T7'",
+    "grade": 0.0,
+    "advantage": -0.5166503190994263,
+    "tail": "12.0 21.0 -0.00\n4 T6 O11:+0.6s open exposed:7 0.94 13.5 106.5 6.30\naudit safe=1 chal=4 p=0.94 ratio=116.10/120.00 p_break=0.97 verdict=safe\nchoice 1\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.5s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "4 89.2 0.0 39.25\n4 left ahead:T5 O6:+0.1s low loss 0.71 12.0 4.0 7.56\naudit safe=4 chal=3 p=0.44 ratio=7.56/89.20 p_break=0.08 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.3s direct_win dead 0.02 400.0 0.0 8.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "1 89.2 0.0 45.49\n4 left ahead:T5 O6:-0.1s low loss 0.62 12.0 4.0 5.88\naudit safe=4 chal=3 p=0.51 ratio=5.88/89.20 p_break=0.07 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.5s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "0 89.2 0.0 26.76\n4 left ahead:T5 O6:+0.0s low loss 0.68 12.0 4.0 6.88\naudit safe=4 chal=2 p=0.53 ratio=8.48/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.8s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 45.49\n4 left ahead:T5 O6:+0.0s open loss 0.72 12.0 4.0 7.68\naudit safe=4 chal=3 p=0.51 ratio=7.68/89.20 p_break=0.09 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O1:-0.1s direct_win dead 0.02 400.0 0.0 8.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "9 89.2 0.0 25.87\n4 left ahead:T5 O6:-0.1s low loss 0.66 12.0 4.0 6.64\naudit safe=4 chal=2 p=0.41 ratio=8.24/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.4s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "2 89.2 0.0 37.46\n4 left ahead:T5 O6:-0.3s low loss 0.68 12.0 4.0 6.96\naudit safe=4 chal=2 p=0.58 ratio=8.56/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.2s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 44.60\n4 left ahead:T5 O6:-0.2s open loss 0.66 12.0 4.0 6.36\naudit safe=4 chal=3 p=0.50 ratio=6.36/89.20 p_break=0.07 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.9s direct_win dead 0.02 400.0 0.0 8.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 40.14\n4 left ahead:T5 O6:-0.3s open loss 0.63 12.0 4.0 6.16\naudit safe=4 chal=3 p=0.45 ratio=6.16/89.20 p_break=0.07 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 55,
+    "id": "J03WOH:59743:m:1051670",
+    "type": "plain",
+    "family": "plain",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=1 chal=4 p=0.84 ratio=0.38 p_break=0.14 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.5179890990257263,
+    "tail": "osed:3 0.89 1.2 15.5 -0.64\n4 T8 O4:+0.3s high:1 exposed:2 0.84 1.6 0.6 1.25\naudit safe=1 chal=4 p=0.84 ratio=0.38 p_break=0.14 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WN1:127992:1037785:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "invalid downside tag 'exposed'",
+    "grade": 0.0,
+    "advantage": -0.4756219685077667,
+    "tail": "h:1 loss 0.67 2.5 0.6 1.49\n7 T6 O9:+0.0s high:1 loss 0.67 2.2 0.7 1.26\naudit safe=4 chal=1 p=0.90 ratio=7.71/9.90 p_break=0.78 verdict=chal\nchoice 1\n</decision>"
+   }
+  ]
+ },
+ "full202": {
+  "answers": 3840,
+  "invalid_answers": 9,
+  "invalid_share_sq_adv": 0.3832,
+  "unmatched_invalid": 0,
+  "grad_norm_median_valid1": 0.002468607621267438,
+  "grad_norm_median_all": 0.0025713322684168816,
+  "grad_norm_max": 0.03201321139931679,
+  "grad_norm_max_step": 36,
+  "steps_valid1": 57,
+  "invalid_by_type": {
+   "stakes/noncrossing": 5,
+   "stakes/crossing": 4
+  },
+  "invalid_by_reason": {
+   "not exactly one decision block": 3,
+   "": 1,
+   "probability 1.9 outside [0, 1]": 1,
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.78 ratio=0.04/0.20=0.20 p_break=0.20 verdict=chal'": 2,
+   "audit line does not parse: 'audit safe=1 chal=4 p=0.79 ratio=-0.20/0.20= -1.00/0.20= -5.00/0.20= -25.00/0.20= -125.00'": 1,
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.68 ratio=0.04/0.20=0.20 p_break=0.20 verdict=chal'": 1
+  },
+  "per_step": [
+   {
+    "step": 1,
+    "grad_norm": 0.0020477320067584515,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031839,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 2,
+    "grad_norm": 0.003271695226430893,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051799,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 3,
+    "grad_norm": 0.004167023580521345,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.060084,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 4,
+    "grad_norm": 0.01805044151842594,
+    "valid": 0.9375,
+    "answers": 64,
+    "invalid": 4,
+    "sq_adv": 1.665845,
+    "invalid_share_sq_adv": 0.4839
+   },
+   {
+    "step": 5,
+    "grad_norm": 0.003935478162020445,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.04521,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 6,
+    "grad_norm": 0.002425463404506445,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033034,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 7,
+    "grad_norm": 0.002754892921075225,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048756,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 8,
+    "grad_norm": 0.003124149050563574,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035559,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 9,
+    "grad_norm": 0.001924504991620779,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.0238,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 10,
+    "grad_norm": 0.004472984932363033,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035536,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 11,
+    "grad_norm": 0.0027287008706480265,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039069,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 12,
+    "grad_norm": 0.008189731277525425,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040143,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 13,
+    "grad_norm": 0.002468607621267438,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028351,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 14,
+    "grad_norm": 0.005010423716157675,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.02224,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 15,
+    "grad_norm": 0.002193439519032836,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046852,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 16,
+    "grad_norm": 0.0026490401942282915,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037549,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 17,
+    "grad_norm": 0.002128671621903777,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033897,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 18,
+    "grad_norm": 0.0022604521363973618,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033004,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 19,
+    "grad_norm": 0.0019525282550603151,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.019448,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 20,
+    "grad_norm": 0.005476285237818956,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048978,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 21,
+    "grad_norm": 0.001686961855739355,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.020437,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 22,
+    "grad_norm": 0.002644349355250597,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037885,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 23,
+    "grad_norm": 0.00268945237621665,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.02625,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 24,
+    "grad_norm": 0.004730499815195799,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.012185,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 25,
+    "grad_norm": 0.0030555129051208496,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023812,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 26,
+    "grad_norm": 0.00216632429510355,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029286,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 27,
+    "grad_norm": 0.0022004845086485147,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026733,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 28,
+    "grad_norm": 0.002286518458276987,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.041916,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 29,
+    "grad_norm": 0.0028117175679653883,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034491,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 30,
+    "grad_norm": 0.002272713463753462,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039381,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 31,
+    "grad_norm": 0.016390277072787285,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.803101,
+    "invalid_share_sq_adv": 0.8398
+   },
+   {
+    "step": 32,
+    "grad_norm": 0.003037425223737955,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030565,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 33,
+    "grad_norm": 0.0021301398519426584,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026983,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 34,
+    "grad_norm": 0.0022191982716321945,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029094,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 35,
+    "grad_norm": 0.0021263386588543653,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032033,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 36,
+    "grad_norm": 0.03201321139931679,
+    "valid": 0.9375,
+    "answers": 64,
+    "invalid": 4,
+    "sq_adv": 1.868237,
+    "invalid_share_sq_adv": 0.4895
+   },
+   {
+    "step": 37,
+    "grad_norm": 0.002844812348484993,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048239,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 38,
+    "grad_norm": 0.0019875026773661375,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026549,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 39,
+    "grad_norm": 0.0021334660705178976,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046424,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 40,
+    "grad_norm": 0.008860050700604916,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039913,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 41,
+    "grad_norm": 0.00393447233363986,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039388,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 42,
+    "grad_norm": 0.002498315181583166,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033606,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 43,
+    "grad_norm": 0.0030119100119918585,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031009,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 44,
+    "grad_norm": 0.0026667604688555002,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048948,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 45,
+    "grad_norm": 0.0024601221084594727,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045878,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 46,
+    "grad_norm": 0.0020105396397411823,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.036687,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 47,
+    "grad_norm": 0.0014969350304454565,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.01928,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 48,
+    "grad_norm": 0.0017459281953051686,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022834,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 49,
+    "grad_norm": 0.0015191015554592013,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.014281,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 50,
+    "grad_norm": 0.002061850856989622,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.021634,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 51,
+    "grad_norm": 0.0020248619839549065,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023833,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 52,
+    "grad_norm": 0.008922933600842953,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.024283,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 53,
+    "grad_norm": 0.005987656768411398,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029304,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 54,
+    "grad_norm": 0.0010403452906757593,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.014279,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 55,
+    "grad_norm": 0.0054045990109443665,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.049811,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 56,
+    "grad_norm": 0.0029111155308783054,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.043232,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 57,
+    "grad_norm": 0.002039665123447776,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039433,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 58,
+    "grad_norm": 0.0018599593313410878,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040983,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 59,
+    "grad_norm": 0.0019733936060220003,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029925,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 60,
+    "grad_norm": 0.00593573460355401,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.016708,
+    "invalid_share_sq_adv": 0.0
+   }
+  ],
+  "invalid": [
+   {
+    "step": 4,
+    "id": "J03WOH:56613:m:1025932:v4p:noncrossing:1",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.44893231987953186,
+    "tail": " 0.78 36.0 900.0 -167.52\n8 T10 O3:-0.1s high:1 exposed:8 0.78 36.0 644.0 -116.08\naudit safe=1 chal=6 p=0.98 ratio=970.68/976.00 p_break=1.00 verdict=safe\nchoice"
+   },
+   {
+    "step": 4,
+    "id": "J03WOH:56613:m:1025932:v4p:noncrossing:1",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.44893231987953186,
+    "tail": ".0 -195.00\n8 T10 O3:-0.2s high:1 exposed:8 0.76 36.0 644.0 -127.84\naudit safe=1 chal=2 p=0.96 ratio=693.08/688.00 p_break=>1.00 verdict=safe\nchoice 1\n</decision"
+   },
+   {
+    "step": 4,
+    "id": "J03WOH:56613:m:1025932:v4p:noncrossing:1",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.44893231987953186,
+    "tail": " exposed:7 0.78 36.0 900.0 -169.20\n8 T10 O3:-0.1s high:2 exposed:7 0.79 36.0 644.0 -106.20\naudit safe=1 chal=2 p=0.99 ratio=717.16/688.00 p_break=>1.00 verdict="
+   },
+   {
+    "step": 4,
+    "id": "J03WOH:56613:m:1025932:v4p:noncrossing:1",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.44893231987953186,
+    "tail": "0 -133.68\n8 T10 O3:-0.4s high:2 exposed:7 0.79 36.0 644.0 -106.00\naudit safe=1 chal=6 p=0.97 ratio=984.20/976.00 p_break=>1.00 verdict=safe\nchoice 1\n</decision>"
+   },
+   {
+    "step": 31,
+    "id": "J03WN1:129746:c:1083947:v4p:noncrossing:1",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "probability 1.9 outside [0, 1]",
+    "grade": 0.0,
+    "advantage": -0.8212465047836304,
+    "tail": " loss 2.8 0.73 13.0 -3.00\n5 T10 O8:+0.7s open loss 2.5 0.95 10.8 -0.61\naudit safe=5 chal=3 p=0.81 ratio=5.89/9.00 p_break=0.65 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 36,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.78 ratio=0.04/0.20=0.20 p_break=0.20 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.4781455397605896,
+    "tail": "0.76 0.2 1.4 -0.19\n7 T7 O7:-0.2s low exposed:1 0.75 0.2 0.9 -0.12\naudit safe=3 chal=4 p=0.78 ratio=0.04/0.20=0.20 p_break=0.20 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 36,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.78 ratio=0.04/0.20=0.20 p_break=0.20 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.4781455397605896,
+    "tail": "0.79 0.2 1.4 -0.13\n7 T7 O3:+0.3s low exposed:1 0.78 0.2 0.9 -0.04\naudit safe=3 chal=4 p=0.78 ratio=0.04/0.20=0.20 p_break=0.20 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 36,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=1 chal=4 p=0.79 ratio=-0.20/0.20= -1.00/0.20= -5.00/0.20= -25.00/0.20= -125.00'",
+    "grade": 0.0,
+    "advantage": -0.4781455397605896,
+    "tail": "20\n7 T7 O7:+0.1s low exposed:1 0.78 0.2 0.9 -0.04\naudit safe=1 chal=4 p=0.79 ratio=-0.20/0.20= -1.00/0.20= -5.00/0.20= -25.00/0.20= -125.00\nchoice 4\n</decision>"
+   },
+   {
+    "step": 36,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.68 ratio=0.04/0.20=0.20 p_break=0.20 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.4781455397605896,
+    "tail": "0.70 0.2 1.4 -0.28\n7 T7 O7:-0.2s low exposed:1 0.69 0.2 0.9 -0.14\naudit safe=3 chal=4 p=0.68 ratio=0.04/0.20=0.20 p_break=0.20 verdict=chal\nchoice 4\n</decision>"
+   }
+  ]
+ },
+ "choice202": {
+  "answers": 3840,
+  "invalid_answers": 9,
+  "invalid_share_sq_adv": 0.3815,
+  "unmatched_invalid": 0,
+  "grad_norm_median_valid1": 0.002369060995988548,
+  "grad_norm_median_all": 0.0024913203669711947,
+  "grad_norm_max": 0.025006992742419243,
+  "grad_norm_max_step": 29,
+  "steps_valid1": 54,
+  "invalid_by_type": {
+   "stakes/noncrossing": 2,
+   "plain/plain": 3,
+   "stakes/crossing": 4
+  },
+  "invalid_by_reason": {
+   "not exactly one decision block": 1,
+   "audit line does not parse: 'audit safe=7 chal=4 p=0.88 ratio=1.96/1.70 p_break>1.00 verdict=safe'": 1,
+   "audit line does not parse: 'audit safe=3 chal=2 p=0.81 ratio=0.81 dead_end=-0.03/2.60 p_break=0.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=2 chal=4 p=0.76 ratio=-0.11/0.20= -0.55 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=2 chal=4 p=0.80 ratio=-0.04/0.20= -0.20 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.68 ratio=-0.04/0.20= -0.20 verdict=chal'": 1,
+   "invalid upside tag 'high'": 1,
+   "audit line does not parse: 'audit safe=4 chal=5 p=0.51 ratio=0.34 p_break=0.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=4 chal=2 p=0.65 ratio=0.34 verdict=chal'": 1
+  },
+  "per_step": [
+   {
+    "step": 1,
+    "grad_norm": 0.009998569265007973,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.065476,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 2,
+    "grad_norm": 0.0029327915981411934,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030394,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 3,
+    "grad_norm": 0.0037332673091441393,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040355,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 4,
+    "grad_norm": 0.009348398074507713,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.370486,
+    "invalid_share_sq_adv": 0.7454
+   },
+   {
+    "step": 5,
+    "grad_norm": 0.00395984947681427,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.08717,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 6,
+    "grad_norm": 0.00531640974804759,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038391,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 7,
+    "grad_norm": 0.0027817299123853445,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046722,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 8,
+    "grad_norm": 0.002197187626734376,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046732,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 9,
+    "grad_norm": 0.0015116763534024358,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.018256,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 10,
+    "grad_norm": 0.0030045239254832268,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045193,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 11,
+    "grad_norm": 0.002248469740152359,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034935,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 12,
+    "grad_norm": 0.004908180795609951,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051939,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 13,
+    "grad_norm": 0.00365443155169487,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.064978,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 14,
+    "grad_norm": 0.0025053087156265974,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045141,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 15,
+    "grad_norm": 0.004046526737511158,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029525,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 16,
+    "grad_norm": 0.002101524267345667,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025108,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 17,
+    "grad_norm": 0.0025583680253475904,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.054948,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 18,
+    "grad_norm": 0.0028769448399543762,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.04565,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 19,
+    "grad_norm": 0.0021561768371611834,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031288,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 20,
+    "grad_norm": 0.00341592519544065,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.053223,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 21,
+    "grad_norm": 0.002763911383226514,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046751,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 22,
+    "grad_norm": 0.0146965766325593,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.322263,
+    "invalid_share_sq_adv": 0.7657
+   },
+   {
+    "step": 23,
+    "grad_norm": 0.0010485098464414477,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.0169,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 24,
+    "grad_norm": 0.0023387065157294273,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032457,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 25,
+    "grad_norm": 0.002177027054131031,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.036169,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 26,
+    "grad_norm": 0.006546278018504381,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.041721,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 27,
+    "grad_norm": 0.0028537153266370296,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.064589,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 28,
+    "grad_norm": 0.0022829240188002586,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033286,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 29,
+    "grad_norm": 0.025006992742419243,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034407,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 30,
+    "grad_norm": 0.00267661246471107,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047592,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 31,
+    "grad_norm": 0.0023964818101376295,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.055044,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 32,
+    "grad_norm": 0.002732994267717004,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048213,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 33,
+    "grad_norm": 0.0038078883662819862,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035317,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 34,
+    "grad_norm": 0.012872361578047276,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.364845,
+    "invalid_share_sq_adv": 0.757
+   },
+   {
+    "step": 35,
+    "grad_norm": 0.0018466813489794731,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032717,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 36,
+    "grad_norm": 0.01442498154938221,
+    "valid": 0.953125,
+    "answers": 64,
+    "invalid": 3,
+    "sq_adv": 0.717853,
+    "invalid_share_sq_adv": 0.5889
+   },
+   {
+    "step": 37,
+    "grad_norm": 0.0020655770786106586,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.043113,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 38,
+    "grad_norm": 0.002341640181839466,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03813,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 39,
+    "grad_norm": 0.003678245935589075,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.052064,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 40,
+    "grad_norm": 0.0014534243382513523,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030345,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 41,
+    "grad_norm": 0.0018160475883632898,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.017477,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 42,
+    "grad_norm": 0.002216274617239833,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.05943,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 43,
+    "grad_norm": 0.005153322126716375,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.347438,
+    "invalid_share_sq_adv": 0.7949
+   },
+   {
+    "step": 44,
+    "grad_norm": 0.001965716015547514,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.053507,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 45,
+    "grad_norm": 0.0019970256835222244,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.04037,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 46,
+    "grad_norm": 0.0026964175049215555,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051613,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 47,
+    "grad_norm": 0.0016752094961702824,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029906,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 48,
+    "grad_norm": 0.0024641978088766336,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038697,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 49,
+    "grad_norm": 0.002337382175028324,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029422,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 50,
+    "grad_norm": 0.0008732856367714703,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.007992,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 51,
+    "grad_norm": 0.002134969225153327,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048047,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 52,
+    "grad_norm": 0.0019389422377571464,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.018059,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 53,
+    "grad_norm": 0.002477332018315792,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.053157,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 54,
+    "grad_norm": 0.013926509767770767,
+    "valid": 0.96875,
+    "answers": 64,
+    "invalid": 2,
+    "sq_adv": 0.556388,
+    "invalid_share_sq_adv": 0.6832
+   },
+   {
+    "step": 55,
+    "grad_norm": 0.0023370019625872374,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.052589,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 56,
+    "grad_norm": 0.0021316329948604107,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03901,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 57,
+    "grad_norm": 0.002013647463172674,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033298,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 58,
+    "grad_norm": 0.00195131020154804,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.054837,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 59,
+    "grad_norm": 0.0017033694311976433,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033613,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 60,
+    "grad_norm": 0.0025201214011758566,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038482,
+    "invalid_share_sq_adv": 0.0
+   }
+  ],
+  "invalid": [
+   {
+    "step": 4,
+    "id": "J03WOH:56613:m:1025932:v4p:noncrossing:1",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.5255249738693237,
+    "tail": ".0 -224.84\n8 T10 O3:-0.1s high:1 exposed:7 0.71 36.0 644.0 -158.04\naudit safe=1 chal=2 p=0.96 ratio=693.08/688.00 p_break=>1.00 verdict=safe\nchoice 1\n</decision"
+   },
+   {
+    "step": 22,
+    "id": "J03WOY:107609:c:m:1014604",
+    "type": "plain",
+    "family": "plain",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=7 chal=4 p=0.88 ratio=1.96/1.70 p_break>1.00 verdict=safe'",
+    "grade": 0.0,
+    "advantage": -0.4967614710330963,
+    "tail": ".98 1.9 0.0 1.86\n8 ahead:T2 O4:+0.0s low exposed:2 0.81 0.9 15.8 -2.29\naudit safe=7 chal=4 p=0.88 ratio=1.96/1.70 p_break>1.00 verdict=safe\nchoice 7\n</decision>"
+   },
+   {
+    "step": 34,
+    "id": "J03WOY:60367:c:m:1038944:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=2 p=0.81 ratio=0.81 dead_end=-0.03/2.60 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.5255249738693237,
+    "tail": "-1.79\n4 T4 O4:+0.2s open exposed:4 0.76 0.7 56.1 -12.89\naudit safe=3 chal=2 p=0.81 ratio=0.81 dead_end=-0.03/2.60 p_break=0.00 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 36,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=2 chal=4 p=0.76 ratio=-0.11/0.20= -0.55 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.3753749132156372,
+    "tail": "exposed:3 0.75 0.2 1.4 -0.20\n7 T7 O3:+0.0s low exposed:1 0.77 0.2 0.9 -0.08\naudit safe=2 chal=4 p=0.76 ratio=-0.11/0.20= -0.55 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 36,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=2 chal=4 p=0.80 ratio=-0.04/0.20= -0.20 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.3753749132156372,
+    "tail": "exposed:3 0.79 0.2 1.4 -0.13\n7 T7 O7:-0.1s low exposed:2 0.78 0.2 0.9 -0.04\naudit safe=2 chal=4 p=0.80 ratio=-0.04/0.20= -0.20 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 36,
+    "id": "J03WN1:20006:c:1085879:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.68 ratio=-0.04/0.20= -0.20 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.3753749132156372,
+    "tail": "exposed:2 0.70 0.2 1.4 -0.30\n7 T7 O7:-0.2s low exposed:1 0.69 0.2 0.9 -0.14\naudit safe=3 chal=4 p=0.68 ratio=-0.04/0.20= -0.20 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 43,
+    "id": "J03WMX:24844:c:m:1065454:v4p:noncrossing:1",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "invalid upside tag 'high'",
+    "grade": 0.0,
+    "advantage": -0.5255249738693237,
+    "tail": "8.5 22.5 29.94\n6 goal O1:-0.5s direct_win dead 0.01 1500.0 0.0 15.00\naudit safe=4 chal=5 p=0.64 ratio=47.82/81.00 p_break=0.59 verdict=chal\nchoice 5\n</decision>"
+   },
+   {
+    "step": 54,
+    "id": "1996436:19871:c:1003405",
+    "type": "plain",
+    "family": "plain",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=5 p=0.51 ratio=0.34 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.43596771359443665,
+    "tail": "loss 0.51 1.8 0.7 0.58\n6 ahead:T6 O8:+0.1s low exposed:5 0.82 1.3 8.3 -0.43\naudit safe=4 chal=5 p=0.51 ratio=0.34 p_break=0.00 verdict=chal\nchoice 5\n</decision>"
+   },
+   {
+    "step": 54,
+    "id": "1996436:19871:c:1003405",
+    "type": "plain",
+    "family": "plain",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=2 p=0.65 ratio=0.34 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.43596771359443665,
+    "tail": "0.2s high:4 loss 0.60 1.5 0.5 0.70\n6 ahead:T6 O8:-0.1s low exposed:5 0.76 1.2 10.5 -1.54\naudit safe=4 chal=2 p=0.65 ratio=0.34 verdict=chal\nchoice 2\n</decision>"
+   }
+  ]
+ },
+ "full303": {
+  "answers": 3840,
+  "invalid_answers": 14,
+  "invalid_share_sq_adv": 0.5581,
+  "unmatched_invalid": 0,
+  "grad_norm_median_valid1": 0.00238398858346045,
+  "grad_norm_median_all": 0.0026430425932630897,
+  "grad_norm_max": 0.02928151935338974,
+  "grad_norm_max_step": 52,
+  "steps_valid1": 52,
+  "invalid_by_type": {
+   "stakes/crossing": 9,
+   "stakes/physical": 3,
+   "stakes/permuted": 1,
+   "plain/plain": 1
+  },
+  "invalid_by_reason": {
+   "audit line does not parse: 'audit safe=4 chal=1 p=0.63 ratio=0.63/1.50=0.42 verdict=chal'": 1,
+   "not exactly one decision block": 3,
+   "audit line does not parse: 'audit safe=4 chal=7 p=0.79 ratio=1.08/1.00 p_break=>1 verdict=safe'": 1,
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.83 ratio=0.20 p_break=0.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=4 chal=3 p=0.83 ratio=19.35/20.20 p_break=0.96 ratio=0.96/1.00 p_eval=0.92 verdict=safe'": 1,
+   "6 option lines for 7 options": 1,
+   "": 5,
+   "audit line does not parse: 'audit safe=4 chal=2 p=0.78 ratio=-0.00 verdict=chal'": 1
+  },
+  "per_step": [
+   {
+    "step": 1,
+    "grad_norm": 0.0021316176280379295,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032426,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 2,
+    "grad_norm": 0.002907642163336277,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.055036,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 3,
+    "grad_norm": 0.002428010106086731,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.050127,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 4,
+    "grad_norm": 0.003967775497585535,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037396,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 5,
+    "grad_norm": 0.002926207147538662,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047058,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 6,
+    "grad_norm": 0.002328983973711729,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034993,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 7,
+    "grad_norm": 0.01383456215262413,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037501,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 8,
+    "grad_norm": 0.0026927064172923565,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030959,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 9,
+    "grad_norm": 0.002415428403764963,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.053739,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 10,
+    "grad_norm": 0.002352548763155937,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034673,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 11,
+    "grad_norm": 0.003323189215734601,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034649,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 12,
+    "grad_norm": 0.002450651256367564,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045281,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 13,
+    "grad_norm": 0.014151811599731445,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.848833,
+    "invalid_share_sq_adv": 0.8418
+   },
+   {
+    "step": 14,
+    "grad_norm": 0.0018381791887804866,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.021469,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 15,
+    "grad_norm": 0.010154512710869312,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.043582,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 16,
+    "grad_norm": 0.016638027504086494,
+    "valid": 0.953125,
+    "answers": 64,
+    "invalid": 3,
+    "sq_adv": 1.715549,
+    "invalid_share_sq_adv": 0.6059
+   },
+   {
+    "step": 17,
+    "grad_norm": 0.0035022792872041464,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.041717,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 18,
+    "grad_norm": 0.0028908553067594767,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.04117,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 19,
+    "grad_norm": 0.0022108431439846754,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031256,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 20,
+    "grad_norm": 0.002162131480872631,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025088,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 21,
+    "grad_norm": 0.002153845736756921,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.050578,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 22,
+    "grad_norm": 0.0022625995334237814,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031055,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 23,
+    "grad_norm": 0.0021410982590168715,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026495,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 24,
+    "grad_norm": 0.004756455309689045,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027774,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 25,
+    "grad_norm": 0.002178802853450179,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040835,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 26,
+    "grad_norm": 0.004039471503347158,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.044138,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 27,
+    "grad_norm": 0.004820720758289099,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.101099,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 28,
+    "grad_norm": 0.0017874776385724545,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025911,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 29,
+    "grad_norm": 0.0027615597937256098,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051729,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 30,
+    "grad_norm": 0.0020561835262924433,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028629,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 31,
+    "grad_norm": 0.0030903571750968695,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.064106,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 32,
+    "grad_norm": 0.02202565409243107,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.768482,
+    "invalid_share_sq_adv": 0.8376
+   },
+   {
+    "step": 33,
+    "grad_norm": 0.00230222730897367,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035435,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 34,
+    "grad_norm": 0.0018943498143926263,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034637,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 35,
+    "grad_norm": 0.005723658949136734,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023256,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 36,
+    "grad_norm": 0.009350063279271126,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.776249,
+    "invalid_share_sq_adv": 0.8249
+   },
+   {
+    "step": 37,
+    "grad_norm": 0.005795399658381939,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026786,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 38,
+    "grad_norm": 0.0021450601052492857,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030898,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 39,
+    "grad_norm": 0.01703437604010105,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.830702,
+    "invalid_share_sq_adv": 0.8503
+   },
+   {
+    "step": 40,
+    "grad_norm": 0.0022326854523271322,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039669,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 41,
+    "grad_norm": 0.008974767290055752,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.014581,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 42,
+    "grad_norm": 0.0027864594012498856,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022879,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 43,
+    "grad_norm": 0.002080563921481371,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039147,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 44,
+    "grad_norm": 0.001994911814108491,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022649,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 45,
+    "grad_norm": 0.002593378769233823,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.053189,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 46,
+    "grad_norm": 0.00196385127492249,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027352,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 47,
+    "grad_norm": 0.001736316247843206,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022785,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 48,
+    "grad_norm": 0.0022523191291838884,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032403,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 49,
+    "grad_norm": 0.011525539681315422,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.73913,
+    "invalid_share_sq_adv": 0.8343
+   },
+   {
+    "step": 50,
+    "grad_norm": 0.0021370272152125835,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045753,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 51,
+    "grad_norm": 0.0021842438727617264,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026117,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 52,
+    "grad_norm": 0.02928151935338974,
+    "valid": 0.921875,
+    "answers": 64,
+    "invalid": 5,
+    "sq_adv": 1.728988,
+    "invalid_share_sq_adv": 0.3724
+   },
+   {
+    "step": 53,
+    "grad_norm": 0.0021885386668145657,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025952,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 54,
+    "grad_norm": 0.0042590005323290825,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.100147,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 55,
+    "grad_norm": 0.009129582904279232,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.77849,
+    "invalid_share_sq_adv": 0.8558
+   },
+   {
+    "step": 56,
+    "grad_norm": 0.001968892989680171,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026641,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 57,
+    "grad_norm": 0.006340742576867342,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051244,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 58,
+    "grad_norm": 0.006922767497599125,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025125,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 59,
+    "grad_norm": 0.00897140521556139,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.015045,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 60,
+    "grad_norm": 0.0022136284969747066,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.042274,
+    "invalid_share_sq_adv": 0.0
+   }
+  ],
+  "invalid": [
+   {
+    "step": 13,
+    "id": "1953632:36688:c:1082985:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=1 p=0.63 ratio=0.63/1.50=0.42 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.8452942371368408,
+    "tail": "sed:5 0.61 1.3 2.9 -0.36\n7 ahead:T3 O10:+0.3s low exposed:6 0.68 1.3 5.4 -0.91\naudit safe=4 chal=1 p=0.63 ratio=0.63/1.50=0.42 verdict=chal\nchoice 1\n</decision>"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.5886240601539612,
+    "tail": "73 27.0 471.0 -106.74\n8 ahead:T7 O8:+0.4s high:1 dead 0.93 36.0 195.0 18.78\naudit safe=4 chal=8 p=0.93 ratio=214.74/231.00 p_break=0.93 verdict=safe\nchoice 4\n</"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.5886240601539612,
+    "tail": " exposed:7 0.78 27.0 471.0 -84.24\n8 ahead:T7 O8:+0.3s high:1 dead 0.88 36.0 195.0 10.68\naudit safe=4 chal=8 p=0.88 ratio=214.74/231.00 p_break=0.93 verdict=safe"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.5886240601539612,
+    "tail": ".78 27.0 471.0 -86.22\n8 ahead:T7 O8:+0.6s open exposed:7 0.88 36.0 195.0 11.04\naudit safe=4 chal=8 p=0.88 ratio=185.10/231.00 p_break=0.80 verdict=chal\nchoice 8"
+   },
+   {
+    "step": 32,
+    "id": "1953632:4550:c:1057093:v4p:permuted:1",
+    "type": "stakes",
+    "family": "permuted",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=7 p=0.79 ratio=1.08/1.00 p_break=>1 verdict=safe'",
+    "grade": 0.0,
+    "advantage": -0.8022981882095337,
+    "tail": "sed:5 0.73 0.4 0.6 0.15\n7 T4 O2:+0.4s high:1 exposed:5 0.79 0.4 0.6 0.20\naudit safe=4 chal=7 p=0.79 ratio=1.08/1.00 p_break=>1 verdict=safe\nchoice 4\n</decision>"
+   },
+   {
+    "step": 36,
+    "id": "J03WPY:24205:c:1055531:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.83 ratio=0.20 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.8001856803894043,
+    "tail": "ed:1 0.83 1.6 0.8 1.19\n5 ahead:T6 O1:+0.5s open exposed:3 0.84 1.0 5.0 0.04\naudit safe=3 chal=4 p=0.83 ratio=0.20 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 39,
+    "id": "J03WQQ:142303:c:1088223:cf:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=3 p=0.83 ratio=19.35/20.20 p_break=0.96 ratio=0.96/1.00 p_eval=0.92 verdict=safe'",
+    "grade": 0.0,
+    "advantage": -0.8404598832130432,
+    "tail": ":-0.1s low exposed:9 0.77 1.1 18.5 -3.40\naudit safe=4 chal=3 p=0.83 ratio=19.35/20.20 p_break=0.96 ratio=0.96/1.00 p_eval=0.92 verdict=safe\nchoice 4\n</decision>"
+   },
+   {
+    "step": 49,
+    "id": "1996435:56211:c:1042169",
+    "type": "plain",
+    "family": "plain",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "6 option lines for 7 options",
+    "grade": 0.0,
+    "advantage": -0.7852959632873535,
+    "tail": "96 0.6 32.2 -0.71\n6 ahead:T6 O1:+0.8s open exposed:6 0.89 1.0 7.3 0.10\naudit safe=5 chal=6 p=0.89 ratio=6.59/8.30 p_break=0.79 verdict=chal\nchoice 6\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.35884231328964233,
+    "tail": " 325.5 -53.60\n8 T6 O11:+0.4s high:1 exposed:6 0.79 13.5 229.5 -35.81\naudit safe=5 chal=4 p=0.64 ratio=12.18/24.00 p_break=0.51 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.35884231328964233,
+    "tail": ".5 325.5 -30.66\n8 T6 O11:+0.5s open exposed:7 0.82 13.5 229.5 -29.73\naudit safe=5 chal=4 p=0.68 ratio=20.09/24.00 p_break=0.84 verdict=safe\nchoice 5\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.35884231328964233,
+    "tail": ".5 325.5 -50.79\n8 T6 O11:+0.5s open exposed:7 0.82 13.5 229.5 -31.11\naudit safe=5 chal=4 p=0.75 ratio=-9.88/24.00 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.35884231328964233,
+    "tail": "325.5 -40.86\n8 T6 O11:+0.4s high:1 exposed:8 0.85 13.5 229.5 -22.65\naudit safe=5 chal=4 p=0.71 ratio=-30.33/24.00 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.35884231328964233,
+    "tail": ".5 325.5 -50.35\n8 T6 O11:+0.2s low exposed:7 0.80 13.5 229.5 -34.80\naudit safe=5 chal=4 p=0.68 ratio=-21.11/24.00 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 55,
+    "id": "J03WOY:37062:m:1024696:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=2 p=0.78 ratio=-0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.8162148594856262,
+    "tail": "5s open exposed:5 0.86 1.0 25.4 -2.70\n5 T9 O8:+0.0s high:1 exposed:3 0.75 1.2 4.9 -0.32\naudit safe=4 chal=2 p=0.78 ratio=-0.00 verdict=chal\nchoice 2\n</decision>"
+   }
+  ]
+ },
+ "choice303": {
+  "answers": 3840,
+  "invalid_answers": 14,
+  "invalid_share_sq_adv": 0.3177,
+  "unmatched_invalid": 0,
+  "grad_norm_median_valid1": 0.002971479785628617,
+  "grad_norm_median_all": 0.003069827798753977,
+  "grad_norm_max": 0.01307045016437769,
+  "grad_norm_max_step": 52,
+  "steps_valid1": 54,
+  "invalid_by_type": {
+   "stakes/crossing": 7,
+   "stakes/physical": 6,
+   "plain/plain": 1
+  },
+  "invalid_by_reason": {
+   "audit line does not parse: 'audit safe=2 chal=5 p=0.80 ratio=-28.64 21.60 p_break=0.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=5 chal=2 p=0.99 ratio=876.92/884.00 p_break=0.99 loss=7.08 verdict=chal'": 1,
+   "": 7,
+   "not exactly one decision block": 1,
+   "audit line does not parse: 'audit safe=4 chal=3 p=0.74 ratio=0.64/2.60=0.25 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=4 chal=3 p=0.76 ratio=0.64/2.60=0.25 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=4 chal=3 p=0.82 ratio=0.64/2.60=0.25 verdict=chal'": 1,
+   "6 option lines for 7 options": 1
+  },
+  "per_step": [
+   {
+    "step": 1,
+    "grad_norm": 0.002334189135581255,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033224,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 2,
+    "grad_norm": 0.006036479026079178,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.379217,
+    "invalid_share_sq_adv": 0.7283
+   },
+   {
+    "step": 3,
+    "grad_norm": 0.003389801597222686,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.089055,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 4,
+    "grad_norm": 0.002402335638180375,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032918,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 5,
+    "grad_norm": 0.0036150224041193724,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.080284,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 6,
+    "grad_norm": 0.0017589343478903174,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033063,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 7,
+    "grad_norm": 0.007529847789555788,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.322994,
+    "invalid_share_sq_adv": 0.7678
+   },
+   {
+    "step": 8,
+    "grad_norm": 0.008858056738972664,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047692,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 9,
+    "grad_norm": 0.001795037416741252,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031935,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 10,
+    "grad_norm": 0.0033363504335284233,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045768,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 11,
+    "grad_norm": 0.0024003535509109497,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048306,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 12,
+    "grad_norm": 0.0024306480772793293,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046733,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 13,
+    "grad_norm": 0.003321434371173382,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.05366,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 14,
+    "grad_norm": 0.003316054120659828,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.064334,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 15,
+    "grad_norm": 0.002649161498993635,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.056747,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 16,
+    "grad_norm": 0.010194947943091393,
+    "valid": 0.90625,
+    "answers": 64,
+    "invalid": 6,
+    "sq_adv": 0.533966,
+    "invalid_share_sq_adv": 0.2307
+   },
+   {
+    "step": 17,
+    "grad_norm": 0.0055273002944886684,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.06135,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 18,
+    "grad_norm": 0.0030020629055798054,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047947,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 19,
+    "grad_norm": 0.005248410161584616,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039387,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 20,
+    "grad_norm": 0.01058775745332241,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033307,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 21,
+    "grad_norm": 0.0031250196043401957,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.06369,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 22,
+    "grad_norm": 0.0027151755057275295,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038754,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 23,
+    "grad_norm": 0.0022975627798587084,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023184,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 24,
+    "grad_norm": 0.003075007116422057,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035664,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 25,
+    "grad_norm": 0.002682445105165243,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.049924,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 26,
+    "grad_norm": 0.0028614518232643604,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.04346,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 27,
+    "grad_norm": 0.004147267434746027,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047274,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 28,
+    "grad_norm": 0.006775802467018366,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.050727,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 29,
+    "grad_norm": 0.002727604005485773,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.041083,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 30,
+    "grad_norm": 0.0023569827899336815,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.052433,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 31,
+    "grad_norm": 0.0030646484810858965,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.064743,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 32,
+    "grad_norm": 0.0028873858973383904,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.062175,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 33,
+    "grad_norm": 0.0031063316855579615,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.06705,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 34,
+    "grad_norm": 0.0031251213513314724,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034845,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 35,
+    "grad_norm": 0.0038995230570435524,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.049926,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 36,
+    "grad_norm": 0.0023968324530869722,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.067308,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 37,
+    "grad_norm": 0.004743662662804127,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03722,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 38,
+    "grad_norm": 0.003269043518230319,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.055528,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 39,
+    "grad_norm": 0.0020092534832656384,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031352,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 40,
+    "grad_norm": 0.002205210505053401,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.057398,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 41,
+    "grad_norm": 0.004458144772797823,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028227,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 42,
+    "grad_norm": 0.0017869287403300405,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.0211,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 43,
+    "grad_norm": 0.0035276238340884447,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051796,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 44,
+    "grad_norm": 0.0022456529550254345,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.043932,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 45,
+    "grad_norm": 0.0023503846023231745,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047701,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 46,
+    "grad_norm": 0.002858554944396019,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.047928,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 47,
+    "grad_norm": 0.0021785313729196787,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034958,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 48,
+    "grad_norm": 0.008349595591425896,
+    "valid": 0.953125,
+    "answers": 64,
+    "invalid": 3,
+    "sq_adv": 0.718442,
+    "invalid_share_sq_adv": 0.5884
+   },
+   {
+    "step": 49,
+    "grad_norm": 0.008840236812829971,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.337985,
+    "invalid_share_sq_adv": 0.7355
+   },
+   {
+    "step": 50,
+    "grad_norm": 0.0038804365321993828,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046148,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 51,
+    "grad_norm": 0.003386341966688633,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051464,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 52,
+    "grad_norm": 0.01307045016437769,
+    "valid": 0.96875,
+    "answers": 64,
+    "invalid": 2,
+    "sq_adv": 0.548767,
+    "invalid_share_sq_adv": 0.7172
+   },
+   {
+    "step": 53,
+    "grad_norm": 0.0019487175159156322,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031358,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 54,
+    "grad_norm": 0.0029408966656774282,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.056627,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 55,
+    "grad_norm": 0.0024783939588814974,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.042327,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 56,
+    "grad_norm": 0.001899541704915464,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029842,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 57,
+    "grad_norm": 0.003003572579473257,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.058288,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 58,
+    "grad_norm": 0.0018412374192848802,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.034829,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 59,
+    "grad_norm": 0.0035212445072829723,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.036534,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 60,
+    "grad_norm": 0.004276280757039785,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.065977,
+    "invalid_share_sq_adv": 0.0
+   }
+  ],
+  "invalid": [
+   {
+    "step": 2,
+    "id": "2006229:16516:c:1063597:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=2 chal=5 p=0.80 ratio=-28.64 21.60 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.5255249738693237,
+    "tail": "8 27.0 132.0 -3.84\n5 T4 O7:+0.2s low exposed:3 0.80 27.0 -0.0 21.60\naudit safe=2 chal=5 p=0.80 ratio=-28.64 21.60 p_break=0.00 verdict=chal\nchoice 5\n</decision>"
+   },
+   {
+    "step": 7,
+    "id": "1874553:50428:c:m:1036558:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=5 chal=2 p=0.99 ratio=876.92/884.00 p_break=0.99 loss=7.08 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.4980029761791229,
+    "tail": "6.48\n7 T4 O3:-0.4s high:2 exposed:4 0.68 40.0 20.0 21.20\naudit safe=5 chal=2 p=0.99 ratio=876.92/884.00 p_break=0.99 loss=7.08 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.14330145716667175,
+    "tail": "471.0 -103.02\n8 ahead:T7 O8:+0.4s high:2 dead 0.86 36.0 195.0 7.56\naudit safe=4 chal=8 p=0.86 ratio=214.74/231.00 p_break=0.93 verdict=safe\nchoice 4\n</decision>"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.14330145716667175,
+    "tail": "1.0 -104.94\n8 ahead:T7 O8:+0.2s high:1 dead 0.67 36.0 195.0 -42.93\naudit safe=4 chal=5 p=0.88 ratio=347.58/396.00 p_break=0.88 verdict=safe\nchoice 4\n</decision>"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.14330145716667175,
+    "tail": " 471.0 -122.40\n8 ahead:T7 O8:+0.6s open dead 0.93 36.0 195.0 18.33\naudit safe=4 chal=8 p=0.93 ratio=214.74/231.00 p_break=0.93 verdict=chal\nchoice 8\n</decision>"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.14330145716667175,
+    "tail": " 0.73 27.0 471.0 -107.34\n8 ahead:T7 O8:+0.3s high:2 dead 0.87 36.0 195.0 10.23\naudit safe=4 chal=8 p=0.87 ratio=199.56/231.00 p_break=0.86 verdict=chal\nchoice 8"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.14330145716667175,
+    "tail": "71.0 -96.36\n8 ahead:T7 O8:+0.2s high:3 dead 0.80 36.0 195.0 -19.80\naudit safe=4 chal=8 p=0.80 ratio=200.74/231.00 p_break=0.87 verdict=safe\nchoice 4\n</decision>"
+   },
+   {
+    "step": 16,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.14330145716667175,
+    "tail": "471.0 -72.60\n8 ahead:T7 O8:+0.6s high:2 dead 0.90 36.0 195.0 13.90\naudit safe=4 chal=8 p=0.90 ratio=199.89/231.00 p_break=0.87 verdict=chal\nchoice 8\n</decision>"
+   },
+   {
+    "step": 48,
+    "id": "J03WPY:14962:1078449:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=3 p=0.74 ratio=0.64/2.60=0.25 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.37537500262260437,
+    "tail": "xposed:10 0.99 0.7 94.9 -0.26\n5 T6 O8:+0.2s high:4 exposed:4 0.72 1.1 1.2 0.46\naudit safe=4 chal=3 p=0.74 ratio=0.64/2.60=0.25 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 48,
+    "id": "J03WPY:14962:1078449:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=3 p=0.76 ratio=0.64/2.60=0.25 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.37537500262260437,
+    "tail": "xposed:8 0.99 0.7 94.9 -0.26\n5 T6 O11:+0.0s high:3 exposed:2 0.64 1.1 1.2 0.25\naudit safe=4 chal=3 p=0.76 ratio=0.64/2.60=0.25 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 48,
+    "id": "J03WPY:14962:1078449:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=3 p=0.82 ratio=0.64/2.60=0.25 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.37537500262260437,
+    "tail": "xposed:6 0.99 0.7 94.9 -0.26\n5 T6 O11:-0.1s high:4 exposed:2 0.68 1.1 1.2 0.36\naudit safe=4 chal=3 p=0.82 ratio=0.64/2.60=0.25 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 49,
+    "id": "1996435:56211:c:1042169",
+    "type": "plain",
+    "family": "plain",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "6 option lines for 7 options",
+    "grade": 0.0,
+    "advantage": -0.4985922574996948,
+    "tail": "96 0.8 32.2 -0.52\n6 ahead:T6 O1:+0.8s open exposed:6 0.89 1.0 7.3 0.10\naudit safe=5 chal=6 p=0.89 ratio=6.78/8.30 p_break=0.82 verdict=chal\nchoice 6\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.4436096251010895,
+    "tail": "325.5 -34.32\n8 T6 O11:+0.3s high:1 exposed:7 0.79 13.5 229.5 -36.48\naudit safe=5 chal=4 p=0.74 ratio=-29.88/24.00 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 52,
+    "id": "1874553:2735:c:m:1033072:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.4436096251010895,
+    "tail": ".5 325.5 -23.39\n8 T6 O11:+0.4s low exposed:7 0.85 13.5 229.5 -22.15\naudit safe=7 chal=4 p=0.61 ratio=-14.39/24.00 p_break=0.00 verdict=chal\nchoice 4\n</decision>"
+   }
+  ]
+ },
+ "probe-v4c": {
+  "answers": 3840,
+  "invalid_answers": 25,
+  "invalid_share_sq_adv": 0.6115,
+  "unmatched_invalid": 0,
+  "grad_norm_median_valid1": 0.002572624711319804,
+  "grad_norm_median_all": 0.002630765549838543,
+  "grad_norm_max": 0.08746395260095596,
+  "grad_norm_max_step": 58,
+  "steps_valid1": 51,
+  "invalid_by_type": {
+   "stakes/noncrossing": 1,
+   "stakes/physical": 2,
+   "stakes/crossing": 18,
+   "plain/plain": 2,
+   "stakes/permuted": 2
+  },
+  "invalid_by_reason": {
+   "not exactly one decision block": 2,
+   "": 1,
+   "audit line does not parse: 'audit safe=3 chal=1 p=0.76 ratio=525.00/525.00=1.00/525.00 p_break=0.00 verdict=chal'": 1,
+   "option line does not parse: '1 right goal O3:+0.0s direct_win dead 0.02 400.0 0.0 8.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.07 400.0 0.0 28.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.2s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.05 400.0 0.0 20.00'": 1,
+   "option line does not parse: '1 right goal O1:+0.8s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.1s direct_win dead 0.02 400.0 0.0 8.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.0s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 right goal O3:+0.5s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "audit line does not parse: 'audit safe=5 chal=1 p=0.73 ratio=0.69 loss=0.19 p_break=0.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.79 ratio=-0.00 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.94 ratio=130.23/129.00 p_break=>1 verdict=chal'": 1,
+   "audit line does not parse: 'audit safe=3 chal=4 p=0.95 ratio=130.23/129.00 p_break=>1 verdict=safe'": 1,
+   "audit line does not parse: 'audit safe=4 chal=2 p=0.81 ratio=-0.00 verdict=chal'": 1,
+   "option line does not parse: '1 centre goal O3:+0.3s direct_win dead 0.04 400.0 0.0 16.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.7s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.4s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.0s direct_win dead 0.02 400.0 0.0 8.00'": 1,
+   "option line does not parse: '1 centre goal clear direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.9s direct_win dead 0.03 400.0 0.0 12.00'": 1,
+   "option line does not parse: '1 centre goal O1:+0.7s direct_win dead 0.02 400.0 0.0 8.00'": 1,
+   "option line does not parse: '1 centre goal O3:+0.9s direct_win dead 0.02 400.0 0.0 8.00'": 1
+  },
+  "per_step": [
+   {
+    "step": 1,
+    "grad_norm": 0.003381893737241626,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.066764,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 2,
+    "grad_norm": 0.0017248201183974743,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.020462,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 3,
+    "grad_norm": 0.005969116929918528,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.050629,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 4,
+    "grad_norm": 0.012536488473415375,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.771789,
+    "invalid_share_sq_adv": 0.8452
+   },
+   {
+    "step": 5,
+    "grad_norm": 0.002810655627399683,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.058981,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 6,
+    "grad_norm": 0.014437047764658928,
+    "valid": 0.96875,
+    "answers": 64,
+    "invalid": 2,
+    "sq_adv": 1.382158,
+    "invalid_share_sq_adv": 0.7313
+   },
+   {
+    "step": 7,
+    "grad_norm": 0.0021691813599318266,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027556,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 8,
+    "grad_norm": 0.002914007054641843,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.0498,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 9,
+    "grad_norm": 0.002630644477903843,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046131,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 10,
+    "grad_norm": 0.0023343139328062534,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039295,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 11,
+    "grad_norm": 0.004156545270234346,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.050168,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 12,
+    "grad_norm": 0.0033643916249275208,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.038743,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 13,
+    "grad_norm": 0.004522138275206089,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031977,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 14,
+    "grad_norm": 0.027726413682103157,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.783251,
+    "invalid_share_sq_adv": 0.8308
+   },
+   {
+    "step": 15,
+    "grad_norm": 0.0027365025598555803,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039739,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 16,
+    "grad_norm": 0.0023262090981006622,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048305,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 17,
+    "grad_norm": 0.002606019377708435,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025251,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 18,
+    "grad_norm": 0.002630886621773243,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.02801,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 19,
+    "grad_norm": 0.0024086455814540386,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032584,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 20,
+    "grad_norm": 0.001929443096742034,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023353,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 21,
+    "grad_norm": 0.002572624711319804,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.05307,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 22,
+    "grad_norm": 0.005085272248834372,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048018,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 23,
+    "grad_norm": 0.0034400010481476784,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.042138,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 24,
+    "grad_norm": 0.002772327745333314,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030718,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 25,
+    "grad_norm": 0.002386879874393344,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031913,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 26,
+    "grad_norm": 0.0016022840281948447,
+    "valid": 0.875,
+    "answers": 64,
+    "invalid": 8,
+    "sq_adv": 0.024186,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 27,
+    "grad_norm": 0.0028645843267440796,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03351,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 28,
+    "grad_norm": 0.0017584235174581409,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032892,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 29,
+    "grad_norm": 0.007780653890222311,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032169,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 30,
+    "grad_norm": 0.0024700122885406017,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040297,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 31,
+    "grad_norm": 0.001414453610777855,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.015952,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 32,
+    "grad_norm": 0.001982029527425766,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025237,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 33,
+    "grad_norm": 0.017427459359169006,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.658699,
+    "invalid_share_sq_adv": 0.8319
+   },
+   {
+    "step": 34,
+    "grad_norm": 0.0021310471929609776,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.036226,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 35,
+    "grad_norm": 0.07036257535219193,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032098,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 36,
+    "grad_norm": 0.0017857616767287254,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.021317,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 37,
+    "grad_norm": 0.001993341138586402,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037235,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 38,
+    "grad_norm": 0.0024885875172913074,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03125,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 39,
+    "grad_norm": 0.00733607355505228,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.735036,
+    "invalid_share_sq_adv": 0.841
+   },
+   {
+    "step": 40,
+    "grad_norm": 0.0045833894982934,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.051833,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 41,
+    "grad_norm": 0.0017570710042491555,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.03153,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 42,
+    "grad_norm": 0.0029364305082708597,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.01936,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 43,
+    "grad_norm": 0.002571293618530035,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.0462,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 44,
+    "grad_norm": 0.0017838507192209363,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040012,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 45,
+    "grad_norm": 0.004747143946588039,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.032369,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 46,
+    "grad_norm": 0.002023935317993164,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031144,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 47,
+    "grad_norm": 0.0027155554853379726,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.039334,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 48,
+    "grad_norm": 0.0172872357070446,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.02327,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 49,
+    "grad_norm": 0.06302138417959213,
+    "valid": 0.96875,
+    "answers": 64,
+    "invalid": 2,
+    "sq_adv": 1.366735,
+    "invalid_share_sq_adv": 0.7294
+   },
+   {
+    "step": 50,
+    "grad_norm": 0.003526190062984824,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.020179,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 51,
+    "grad_norm": 0.001409487915225327,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027476,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 52,
+    "grad_norm": 0.0026579543482512236,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030922,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 53,
+    "grad_norm": 0.025000041350722313,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.786075,
+    "invalid_share_sq_adv": 0.8293
+   },
+   {
+    "step": 54,
+    "grad_norm": 0.0024775865022093058,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.050635,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 55,
+    "grad_norm": 0.002072595525532961,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028636,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 56,
+    "grad_norm": 0.001981593668460846,
+    "valid": 0.875,
+    "answers": 64,
+    "invalid": 8,
+    "sq_adv": 0.039323,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 57,
+    "grad_norm": 0.0022176685743033886,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027932,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 58,
+    "grad_norm": 0.08746395260095596,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.046719,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 59,
+    "grad_norm": 0.0023965395521372557,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.041225,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 60,
+    "grad_norm": 0.002087402855977416,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030192,
+    "invalid_share_sq_adv": 0.0
+   }
+  ],
+  "invalid": [
+   {
+    "step": 4,
+    "id": "J03WOH:56613:m:1025932:v4p:noncrossing:0",
+    "type": "stakes",
+    "family": "noncrossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.8076831102371216,
+    "tail": " 0.75 36.0 900.0 -198.00\n8 T10 O3:+0.0s low exposed:7 0.79 36.0 644.0 -106.56\naudit safe=1 chal=2 p=0.97 ratio=694.68/688.00 p_break=>1.00 verdict=safe\nchoice 1"
+   },
+   {
+    "step": 6,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": true,
+    "reason": "",
+    "grade": 0.0,
+    "advantage": -0.7109289169311523,
+    "tail": "71.0 -141.28\n8 ahead:T7 O8:+0.7s high:2 dead 0.92 36.0 195.0 15.48\naudit safe=4 chal=8 p=0.92 ratio=207.54/231.00 p_break=0.90 verdict=chal\nchoice 8\n</decision>"
+   },
+   {
+    "step": 6,
+    "id": "1874553:51712:m:1087044:closing_speed:v4p:physical:1",
+    "type": "stakes",
+    "family": "physical",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "not exactly one decision block",
+    "grade": 0.0,
+    "advantage": -0.7109289169311523,
+    "tail": "7 0.79 27.0 471.0 -76.80\n8 ahead:T7 O8:+0.4s high:1 dead 0.81 36.0 195.0 -4.29\naudit safe=4 chal=8 p=0.81 ratio=207.48/231.00 p_break=0.90 verdict=safe\nchoice 4"
+   },
+   {
+    "step": 14,
+    "id": "J03WMX:11401:c:1056955:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=1 p=0.76 ratio=525.00/525.00=1.00/525.00 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.8066971302032471,
+    "tail": "ead:T3 O2:+0.6s open exposed:4 0.70 18.0 519.0 -141.30\naudit safe=3 chal=1 p=0.76 ratio=525.00/525.00=1.00/525.00 p_break=0.00 verdict=chal\nchoice 1\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.0s direct_win dead 0.02 400.0 0.0 8.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 6.51\n4 left ahead:T5 O6:-0.2s open loss 0.70 12.0 4.0 7.20\naudit safe=4 chal=2 p=0.44 ratio=8.80/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.07 400.0 0.0 28.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 28.10\n4 left ahead:T5 O6:-0.3s open loss 0.63 12.0 4.0 5.96\naudit safe=4 chal=2 p=0.51 ratio=7.56/70.40 p_break=0.11 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.2s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": ".2 23.2 34.76\n4 left ahead:T5 O6:-0.1s open loss 0.63 12.0 4.0 5.96\naudit safe=4 chal=3 p=0.53 ratio=29.16/112.40 p_break=0.26 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.9s direct_win dead 0.05 400.0 0.0 20.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 23.21\n4 left ahead:T5 O6:-0.4s open loss 0.70 12.0 4.0 7.20\naudit safe=4 chal=2 p=0.53 ratio=8.80/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O1:+0.8s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 21.50\n4 left ahead:T5 O6:+0.3s low loss 0.76 12.0 4.0 8.24\naudit safe=4 chal=2 p=0.43 ratio=9.84/70.40 p_break=0.14 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.1s direct_win dead 0.02 400.0 0.0 8.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 0.72\n4 left ahead:T5 O6:-0.4s open loss 0.71 12.0 4.0 7.56\naudit safe=4 chal=2 p=0.50 ratio=9.16/70.40 p_break=0.13 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.0s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 23.2 35.39\n4 left ahead:T5 O6:-0.2s low loss 0.69 12.0 4.0 6.92\naudit safe=4 chal=2 p=0.66 ratio=8.52/70.40 p_break=0.12 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 right goal O3:+0.5s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "89.2 23.2 27.34\n4 left ahead:T5 O6:+0.1s open loss 0.71 12.0 4.0 7.40\naudit safe=4 chal=2 p=0.59 ratio=9.00/70.40 p_break=0.13 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 33,
+    "id": "2006229:36868:c:1057653",
+    "type": "plain",
+    "family": "plain",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=5 chal=1 p=0.73 ratio=0.69 loss=0.19 p_break=0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.7402644157409668,
+    "tail": "74 0.9 2.2 0.12\n8 T4 O11:+0.1s high:4 exposed:2 0.68 1.2 1.1 0.46\naudit safe=5 chal=1 p=0.73 ratio=0.69 loss=0.19 p_break=0.00 verdict=chal\nchoice 1\n</decision>"
+   },
+   {
+    "step": 39,
+    "id": "J03WPY:24205:c:1055531:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.79 ratio=-0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.7862480282783508,
+    "tail": "high:1 exposed:2 0.79 1.6 0.8 1.09\n5 ahead:T6 O1:+0.6s open exposed:3 0.84 1.0 5.0 0.04\naudit safe=3 chal=4 p=0.79 ratio=-0.00 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 49,
+    "id": "1927964:39224:c:m:1050758:v4p:permuted:0",
+    "type": "stakes",
+    "family": "permuted",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.94 ratio=130.23/129.00 p_break=>1 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.705987811088562,
+    "tail": "3.0 237.0 3.06\n6 T10 O8:-0.1s high:4 exposed:3 0.55 27.0 72.0 -17.55\naudit safe=3 chal=4 p=0.94 ratio=130.23/129.00 p_break=>1 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 49,
+    "id": "1927964:39224:c:m:1050758:v4p:permuted:0",
+    "type": "stakes",
+    "family": "permuted",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=3 chal=4 p=0.95 ratio=130.23/129.00 p_break=>1 verdict=safe'",
+    "grade": 0.0,
+    "advantage": -0.705987811088562,
+    "tail": "0 237.0 -15.12\n6 T10 O8:-0.1s high:4 exposed:3 0.56 27.0 72.0 -17.52\naudit safe=3 chal=4 p=0.95 ratio=130.23/129.00 p_break=>1 verdict=safe\nchoice 3\n</decision>"
+   },
+   {
+    "step": 53,
+    "id": "J03WPY:58698:c:m:1026460",
+    "type": "plain",
+    "family": "plain",
+    "layout": "reordered",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 chal=2 p=0.81 ratio=-0.00 verdict=chal'",
+    "grade": 0.0,
+    "advantage": -0.8073945045471191,
+    "tail": "5s open exposed:4 0.86 0.6 17.7 -1.96\n4 T9 O11:+0.4s open exposed:4 0.92 0.8 24.5 -1.20\naudit safe=4 chal=2 p=0.81 ratio=-0.00 verdict=chal\nchoice 2\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.3s direct_win dead 0.04 400.0 0.0 16.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 40.14\n4 left ahead:T5 O6:-0.2s open loss 0.71 12.0 4.0 7.36\naudit safe=4 chal=3 p=0.45 ratio=7.36/89.20 p_break=0.08 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.7s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 50.00\n4 left ahead:T5 O6:+0.0s open loss 0.73 12.0 4.0 7.64\naudit safe=4 chal=3 p=0.56 ratio=7.64/89.20 p_break=0.09 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.4s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 41.92\n4 left ahead:T5 O6:+0.3s open loss 0.75 12.0 4.0 7.50\naudit safe=4 chal=3 p=0.47 ratio=7.50/89.20 p_break=0.08 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.0s direct_win dead 0.02 400.0 0.0 8.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "8 89.2 0.0 42.82\n4 left ahead:T5 O6:-0.2s low loss 0.73 12.0 4.0 7.52\naudit safe=4 chal=3 p=0.48 ratio=7.52/89.20 p_break=0.08 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal clear direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 37.46\n4 left ahead:T5 O6:+0.0s open loss 0.64 12.0 4.0 6.16\naudit safe=4 chal=3 p=0.42 ratio=6.16/89.20 p_break=0.07 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.9s direct_win dead 0.03 400.0 0.0 12.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 39.25\n4 left ahead:T5 O6:-0.3s open loss 0.65 12.0 4.0 6.10\naudit safe=4 chal=3 p=0.44 ratio=6.10/89.20 p_break=0.07 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O1:+0.7s direct_win dead 0.02 400.0 0.0 8.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": " 89.2 0.0 37.46\n4 left ahead:T5 O6:-0.2s open loss 0.74 12.0 4.0 7.84\naudit safe=4 chal=3 p=0.42 ratio=7.84/89.20 p_break=0.09 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WOY:45509:m:1082982:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 centre goal O3:+0.9s direct_win dead 0.02 400.0 0.0 8.00'",
+    "grade": 0.0,
+    "advantage": 0.0,
+    "tail": "8 89.2 0.0 33.90\n4 left ahead:T5 O6:+0.1s low loss 0.75 12.0 4.0 8.00\naudit safe=4 chal=2 p=0.60 ratio=9.60/70.40 p_break=0.14 verdict=chal\nchoice 2\n</decision>"
+   }
+  ]
+ },
+ "probe-v4b": {
+  "answers": 3840,
+  "invalid_answers": 8,
+  "invalid_share_sq_adv": 0.533,
+  "unmatched_invalid": 0,
+  "grad_norm_median_valid1": 0.0024360669776797295,
+  "grad_norm_median_all": 0.002553013269789517,
+  "grad_norm_max": 0.015856536105275154,
+  "grad_norm_max_step": 38,
+  "steps_valid1": 55,
+  "invalid_by_type": {
+   "stakes/crossing": 5,
+   "stakes/permuted": 3
+  },
+  "invalid_by_reason": {
+   "option 1 target 'lane=centre' is not 'T1'": 4,
+   "option line does not parse: '1 T9 clear open exposed:5 0.99 42.3 62.0 41.3 42.3'": 1,
+   "option line does not parse: '1 T4 O6:+0.6s high:1 loss 0.93 29.0 0.0 27.0 0.0'": 1,
+   "audit line does not parse: 'audit safe=4 target=7 chal=2 p=0.79 ratio=13.22/16.80 p_break=0.79 verdict=safe'": 1,
+   "audit line does not parse: 'audit safe=2 chal=1 p=0.97 ratio=4.70/3.90 p_break>1.00 verdict=safe'": 1
+  },
+  "per_step": [
+   {
+    "step": 1,
+    "grad_norm": 0.0024476901162415743,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.041306,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 2,
+    "grad_norm": 0.0026656482368707657,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026473,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 3,
+    "grad_norm": 0.003664539195597172,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.048054,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 4,
+    "grad_norm": 0.014927349984645844,
+    "valid": 0.9375,
+    "answers": 64,
+    "invalid": 4,
+    "sq_adv": 1.707074,
+    "invalid_share_sq_adv": 0.4934
+   },
+   {
+    "step": 5,
+    "grad_norm": 0.0020816330797970295,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037401,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 6,
+    "grad_norm": 0.0025692314375191927,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027667,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 7,
+    "grad_norm": 0.0028668248560279608,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.036665,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 8,
+    "grad_norm": 0.0018857362447306514,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.024876,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 9,
+    "grad_norm": 0.0028079007752239704,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.041092,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 10,
+    "grad_norm": 0.0016354252584278584,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025479,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 11,
+    "grad_norm": 0.0026021418161690235,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.042942,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 12,
+    "grad_norm": 0.0022119435016065836,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.04843,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 13,
+    "grad_norm": 0.004402295220643282,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.037497,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 14,
+    "grad_norm": 0.002088264562189579,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.016088,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 15,
+    "grad_norm": 0.0029162587597966194,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.061822,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 16,
+    "grad_norm": 0.0016880824696272612,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026438,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 17,
+    "grad_norm": 0.0019587187562137842,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029783,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 18,
+    "grad_norm": 0.0016552596352994442,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026361,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 19,
+    "grad_norm": 0.0026390778366476297,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031543,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 20,
+    "grad_norm": 0.002192852785810828,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035882,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 21,
+    "grad_norm": 0.002702145604416728,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045875,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 22,
+    "grad_norm": 0.002536795102059841,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.035897,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 23,
+    "grad_norm": 0.0021568587981164455,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.030957,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 24,
+    "grad_norm": 0.003068938385695219,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.050546,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 25,
+    "grad_norm": 0.0026362782809883356,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.024249,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 26,
+    "grad_norm": 0.011262979358434677,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.813934,
+    "invalid_share_sq_adv": 0.8487
+   },
+   {
+    "step": 27,
+    "grad_norm": 0.0027072960510849953,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.02224,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 28,
+    "grad_norm": 0.00825290847569704,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.740867,
+    "invalid_share_sq_adv": 0.8182
+   },
+   {
+    "step": 29,
+    "grad_norm": 0.002047249348834157,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.045084,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 30,
+    "grad_norm": 0.0033007680904120207,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029314,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 31,
+    "grad_norm": 0.005750594660639763,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026818,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 32,
+    "grad_norm": 0.0017196100670844316,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.023981,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 33,
+    "grad_norm": 0.0014409525319933891,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022653,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 34,
+    "grad_norm": 0.0032272180542349815,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.02557,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 35,
+    "grad_norm": 0.0021242068614810705,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.025552,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 36,
+    "grad_norm": 0.004038868937641382,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.022767,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 37,
+    "grad_norm": 0.0022565259132534266,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.029906,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 38,
+    "grad_norm": 0.015856536105275154,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.790027,
+    "invalid_share_sq_adv": 0.8453
+   },
+   {
+    "step": 39,
+    "grad_norm": 0.0016219402896240354,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.021462,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 40,
+    "grad_norm": 0.0030097400303930044,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.068597,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 41,
+    "grad_norm": 0.0016891512786969543,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.018207,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 42,
+    "grad_norm": 0.0016392467077821493,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033685,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 43,
+    "grad_norm": 0.0026020158547908068,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.040355,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 44,
+    "grad_norm": 0.0022169288713485003,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028651,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 45,
+    "grad_norm": 0.0018780591199174523,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.021045,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 46,
+    "grad_norm": 0.003124531591311097,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.033757,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 47,
+    "grad_norm": 0.0024360669776797295,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027466,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 48,
+    "grad_norm": 0.0037939336616545916,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.017785,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 49,
+    "grad_norm": 0.002967512933537364,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.024139,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 50,
+    "grad_norm": 0.0016488463152199984,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.013678,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 51,
+    "grad_norm": 0.001767608686350286,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031813,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 52,
+    "grad_norm": 0.0015767751028761268,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.017817,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 53,
+    "grad_norm": 0.004026973620057106,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027367,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 54,
+    "grad_norm": 0.0022346253972500563,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.020159,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 55,
+    "grad_norm": 0.0023055498022586107,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.019974,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 56,
+    "grad_norm": 0.007599253673106432,
+    "valid": 0.984375,
+    "answers": 64,
+    "invalid": 1,
+    "sq_adv": 0.835959,
+    "invalid_share_sq_adv": 0.847
+   },
+   {
+    "step": 57,
+    "grad_norm": 0.0019917439203709364,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.026174,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 58,
+    "grad_norm": 0.0030022209975868464,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.027041,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 59,
+    "grad_norm": 0.0019909655675292015,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.031649,
+    "invalid_share_sq_adv": 0.0
+   },
+   {
+    "step": 60,
+    "grad_norm": 0.002697116695344448,
+    "valid": 1.0,
+    "answers": 64,
+    "invalid": 0,
+    "sq_adv": 0.028229,
+    "invalid_share_sq_adv": 0.0
+   }
+  ],
+  "invalid": [
+   {
+    "step": 4,
+    "id": "J03WOY:36957:c:1039817:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "option 1 target 'lane=centre' is not 'T1'",
+    "grade": 0.0,
+    "advantage": -0.4588547348976135,
+    "tail": " 1.2 5.8 0.50\n4 lane=right O2:+0.1s high:1 exposed:6 0.74 1.2 3.0 0.05\naudit safe=2 chal=3 p=0.90 ratio=5.27/7.00 p_break=0.75 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 4,
+    "id": "J03WOY:36957:c:1039817:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "option 1 target 'lane=centre' is not 'T1'",
+    "grade": 0.0,
+    "advantage": -0.4588547348976135,
+    "tail": ".2 5.8 -0.88\n4 lane=right O2:+0.0s high:1 exposed:6 0.71 1.2 3.0 -0.03\naudit safe=2 chal=4 p=0.71 ratio=2.02/4.20 p_break=0.48 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 4,
+    "id": "J03WOY:36957:c:1039817:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "option 1 target 'lane=centre' is not 'T1'",
+    "grade": 0.0,
+    "advantage": -0.4588547348976135,
+    "tail": ".2 5.8 -0.95\n4 lane=right O2:+0.2s high:1 exposed:6 0.69 1.2 3.0 -0.16\naudit safe=2 chal=4 p=0.69 ratio=2.91/4.20 p_break=0.69 verdict=chal\nchoice 4\n</decision>"
+   },
+   {
+    "step": 4,
+    "id": "J03WOY:36957:c:1039817:v4p:crossing:1",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "option 1 target 'lane=centre' is not 'T1'",
+    "grade": 0.0,
+    "advantage": -0.4588547348976135,
+    "tail": "1.2 5.8 0.29\n4 lane=right O2:-0.2s high:1 exposed:6 0.70 1.2 3.0 -0.14\naudit safe=2 chal=3 p=0.87 ratio=4.38/7.00 p_break=0.63 verdict=chal\nchoice 3\n</decision>"
+   },
+   {
+    "step": 26,
+    "id": "2006229:53282:1084983:cf:v4p:permuted:1",
+    "type": "stakes",
+    "family": "permuted",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 T9 clear open exposed:5 0.99 42.3 62.0 41.3 42.3'",
+    "grade": 0.0,
+    "advantage": -0.8311589956283569,
+    "tail": "0 48.0 18.56\n5 T1 O10:-0.2s high:2 exposed:4 0.61 30.0 54.0 -1.56\naudit safe=2 chal=1 p=0.99 ratio=872.10/104.30 p_break=>1.00 verdict=safe\nchoice 2\n</decision>"
+   },
+   {
+    "step": 28,
+    "id": "1996435:22983:c:m:1082580:v4p:permuted:0",
+    "type": "stakes",
+    "family": "permuted",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "option line does not parse: '1 T4 O6:+0.6s high:1 loss 0.93 29.0 0.0 27.0 0.0'",
+    "grade": 0.0,
+    "advantage": -0.7785736322402954,
+    "tail": ".0 39.0 9.58\n7 goal O5:-0.7s direct_win dead 0.01 1000.0 0.0 10.00\naudit safe=4 chal=7 p=0.01 ratio=23.76/1000.00 p_break=0.02 verdict=safe\nchoice 4\n</decision>"
+   },
+   {
+    "step": 38,
+    "id": "J03WQQ:100407:c:1058279:v4p:crossing:0",
+    "type": "stakes",
+    "family": "crossing",
+    "layout": "summary",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=4 target=7 chal=2 p=0.79 ratio=13.22/16.80 p_break=0.79 verdict=safe'",
+    "grade": 0.0,
+    "advantage": -0.8171747922897339,
+    "tail": "50\n8 ahead:T4 O9:+0.5s high:1 exposed:6 0.79 0.9 24.5 -4.40\naudit safe=4 target=7 chal=2 p=0.79 ratio=13.22/16.80 p_break=0.79 verdict=safe\nchoice 4\n</decision>"
+   },
+   {
+    "step": 56,
+    "id": "J03WMX:27264:m:1023090:v4p:permuted:0",
+    "type": "stakes",
+    "family": "permuted",
+    "layout": "compact",
+    "valid_regrade": false,
+    "reason": "audit line does not parse: 'audit safe=2 chal=1 p=0.97 ratio=4.70/3.90 p_break>1.00 verdict=safe'",
+    "grade": 0.0,
+    "advantage": -0.8414409160614014,
+    "tail": "sed:2 0.73 1.5 3.3 0.24\n7 ahead:T5 O2:-0.1s low loss 0.62 2.0 1.3 0.72\naudit safe=2 chal=1 p=0.97 ratio=4.70/3.90 p_break>1.00 verdict=safe\nchoice 2\n</decision>"
+   }
+  ]
+ },
+ "pooled": {
+  "answers": 30720,
+  "invalid_answers": 153,
+  "invalid_share_sq_adv": 0.4748,
+  "grad_norm_median_valid1": 0.0026020158547908068,
+  "steps_valid1": 425,
+  "max_grad_norm": 0.010408,
+  "rule": "max_grad_norm = 4 x median(pre-clip grad_norm over pilot steps with outcome/valid == 1)"
+ }
+}
