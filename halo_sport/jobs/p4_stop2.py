@@ -65,7 +65,7 @@ def two_level(per_seed: list[dict[str, list[float]]], draws: int = 10000) -> dic
     lo, hi = np.percentile(bs, [2.5, 97.5])
     signs = [np.concatenate(s).mean() for s in seeds]
     return {"delta": round(point, 4), "lo": round(float(lo), 4), "hi": round(float(hi), 4),
-            "per_seed": [round(float(x), 4) for x in signs], "sign_p": round(0.5 ** len(signs), 4)
+            "per_seed": [round(float(x), 4) for x in signs], "sign_p": round(min(1.0, 2 * 0.5 ** len(signs)), 4)
             if all(x > 0 for x in signs) or all(x < 0 for x in signs) else 1.0}  # fmt: skip
 
 

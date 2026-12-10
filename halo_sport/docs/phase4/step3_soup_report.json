@@ -1,0 +1,13 @@
+{
+ "modules": 115,
+ "max_rel_err": 3.759623785498293e-08,
+ "global_rel_err": 3.736528167634152e-08,
+ "tol": 1e-05,
+ "ok": true,
+ "inputs": [
+  "/Users/admin/Projects/white/data/phase4/step3/soup/full101/checkpoint-60",
+  "/Users/admin/Projects/white/data/phase4/step3/soup/full202/checkpoint-60",
+  "/Users/admin/Projects/white/data/phase4/step3/soup/full303/checkpoint-60"
+ ],
+ "rank": 192
+}

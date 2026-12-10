@@ -1,0 +1,74 @@
+{
+ "v5g": {
+  "answers": 600,
+  "echo_any_line": 598,
+  "unreadable": 224,
+  "readable_coverage": 0.627,
+  "top1_all": 0.87,
+  "top1_readable": 0.894
+ },
+ "f101": {
+  "answers": 600,
+  "echo_any_line": 599,
+  "unreadable": 240,
+  "readable_coverage": 0.6,
+  "top1_all": 0.872,
+  "top1_readable": 0.906
+ },
+ "c101": {
+  "answers": 600,
+  "echo_any_line": 596,
+  "unreadable": 216,
+  "readable_coverage": 0.64,
+  "top1_all": 0.883,
+  "top1_readable": 0.893
+ },
+ "soup": {
+  "answers": 600,
+  "echo_any_line": 599,
+  "unreadable": 232,
+  "readable_coverage": 0.613,
+  "top1_all": 0.872,
+  "top1_readable": 0.897
+ },
+ "f202": {
+  "answers": 600,
+  "echo_any_line": 597,
+  "unreadable": 202,
+  "readable_coverage": 0.663,
+  "top1_all": 0.903,
+  "top1_readable": 0.915
+ },
+ "c202": {
+  "answers": 600,
+  "echo_any_line": 597,
+  "unreadable": 243,
+  "readable_coverage": 0.595,
+  "top1_all": 0.853,
+  "top1_readable": 0.91
+ },
+ "f303": {
+  "answers": 600,
+  "echo_any_line": 600,
+  "unreadable": 259,
+  "readable_coverage": 0.568,
+  "top1_all": 0.848,
+  "top1_readable": 0.889
+ },
+ "c303": {
+  "answers": 600,
+  "echo_any_line": 599,
+  "unreadable": 290,
+  "readable_coverage": 0.517,
+  "top1_all": 0.848,
+  "top1_readable": 0.91
+ },
+ "na101": {
+  "answers": 600,
+  "echo_any_line": 599,
+  "unreadable": 198,
+  "readable_coverage": 0.67,
+  "top1_all": 0.9,
+  "top1_readable": 0.903
+ }
+}
