@@ -94,4 +94,4 @@ for X in $ARMS; do
   )
   [ "$A" = parent ] || rm -rf $R/m-$A $R/grpo-$A $R/alt-$A
 done
-echo "EVAL done $(date +%T)"; ls -R $O | head -80
+echo "EVAL done $(date +%T)"; { ls -R $O | head -80; } || true
