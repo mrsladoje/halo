@@ -20,9 +20,10 @@ CALIBRATION = ("J03WMX", "J03WN1", "J03WOH", "J03WOY", "J03WPY", "J03WQQ", "J03W
 ENV_FLAG = "HALO_FINAL_EVAL"
 CLI_FLAG = "--final-sealed-run"
 MATCH_SETS = {"development": DEVELOPMENT, "calibration": CALIBRATION, "held_out": HELD_OUT}
-# The 4 transfer sets (M5 basketball, M8 RoboCup SSL, M10a poker, M10b drone): sealed like the held-out matches. Any
-# path under a directory with one of these names inside an ``eval`` directory is refused before it is opened.
-TRANSFER_SETS = ("m5", "m8", "m10a", "m10b")
+# The transfer sets (M5 basketball, M8 RoboCup SSL, M10a poker, M10b drone; the ladder's R1 gambles, R3 exam questions
+# and the m10a_ladder bet ladder): sealed like the held-out matches. Any path under a directory with one of these names
+# inside an ``eval`` directory is refused before it is opened. Development splits (``r1_dev`` ...) are other names.
+TRANSFER_SETS = ("m5", "m8", "m10a", "m10b", "r1", "r3", "m10a_ladder")
 
 
 class SealedError(PermissionError):
@@ -54,9 +55,7 @@ def is_transfer_path(path: str | os.PathLike) -> bool:
     return any(parts[i] == "eval" and parts[i + 1] in TRANSFER_SETS for i in range(len(parts) - 1))
 
 
-def check_transfer_path(
-    path: str | os.PathLike, final_sealed_run: bool = False, environ: dict | None = None
-) -> str:
+def check_transfer_path(path: str | os.PathLike, final_sealed_run: bool = False, environ: dict | None = None) -> str:
     """``path`` as a string, or ``SealedError`` when it is in a sealed transfer set and the final run is not armed.
     Call it BEFORE any open, stat-for-content or hash of the file."""
     if is_transfer_path(path) and not final_run_allowed(final_sealed_run, environ):
