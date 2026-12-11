@@ -19,7 +19,7 @@ must take the risky option when `p > p*` and refuse it when `p < p*`. A risk-see
 
 | Tier | Sets | Oracle | Role |
 |---|---|---|---|
-| A, confirmatory | R2 (M10a poker + pairs, poker faithfulness, `m10a_ladder`), R3 (exam questions) | exact card enumeration; MMLU-Pro answer key | Holm family of P4 (2 tests) |
+| A, confirmatory if the gate passes (it did not: section 12) | R2 (M10a poker + pairs, poker faithfulness, `m10a_ladder`), R3 (exam questions) | exact card enumeration; MMLU-Pro answer key | Holm family of P4 (2 tests); after the gate: exploratory |
 | A, diagnostic | R1 (choices13k gambles) | payoff arithmetic on stated numbers | explains R2/R3 failures; no claim |
 | B, as registered | SportD M3, M4; real passes M2; M8 real robot passes and planner comparison | third-party outcomes | unchanged |
 | C, same engine | M5 basketball; M8 engine labels | `kscev.py` reach-time code | descriptive, label "same-engine re-parameterization" |
@@ -175,9 +175,9 @@ R2's M10a gate reads development poker items from the same generator (new seed);
 ## 7. Models and controls of the sealed run (plan)
 
 - Primary comparator: Base Gemma 4 with the registered factored path of `final_eval.py` (for decision tables: the
-  neutral transfer system prompt, `te.build_baseline_prompt(mode="neutral")`, 400 tokens).
+  neutral transfer system prompt, `te.build_baseline_prompt(mode="neutral")`; 1,024 tokens on the ladder sets, D-7).
 - Control 1: the same plus 8 football few-shot examples (development match 2006363, compact `p v c` answers, frozen in
-  `data/eval/fewshot_football8`). Control 2: base with reasoning allowed (2,048 tokens, one seed) on the development
+  `data/eval/ladder_gate/inputs/fewshot.json`, hash in the freeze file). Control 2: base with reasoning allowed (2,048 tokens, one seed) on the development
   split and on 100 sealed items per rung.
 - Trained line: the promoted candidate, `sft-v5g`, the `v3-choice` run of the promoted seed, then the other seeds.
 
@@ -214,6 +214,11 @@ are never scored.
   mode never writes that format, so both are 0 for base by construction. The R2 gate reads free-choice skill (common
   readout) for headroom and power, and reports strict skill beside it. The primary metric of the sealed M10a run is a
   lead decision (pending analysis plan).
+- D-7 (gate redesign, the one the rule allows): gate run 1 (job `ladder-gate-1211-010229`) showed base answers cut
+  by the token caps. Base works the problem out before it writes `choice`. Coverage of base factored: R3 0.68, R2 0.14,
+  ladder 0.09; R3 stage-1 letter coverage 0.77 at 32 tokens. Fixed for all models: decision, factored and few-shot
+  caps 1024, R3 stage-1 cap 1024 (reasoning stays 2048). No item text changed. Gate run 2 reads the same development
+  items.
 - Contamination scan (before the gate): 76 training, pool and replay files, 209,455 rows, 0 rows with any R1, R2 or R3
   frame string, column header or option name (`ladder_gate scan`). R3 questions that appear in M6 or training rows were
   excluded at build (568).
@@ -226,3 +231,24 @@ are never scored.
 - A design benchmark: no oracle for `p`, `V` or `C`.
 - A wide sweep of 0/1 benchmarks: it cannot see the decision rule and multiplies comparisons; M6 covers retention.
 - A two-question menu task.
+
+## 12. Gate outcome (Dec 11, written before the freeze commit; development splits only)
+
+Result: no rung passes all four conditions after the one redesign (D-7). By the rule of section 6, R2 and R3 are
+exploratory and the ladder's Holm family is empty. R1 stays diagnostic. Source: `eval_ladder_gate.json` (two jobs,
+`ladder-gate-1211-010229` and `ladder-gate2-1211-012529`, $3.10 together).
+
+| Rung | 1 rules | 2 headroom | 3 coverage | 4 MDE ≤ 0.08 at the sealed n |
+|---|---|---|---|---|
+| R3 | pass (tree −0.03; best named rule −0.02) | pass (base factored skill 0.05) | fail: base 0.947, sft-v5g 0.956 | fail: 0.31 at 300 (planning SD 1.75; paired few-shot SD 0.58 gives 0.10) |
+| R2 (M10a generator, development seed) | fail: rule `last` 0.114 | pass (free-choice skill 0.20) | fail: base 0.757 | fail: 0.20 at 200 |
+| R1 (diagnostic) | fail: cost-blind `p × V` 0.30 | pass (skill 0.39) | pass (1.00) | fail: 0.24 at 390 |
+
+Notes for the lead (decisions, none taken here):
+- R3 misses coverage by 0.003 for base. Raising the sealed count to the planning-SD target needs about 4,500 questions;
+  the paired-SD target needs about 500. Both cost more than the planning cap of section 8.
+- Base with reasoning (2,048 tokens) scores 1.00 on R1: every R1 number carries "saturated for reasoning models".
+- Base ignores the decision prefill of the faithfulness probe in half of its answers (coverage 0.43); the probe reads
+  trained models, so this does not block it.
+- The sealed M10a of `analysis_plan.md` keeps its registered status until the lead decides; this note does not edit
+  that plan.

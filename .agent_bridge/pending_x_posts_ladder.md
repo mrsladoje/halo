@@ -26,3 +26,8 @@ Placeholders in [brackets] are filled from real files only.
 
 - Every mention of drones and drone routing (hook A, hooks B and C, post 1 tweet 1, post 3 tweet 1).
 - "Basketball: skill is not above base" (post 1 tweet 3).
+
+## Gate outcome (Dec 11)
+
+No ladder rung passed the blind gate. A post may cite a ladder number only with the word "exploratory" in the
+same tweet, unless the lead amends the gate before unblinding.

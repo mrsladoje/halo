@@ -19,6 +19,14 @@ moves after a sealed score is known.
   rests on them.
 - Statistics unchanged: paired bootstrap over items, B = 2,000, seeds 42/43/44 averaged per item first.
 
+## Gate outcome (Dec 11, before the freeze; development splits only)
+
+The blind gate ran twice (one redesign: token caps). No rung passed all four conditions (design note section 12).
+By the rule above, R2 and R3 are exploratory and the P4 ladder family has no confirmatory test unless the lead
+amends the gate before unblinding. Options for the lead, each to be decided before any sealed score: (a) accept
+exploratory status; (b) use the paired few-shot SD for power and raise R3 to about 500 sealed questions; (c) keep
+M10a confirmatory under its original registration and treat only the ladder additions as exploratory.
+
 ## M10b retirement (dated note)
 
 M10b (drone hazard routing) was retired on Dec 11, 2026, before unblinding. No model was scored on it. It was retired

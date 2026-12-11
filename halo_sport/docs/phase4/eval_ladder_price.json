@@ -1,0 +1,213 @@
+{
+ "assumptions": {
+  "price_per_hour": 5.0,
+  "setup_and_merge_s": 300.0,
+  "sealed_prompts": {
+   "r1": 590,
+   "r2": 200,
+   "prefix": 1000,
+   "ladder": 360,
+   "r3_s1": 300,
+   "r3_s2_shared": 1500,
+   "r3_s2_own": 1500
+  },
+  "seeds": 3
+ },
+ "base": {
+  "sets": {
+   "r3_s1.plain": {
+    "dev_completions": 100,
+    "mean_tokens": 158.8,
+    "tok_per_s": 933.9,
+    "sealed_completions": 300,
+    "seconds": 51.0,
+    "dollars": 0.071
+   },
+   "r3_s2_shared.factored": {
+    "dev_completions": 1500,
+    "mean_tokens": 322.1,
+    "tok_per_s": 4494.7,
+    "sealed_completions": 4500,
+    "seconds": 322.4,
+    "dollars": 0.448
+   },
+   "r1.factored": {
+    "dev_completions": 420,
+    "mean_tokens": 53.7,
+    "tok_per_s": 4394.5,
+    "sealed_completions": 1770,
+    "seconds": 21.6,
+    "dollars": 0.03
+   },
+   "r2.factored": {
+    "dev_completions": 300,
+    "mean_tokens": 734.9,
+    "tok_per_s": 4931.9,
+    "sealed_completions": 600,
+    "seconds": 89.4,
+    "dollars": 0.124
+   },
+   "ladder.factored": {
+    "dev_completions": 360,
+    "mean_tokens": 657.2,
+    "tok_per_s": 5363.6,
+    "sealed_completions": 1080,
+    "seconds": 132.3,
+    "dollars": 0.184
+   },
+   "r3_s2_shared.few_shot": {
+    "dev_completions": 500,
+    "mean_tokens": 374.4,
+    "tok_per_s": 4128.8,
+    "sealed_completions": 4500,
+    "seconds": 408.1,
+    "dollars": 0.567
+   },
+   "r1.few_shot": {
+    "dev_completions": 140,
+    "mean_tokens": 46.5,
+    "tok_per_s": 3716.6,
+    "sealed_completions": 1770,
+    "seconds": 22.1,
+    "dollars": 0.031
+   },
+   "r2.few_shot": {
+    "dev_completions": 100,
+    "mean_tokens": 307.8,
+    "tok_per_s": 2192.2,
+    "sealed_completions": 600,
+    "seconds": 84.2,
+    "dollars": 0.117
+   },
+   "ladder.few_shot": {
+    "dev_completions": 120,
+    "mean_tokens": 426.8,
+    "tok_per_s": 3270.8,
+    "sealed_completions": 1080,
+    "seconds": 140.9,
+    "dollars": 0.196
+   },
+   "r3_s2_shared.reasoning": {
+    "dev_completions": 500,
+    "mean_tokens": 651.1,
+    "tok_per_s": 5214.0,
+    "sealed_completions": 1500,
+    "seconds": 187.3,
+    "dollars": 0.26
+   },
+   "r1.reasoning": {
+    "dev_completions": 140,
+    "mean_tokens": 395.7,
+    "tok_per_s": 6048.0,
+    "sealed_completions": 590,
+    "seconds": 38.6,
+    "dollars": 0.054
+   },
+   "r2.reasoning": {
+    "dev_completions": 100,
+    "mean_tokens": 1196.1,
+    "tok_per_s": 4294.8,
+    "sealed_completions": 200,
+    "seconds": 55.7,
+    "dollars": 0.077
+   },
+   "ladder.reasoning": {
+    "dev_completions": 120,
+    "mean_tokens": 1110.4,
+    "tok_per_s": 4780.9,
+    "sealed_completions": 360,
+    "seconds": 83.6,
+    "dollars": 0.116
+   },
+   "prefix.decision": {
+    "dev_completions": 600,
+    "mean_tokens": 21.5,
+    "tok_per_s": 2716.8,
+    "sealed_completions": 3000,
+    "seconds": 23.8,
+    "dollars": 0.033
+   }
+  },
+  "server_start_s": 250.0,
+  "dollars_total": 3.071
+ },
+ "sft": {
+  "sets": {
+   "r3_s1.plain": {
+    "dev_completions": 100,
+    "mean_tokens": 165.1,
+    "tok_per_s": 1682.5,
+    "sealed_completions": 300,
+    "seconds": 29.4,
+    "dollars": 0.041
+   },
+   "r3_s2_shared.decision": {
+    "dev_completions": 1500,
+    "mean_tokens": 191.2,
+    "tok_per_s": 3964.7,
+    "sealed_completions": 4500,
+    "seconds": 217.0,
+    "dollars": 0.301
+   },
+   "r3_s2_own.decision": {
+    "dev_completions": 1500,
+    "mean_tokens": 197.0,
+    "tok_per_s": 4931.3,
+    "sealed_completions": 4500,
+    "seconds": 179.7,
+    "dollars": 0.25
+   },
+   "r1.decision": {
+    "dev_completions": 420,
+    "mean_tokens": 108.5,
+    "tok_per_s": 6409.3,
+    "sealed_completions": 1770,
+    "seconds": 30.0,
+    "dollars": 0.042
+   },
+   "r2.decision": {
+    "dev_completions": 300,
+    "mean_tokens": 150.7,
+    "tok_per_s": 5559.5,
+    "sealed_completions": 600,
+    "seconds": 16.3,
+    "dollars": 0.023
+   },
+   "prefix.decision": {
+    "dev_completions": 600,
+    "mean_tokens": 15.9,
+    "tok_per_s": 4143.9,
+    "sealed_completions": 3000,
+    "seconds": 11.5,
+    "dollars": 0.016
+   },
+   "ladder.decision": {
+    "dev_completions": 360,
+    "mean_tokens": 110.8,
+    "tok_per_s": 8506.4,
+    "sealed_completions": 1080,
+    "seconds": 14.1,
+    "dollars": 0.02
+   }
+  },
+  "server_start_s": 150.0,
+  "dollars_total": 1.317
+ },
+ "plan": {
+  "rows_usd": {
+   "base (factored x3, few-shot, reasoning on full sealed sets, prefix)": 3.07,
+   "sft-v5g": 1.32,
+   "v3-choice promoted seed": 1.32,
+   "v3-choice other 2 seeds": 2.63
+  },
+  "total_usd": 8.34,
+  "wall_clock_min": {
+   "base (factored x3, few-shot, reasoning on full sealed sets, prefix)": 36.9,
+   "sft-v5g": 15.8,
+   "v3-choice promoted seed": 15.8,
+   "v3-choice other 2 seeds": 31.6
+  },
+  "method": "per set: sealed completions x (dev wall time per completion at concurrency 128), plus server start and 300 s setup, at 5 USD per H200 hour; an upper bound (larger sets batch better)",
+  "r3_at_4545_questions_extra_usd": 27.42
+ }
+}

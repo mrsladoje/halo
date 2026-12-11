@@ -35,3 +35,6 @@ candidates in R3, shared prefixes in the faithfulness probe). Readout: the last 
 
 "The ladder's sealed-run price per model and set is measured by the blind gate job
 (`halo_sport/docs/phase4/eval_ladder_price.json`)."
+
+Gate outcome (Dec 11): no rung passed the blind gate after one redesign; every new ladder line in the PRD is
+"exploratory" unless the lead amends the gate before unblinding (design note section 12).
