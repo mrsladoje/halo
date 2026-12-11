@@ -364,7 +364,8 @@ def main(argv: list[str] | None = None) -> None:
 
             texts = {r["id"]: [r.get("text", "")] for r in map(json.loads, a.stage2.read_text().splitlines()) if r}
             res = ladder_score.r3_score(items, texts, weights(qs), levels=FRONTIER_LEVELS) | {
-                "stage1": ladder_score.stage1_accuracy(qs, {k: [v] for k, v in ans.items()}, weights(qs))}
+                "stage1": ladder_score.stage1_accuracy(qs, {k: [v] for k, v in ans.items()}, weights(qs))
+            }
             a.out.write_text(json.dumps(res, indent=1) + "\n")
     sys.stdout.write(f"{a.cmd}: wrote {a.out}\n")
 

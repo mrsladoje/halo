@@ -55,9 +55,7 @@ def is_transfer_path(path: str | os.PathLike) -> bool:
     return any(parts[i] == "eval" and parts[i + 1] in TRANSFER_SETS for i in range(len(parts) - 1))
 
 
-def check_transfer_path(
-    path: str | os.PathLike, final_sealed_run: bool = False, environ: dict | None = None
-) -> str:
+def check_transfer_path(path: str | os.PathLike, final_sealed_run: bool = False, environ: dict | None = None) -> str:
     """``path`` as a string, or ``SealedError`` when it is in a sealed transfer set and the final run is not armed.
     Call it BEFORE any open, stat-for-content or hash of the file."""
     if is_transfer_path(path) and not final_run_allowed(final_sealed_run, environ):

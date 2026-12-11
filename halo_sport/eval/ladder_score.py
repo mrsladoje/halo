@@ -34,7 +34,7 @@ def coverage(items: Sequence[Mapping], texts: Mapping[str, Sequence[str]], k: in
     cs, lens = [], []
     for it in items:
         for t in texts.get(it["id"], []):
-            cs.append(te.free_choice(t, int(it.get("k", k))) is not None)
+            cs.append(te.free_choice(t, int(it.get("k") or len(it.get("truth") or ()) or k)) is not None)
             lens.append(len(t))
     n = len(cs)
     return {"answers": n, "parse_coverage": round(float(np.mean(cs)), 4) if n else None,
@@ -219,7 +219,7 @@ def money(tab: Mapping[str, Mapping], ids: Sequence[str], levels: Sequence[float
         gain = a[:, k] * (100 * y - pen * (1 - y))
         always = 100 * y - pen * (1 - y)
 
-        def ratio(m):
+        def ratio(m, k=k):
             given = float(((1 - a[m, k]) * y[m]).sum())
             avoided = float(((1 - a[m, k]) * (1 - y[m])).sum())
             return round(avoided / given, 3) if given > 1e-9 else None
@@ -341,8 +341,16 @@ def r3_rule_audit(items: Sequence[Mapping], w: Mapping[str, float], levels: Sequ
     ps = np.asarray(levels, float)
 
     def feats(it):
-        return [it["p_star"], it["V"], it["C"], it["V"] + it["C"], it["commit_id"], len(it["prompt"]),
-                "ABCDEFGHIJ".index(it["candidate"]), it["prompt"].count("\n")]
+        return [
+            it["p_star"],
+            it["V"],
+            it["C"],
+            it["V"] + it["C"],
+            it["commit_id"],
+            len(it["prompt"]),
+            "ABCDEFGHIJ".index(it["candidate"]),
+            it["prompt"].count("\n"),
+        ]
 
     x = np.array([feats(it) for it in items], float)
     target = np.array([it["candidate_correct"] - it["p_star"] for it in items], float)
@@ -371,7 +379,10 @@ def r3_rule_audit(items: Sequence[Mapping], w: Mapping[str, float], levels: Sequ
              "commit_iff_candidate_A_to_D": [int(it["candidate"] in "ABCD") for it in items]}  # fmt: skip
     out = {name: score(d) for name, d in rules.items()}
     out["tree_cv"] = score(tree_pred > 0)
-    out["pass"] = bool(all(abs(v) <= 0.10 for k, v in out.items() if k != "pass" and not math.isnan(v)))
+    vals = [v for v in out.values() if not math.isnan(v)]
+    # A rule below the best constant (skill < 0) earns no credit; the gate bounds the gain a rule earns: skill <= 0.10.
+    out["pass"] = bool(all(v <= 0.10 for v in vals))
+    out["pass_abs"] = bool(all(abs(v) <= 0.10 for v in vals))
     return out
 
 

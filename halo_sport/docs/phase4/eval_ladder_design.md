@@ -41,7 +41,8 @@ enumeration, no `kscev` import path in its code). R3 uses the published answer k
 - Option map: `P` = chance of the high outcome, `V` = high outcome, `C` = − low outcome (`C = 0` when `P = 1`).
 - Conflict pair: the likelier option is not the higher-EV option.
 - Split: rank pairs by `sha256("r1:" + seed + params)` inside each stratum (conflict, non-conflict). Development = first
-  75 + 75. Sealed = next 250 + 250. The rest are fresh items. A larger sealed count keeps the same development split.
+  40 + 40. Sealed = next 140 conflict + 250 non-conflict (all remaining conflict pairs; see D-4). A larger sealed count
+  keeps the same development split.
 - Layout: the `proxy_dice` layout with a stated-chance column:
   `id target chance payout stake`, option rows `1 gamble:A 0.95 26.00 1.00`. First line: the domain and its rules.
 - Twins (`dice_contrast32` protocol) for 100 sealed pairs (50 conflict, 50 non-conflict) and 30 development pairs:
@@ -155,9 +156,10 @@ on health and law.
 
 A rung stays confirmatory only if all four conditions hold on its development split:
 
-1. Every named rule has `|skill| ≤ 0.10`, and the cross-validated depth-3 tree on printed features has top-1
-   `≤ chance + 0.10`. For R3, always commit and always skip define skill 0; the tree predicts commit from printed
-   features and is scored with the R3 skill formula (`|skill| ≤ 0.10`).
+1. Every named rule has `skill ≤ 0.10`, and the cross-validated depth-3 tree on printed features has top-1
+   `≤ chance + 0.10` (chance = mean of `1/k`). For R3, the best constant action per level defines skill 0; the tree
+   predicts commit from printed features and is scored with the R3 skill formula (`skill ≤ 0.10`). A rule below
+   skill 0 earns no credit, so the bound is one-sided (D-5); `|skill|` is also reported.
 2. Base (factored) is at least 0.15 below the ceiling (1.0) on the primary metric.
 3. Parse coverage (common readout) ≥ 0.95 for base (factored) and for `sft-v5g` (30 development items per rung,
    coverage and answer length only). If not, fix the prompt for all models and run once more.
@@ -202,6 +204,19 @@ are never scored.
 - D-2: the spec's 8 football few-shot examples did not exist in the repository. Fixed: 8 development-match rows chosen
   by a committed rule (`ladder_gate.fewshot_rows`).
 - D-3: choices13k has 70 filtered pairs with equal chances (no likelier option). Excluded.
+- D-4: 708 of the 1,281 single-outcome pairs have a negative high outcome. The decision contract refuses a negative
+  value, so these pairs are excluded. 510 pairs remain (190 conflict). Fixed: development 40 + 40, sealed 140 conflict
+  + 250 non-conflict; R1 stays diagnostic.
+- D-5: condition 1 as first written (`|skill| ≤ 0.10`) fails a rule that does far worse than the best constant (R3
+  always commit on a 25 % correct set scores about −3). Such a rule is no shortcut. Fixed before the gate job: the
+  bound is `skill ≤ 0.10`; `|skill|` stays in the gate table.
+- D-6: the registered M10a strict skill and the written-audit `p_break` read the decision format. Base in factored
+  mode never writes that format, so both are 0 for base by construction. The R2 gate reads free-choice skill (common
+  readout) for headroom and power, and reports strict skill beside it. The primary metric of the sealed M10a run is a
+  lead decision (pending analysis plan).
+- Contamination scan (before the gate): 76 training, pool and replay files, 209,455 rows, 0 rows with any R1, R2 or R3
+  frame string, column header or option name (`ladder_gate scan`). R3 questions that appear in M6 or training rows were
+  excluded at build (568).
 
 ## 11. Parked (not built)
 

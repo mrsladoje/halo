@@ -125,8 +125,16 @@ def main(argv: list[str] | None = None) -> None:
     ms = lc.write_set(a.out_root / "m10a_ladder", {"items.jsonl": sea},
                       common | {"set": "m10a_ladder", "seed": SEED, "spots": N_SEALED, "audit": audit(sea)},
                       a.rebuild)  # fmt: skip
-    sys.stdout.write(json.dumps({"m10a_ladder_dev": {k: md[k] for k in ("rows", "sha256", "audit")},
-                                 "m10a_ladder": {k: ms[k] for k in ("rows", "sha256")}}, indent=1) + "\n")
+    sys.stdout.write(
+        json.dumps(
+            {
+                "m10a_ladder_dev": {k: md[k] for k in ("rows", "sha256", "audit")},
+                "m10a_ladder": {k: ms[k] for k in ("rows", "sha256")},
+            },
+            indent=1,
+        )
+        + "\n"
+    )
 
 
 if __name__ == "__main__":

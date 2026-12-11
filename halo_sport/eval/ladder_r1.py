@@ -217,7 +217,10 @@ def audit(items: Sequence[Mapping]) -> dict:
     hb = {}
     for flag in (False, True):
         rates = [h["rate_best"] for it in pr for h in it["human"] if h["feedback"] is flag]
-        hb[f"feedback_{flag}"] = {"rows": len(rates), "mean_rate_best": round(float(np.mean(rates)), 4) if rates else None}
+        hb[f"feedback_{flag}"] = {
+            "rows": len(rates),
+            "mean_rate_best": round(float(np.mean(rates)), 4) if rates else None,
+        }
     out["human_best_rate"] = hb
     return out
 
@@ -243,10 +246,18 @@ def build(args) -> dict:
     if args.fresh_seed is not None:
         pool = parts["fresh"]
         fc = sorted((p for p in pool if p["conflict"]), key=lambda p: lc.rank("r1fresh", args.fresh_seed, p["rank"]))
-        fn = sorted((p for p in pool if not p["conflict"]), key=lambda p: lc.rank("r1fresh", args.fresh_seed, p["rank"]))
-        its = [pair_item(p, args.fresh_seed, "r1fresh") for p in fc[: args.n_sealed_conflict] + fn[: args.n_sealed_non]]
-        man = lc.write_set(Path(args.out_fresh), {"items.jsonl": its},
-                           common | {"set": "r1_fresh", "fresh_seed": args.fresh_seed, "pairs": len(its)}, args.rebuild)
+        fn = sorted(
+            (p for p in pool if not p["conflict"]), key=lambda p: lc.rank("r1fresh", args.fresh_seed, p["rank"])
+        )
+        its = [
+            pair_item(p, args.fresh_seed, "r1fresh") for p in fc[: args.n_sealed_conflict] + fn[: args.n_sealed_non]
+        ]
+        man = lc.write_set(
+            Path(args.out_fresh),
+            {"items.jsonl": its},
+            common | {"set": "r1_fresh", "fresh_seed": args.fresh_seed, "pairs": len(its)},
+            args.rebuild,
+        )
         return {"r1_fresh": man}
     res = {}
     for name, split, n_tw, prefix in (("r1_dev", "dev", N_TWIN_DEV, "r1dev"), ("r1", "sealed", N_TWIN_SEALED, "r1")):
@@ -265,7 +276,7 @@ def build(args) -> dict:
                 made[c] += 1
         files = {"items.jsonl": its, "twins.jsonl": tws}
         man = {"set": name, "pairs": len(its), "conflict": sum(it["conflict"] for it in its),
-               "twin_situations": dict((("conflict" if k else "non_conflict"), v) for k, v in made.items()),
+               "twin_situations": {("conflict" if k else "non_conflict"): v for k, v in made.items()},
                "twin_edits": dict(Counter(t["edit"] for t in tws if t["variant"] == "crossing")),
                "best_position": dict(Counter(it["best"] for it in its)), "audit": audit(its)}  # fmt: skip
         res[name] = lc.write_set(Path(args.out_root) / name, files, common | man, args.rebuild)
