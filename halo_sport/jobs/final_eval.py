@@ -54,24 +54,35 @@ SET_FILES = {
     "m3": "sportd/m3.jsonl",
     "m4": "sportd/m4.jsonl",
     "general": "general/items.jsonl",
-    # The 4 sealed transfer sets, re-rendered to the current contract by ``prepare-transfer`` INSIDE the final run
-    # (the path keeps the ``eval/<set>`` shape, so the seal applies to the prepared copy too).
+    # The 3 sealed transfer sets, re-rendered to the current contract by ``prepare-transfer`` INSIDE the final run
+    # (the path keeps the ``eval/<set>`` shape, so the seal applies to the prepared copy too). M10b (drones) is retired
+    # before unblinding (analysis_plan amendment, Dec 11): no set name, no prepare step and no path here reads it.
     "t_m5": "eval/m5/items_v4.jsonl",
     "t_m8": "eval/m8/items_v4.jsonl",
     "t_m10a": "eval/m10a/items_v4.jsonl",
-    "t_m10b": "eval/m10b/items_v4.jsonl",
+    # The paired counterfactual rows (M10a pairs, M5 offside twins), flattened to one item per side (``<k>:a``/``:b``).
+    "t_m5_pairs": "eval/m5/pairs_items_v4.jsonl",
+    "t_m10a_pairs": "eval/m10a/pairs_items_v4.jsonl",
 }
-TRANSFER = {"t_m5": "m5", "t_m8": "m8", "t_m10a": "m10a", "t_m10b": "m10b"}
-MODELS = {  # the rows of the final run (PRD §5.2, §6.4; Phase 3 plan Stage 3): name -> prompt mode
+TRANSFER = {"t_m5": "m5", "t_m8": "m8", "t_m10a": "m10a"}
+PAIRS = {"t_m5_pairs": ("m5", "offside_twins.jsonl"), "t_m10a_pairs": ("m10a", "counterfactual_pairs.jsonl")}
+RETIRED = ("m10b",)  # never prepared, opened or scored
+TRANSFER_CAP = 1024  # D-7: decision and factored caps of the sealed transfer items
+assert not set(TRANSFER.values()) & set(RETIRED) and not {v[0] for v in PAIRS.values()} & set(RETIRED)
+assert not any(f"/{r}/" in f for r in RETIRED for f in SET_FILES.values())
+MODELS = {  # the rows of the final run: name -> prompt mode. Phase 4 Step 3 rows (launch_final_eval.sh MODEL_TABLE).
     "base": "factored",
-    "sft": "decision",
-    "sft_v5": "decision",
-    "sft_v5b": "decision",
-    "sft_v5d": "decision",
-    "sft_v5d_ctrl": "decision",
-    "grpo_full": "decision",
-    "grpo_choice": "decision",
+    "sft-v5g": "decision",
+    "f101": "decision",
+    "f202": "decision",
+    "f303": "decision",
+    "c101": "decision",
+    "c202": "decision",
+    "c303": "decision",
+    "soup": "decision",
+    "na101": "decision",
 }
+P1_PAIRS = (("f101", "c101"), ("f202", "c202"), ("f303", "c303"))  # registered P1: v3-full-s vs v3-choice-s
 BEGIN, END = "FINAL_EVAL_{}_BEGIN", "FINAL_EVAL_{}_END"
 
 
@@ -92,7 +103,7 @@ def load_sets(inputs: Path, final_sealed_run: bool, only: Sequence[str] | None =
         if only and name not in only:
             continue
         path = inputs / rel
-        if name in TRANSFER:
+        if name in TRANSFER or name in PAIRS:
             if not only and not sealed.final_run_allowed(final_sealed_run):
                 continue  # a development run never touches a transfer path
             sealed.check_transfer_path(path, final_sealed_run)  # asked for: the seal before any stat or open
@@ -171,6 +182,9 @@ def score_raw(inputs: Path, raw: Path, mode: str, final_sealed_run: bool = False
     for name in TRANSFER:
         if name in sets and name in comps:
             out[name] = _guard(name, score_transfer, sets[name], comps[name], mode)
+    for name in PAIRS:
+        if name in sets and name in comps:
+            out[name] = _guard(name, score_pairs_set, sets[name], comps[name], mode)
     if "general" in sets and "general" in comps:
         from halo_sport.eval import general  # noqa: PLC0415
 
@@ -197,40 +211,96 @@ def score_transfer(rows: Sequence[Mapping], comps: Mapping, mode: str) -> dict:
         per_seed[seed] = {k: v for k, v in res.items() if k != "per_item"}
         per_seed[seed]["missing_completions"] = sum(r["id"] not in texts for r in rows)
         for rec in res["per_item"]:
-            d = per_item.setdefault(rec["id"], {"strict_skill": [], "lenient_skill": [], "free_choice": []})
+            d = per_item.setdefault(rec["id"], {"strict_skill": [], "lenient_skill": [], "free_choice": [],
+                                                "valid": [], "echo_stripped": [], "p_break_hit": []})  # fmt: skip
             d["strict_skill"].append(rec["strict_skill"])
             d["lenient_skill"].append(rec["lenient_skill"])
             d["free_choice"].append(rec["free_choice"])
-    heads = ("valid_rate", "strict_skill", "strict_top1", "lenient_top1", "free_choice_top1", "free_choice_skill",
+            d["valid"].append(float(rec["valid"]))
+            d["echo_stripped"].append(float(rec["echo_stripped"]))
+            if rec.get("p_break_hit") is not None:
+                d["p_break_hit"].append(float(rec["p_break_hit"]))
+    heads = ("valid_rate", "valid_rate_no_echo_rule", "echo_stripped_answers", "strict_skill", "strict_top1", "lenient_top1", "free_choice_top1", "free_choice_skill",
              "rule_following_rate", "nontrivial_brier_p", "p_break_pos_evs_acc_005")  # fmt: skip
     mean = {h: (sum(v[h] for v in per_seed.values() if v.get(h) is not None) / max(1, sum(v.get(h) is not None
             for v in per_seed.values()))) for h in heads}  # fmt: skip
-    skill = {k: {"skill": sum(v["strict_skill"]) / len(v["strict_skill"])} for k, v in per_item.items()}
+    from halo_sport.shortcut_rules import option_skill  # noqa: PLC0415
+
+    sk = {r["id"]: option_skill([t["ev"] for t in r["truth"]]) for r in rows}
+    skill = {k: {"skill": sum(v["strict_skill"]) / len(v["strict_skill"]),
+                 "free_choice_skill": sum(float(sk[k][c - 1]) if c else 0.0 for c in v["free_choice"]) / len(v["free_choice"]),
+                 "free_choice": v["free_choice"], "valid": sum(v["valid"]) / len(v["valid"]),
+                 "echo_stripped": sum(v["echo_stripped"]) / len(v["echo_stripped"]),
+                 "p_break_hit": (sum(v["p_break_hit"]) / len(v["p_break_hit"])) if v["p_break_hit"] else None}
+             for k, v in per_item.items()}  # fmt: skip
     return {"n_items": len(rows), "seeds": sorted(per_seed), "mean_over_seeds": mean, "per_seed": per_seed,
             "per_item": skill}  # fmt: skip
 
 
+def _transfer_item(r: Mapping, name: str, s: str) -> dict:
+    from halo_sport import transfer_eval as te  # noqa: PLC0415
+
+    sys_n, user_n = te.build_baseline_prompt(dict(r), mode="neutral")
+    return dict(r) | {"set": name, "transfer": s, "system_neutral": sys_n, "prompt_neutral": user_n,
+                      "max_tokens": TRANSFER_CAP, "max_tokens_factored": TRANSFER_CAP}  # fmt: skip
+
+
+def pair_sides(pair: Mapping) -> tuple[Mapping, Mapping]:
+    """The two rows of a counterfactual pair (``a``/``b``) or an offside twin (``offside``/``onside``)."""
+    return (pair["offside"], pair["onside"]) if "offside" in pair and "onside" in pair else (pair["a"], pair["b"])
+
+
 def prepare_transfer(inputs: Path, out: Path, final_sealed_run: bool) -> dict:
     """Inside the single final run only: load each sealed transfer set (seal, SHA-256, in-memory v4 re-render) and
-    write the items the sampler reads (``eval/<set>/items_v4.jsonl``) with the neutral base prompt beside them."""
+    write the items the sampler reads (``eval/<set>/items_v4.jsonl``) with the neutral base prompt beside them, and the
+    flattened pair items (``pairs_items_v4.jsonl``, id ``<k>:a`` / ``<k>:b``). Retired sets are never touched."""
     from halo_sport import transfer_eval as te  # noqa: PLC0415
 
     rep = {}
+    pair_of = {v[0]: (k, v[1]) for k, v in PAIRS.items()}
     for name, s in TRANSFER.items():
+        assert s not in RETIRED
         src = inputs / "eval" / s
         sealed.check_transfer_path(src, final_sealed_run)
         rows, man, extras = te.load_transfer_dataset(src, final_sealed_run=final_sealed_run)
-        items = []
-        for r in rows:
-            sys_n, user_n = te.build_baseline_prompt(r, mode="neutral")
-            items.append(r | {"set": name, "transfer": s, "system_neutral": sys_n, "prompt_neutral": user_n,
-                              "max_tokens": int(r.get("max_tokens", 360))})  # fmt: skip
+        items = [_transfer_item(r, name, s) for r in rows]
         _write(out / "eval" / s / "items_v4.jsonl", items)
         for k, v in extras.items():
             _write(out / "eval" / s / k.replace(".jsonl", "_v4.jsonl"), v)
         rep[name] = {"benchmark": man.get("benchmark"), "items": len(items), "source_sha256": man.get("sha256"),
                      "extras": {k: len(v) for k, v in extras.items()}}  # fmt: skip
+        if s in pair_of and pair_of[s][1] in extras:
+            pname, fname = pair_of[s]
+            flat = []
+            for k, pair in enumerate(extras[fname]):
+                for side, row in zip("ab", pair_sides(pair), strict=True):
+                    flat.append(_transfer_item(row, pname, s) | {"id": f"{k}:{side}", "pair_index": k, "side": side})
+            _write(out / "eval" / s / "pairs_items_v4.jsonl", flat)
+            rep[pname] = {"pairs": len(extras[fname]), "items": len(flat)}
     return rep
+
+
+def score_pairs_set(items: Sequence[Mapping], comps: Mapping, mode: str) -> dict:
+    """Counterfactual pairs per seed (``transfer_eval.score_counterfactual_pairs``, echoed-cell rule on); a missing
+    side is an empty answer. Means over seeds."""
+    from halo_sport import transfer_eval as te  # noqa: PLC0415
+
+    by_k: dict[int, dict[str, Mapping]] = {}
+    for it in items:
+        by_k.setdefault(int(it["pair_index"]), {})[it["side"]] = it
+    ks = sorted(by_k)
+    pairs = [{"a": by_k[k]["a"], "b": by_k[k]["b"]} for k in ks]
+    per_seed = {}
+    for seed, cs in sorted(comps.items()):
+        tx = {c["id"]: c.get("text", "") for c in cs}
+        per_seed[int(seed)] = te.score_counterfactual_pairs(
+            pairs, [tx.get(f"{k}:a", "") for k in ks], [tx.get(f"{k}:b", "") for k in ks],
+            allow_base_format=mode != "decision")  # fmt: skip
+    keys = ("both_correct_rate", "flip_accuracy", "invariance_rate", "delta_p_direction_acc",
+            "offside_carryover_error_rate")  # fmt: skip
+    mean = {k: (sum(v[k] for v in per_seed.values() if v.get(k) is not None) /
+                max(1, sum(v.get(k) is not None for v in per_seed.values()))) for k in keys}  # fmt: skip
+    return {"n_pairs": len(pairs), "mean_over_seeds": mean, "per_seed": per_seed}
 
 
 def brief(summary: Mapping) -> Mapping:

@@ -37,6 +37,7 @@ from halo_sport.reward import (
     audit_fields,
     best_index,
     engine_answer,
+    option_cells,
     option_targets,
     parse_answer,
     printed_estimate,
@@ -258,11 +259,14 @@ def parse_base_answer(
     text: str,
     truth: Sequence[OptionTruth],
     listed_ids: frozenset[str] = frozenset(),
+    *,
+    echo_cells: Sequence[Sequence[str]] | None = None,
 ) -> BaseParsedAnswer:
-    """Parse Halo ``<decision>`` completions strictly, falling back to compact ``p/v/c`` or choice-only parsing."""
+    """Parse Halo ``<decision>`` completions strictly (with the echoed-OPTIONS-cell rule when ``echo_cells`` is
+    given), falling back to compact ``p/v/c`` or choice-only parsing."""
     k = len(truth)
     try:
-        parsed = parse_answer(text, truth, listed_ids)
+        parsed = parse_answer(text, truth, listed_ids, echo_cells=echo_cells)
         return BaseParsedAnswer(
             source_format="halo",
             choice=parsed.choice,
@@ -365,6 +369,16 @@ def is_trivial_probability_option(domain: str, opt: OptionTruth) -> bool:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
+def row_echo_cells(row: dict, k: int) -> list[list[str]] | None:
+    """``option_cells`` of a row's prompt for the echoed-cell rule, or ``None`` when the table does not read back
+    with ``k`` options (the rule is then off for that row and the strict contract applies unchanged)."""
+    try:
+        cells = option_cells(str(row.get("prompt", "")))
+    except (ValueError, KeyError, IndexError):
+        return None
+    return cells if len(cells) == k else None
+
+
 def evaluate_predictions(
     rows: Sequence[dict],
     predictions: Sequence[str],
@@ -401,6 +415,8 @@ def evaluate_predictions(
     free_missing = 0
     p_break_abs_err_pos_evs: list[float] = []
     per_item_records: list[dict] = []
+    valid_no_echo: list[float] = []
+    echo_stripped = 0
 
     for row, pred in zip(rows, predictions, strict=True):
         domain = str(row.get("domain", ""))
@@ -410,8 +426,13 @@ def evaluate_predictions(
         sk = option_skill(evs)
         best = best_index(truth)
 
-        bd = score(pred, truth, listed)
-        parsed = parse_base_answer(pred, truth, listed)
+        n_pb = len(p_break_hits_pos_evs)
+        cells = row_echo_cells(row, len(truth))
+        bd = score(pred, truth, listed, echo_cells=cells)
+        bd_strict = score(pred, truth, listed)  # the old contract, no echo rule: valid_rate_no_echo_rule
+        valid_no_echo.append(float(bd_strict.valid))
+        echo_stripped += int(bd.valid and not bd_strict.valid)
+        parsed = parse_base_answer(pred, truth, listed, echo_cells=cells)
 
         # Strict skill: invalid completion scores 0.0 (random-choice baseline, Opus §4.5)
         if bd.valid and bd.choice is not None:
@@ -515,6 +536,9 @@ def evaluate_predictions(
                 "strict_skill": round(s_sk, 4),
                 "lenient_skill": round(l_sk, 4),
                 "valid": bd.valid,
+                "echo_stripped": bool(bd.valid and not bd_strict.valid),
+                # this item's primary p_break hit (EV_S > 0 items only; None elsewhere)
+                "p_break_hit": p_break_hits_pos_evs[-1] if len(p_break_hits_pos_evs) > n_pb else None,
                 "choice": parsed.choice,
                 "rule_following": rule_ok,
                 "audit_source": parsed.audit_source,
@@ -526,6 +550,8 @@ def evaluate_predictions(
     return {
         "n": n,
         "valid_rate": round(float(np.mean(valid_flags)), 4) if n else 0.0,
+        "valid_rate_no_echo_rule": round(float(np.mean(valid_no_echo)), 4) if n else 0.0,
+        "echo_stripped_answers": echo_stripped,
         "strict_skill": round(float(np.mean(strict_skills)), 4) if n else 0.0,
         "strict_top1": round(float(np.mean(strict_top1)), 4) if n else 0.0,
         "valid_only_skill": round(float(np.mean(valid_skills)), 4) if valid_skills else None,
@@ -649,8 +675,10 @@ def score_counterfactual_pairs(
 
         tr_a = [OptionTruth(**t) for t in row_a["truth"]]
         tr_b = [OptionTruth(**t) for t in row_b["truth"]]
-        pa = parse_base_answer(pa_txt, tr_a, frozenset(row_a.get("listed_ids", [])))
-        pb = parse_base_answer(pb_txt, tr_b, frozenset(row_b.get("listed_ids", [])))
+        pa = parse_base_answer(pa_txt, tr_a, frozenset(row_a.get("listed_ids", [])),
+                               echo_cells=row_echo_cells(row_a, len(tr_a)))  # fmt: skip
+        pb = parse_base_answer(pb_txt, tr_b, frozenset(row_b.get("listed_ids", [])),
+                               echo_cells=row_echo_cells(row_b, len(tr_b)))  # fmt: skip
 
         best_a = best_index(tr_a) + 1
         best_b = best_index(tr_b) + 1

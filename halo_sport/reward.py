@@ -123,6 +123,7 @@ class ParsedAnswer:
     audit: AuditFields
     choice: int
     text_before: str
+    echo_dropped: int = 0  # option lines accepted only after the echoed-OPTIONS-cell rule (``echo_cells``)
 
 
 @dataclass(frozen=True)
@@ -321,13 +322,39 @@ def _parse_audit(line: str, k: int) -> AuditFields:
     return AuditFields(safe, chal, p, p_break, match.group(7), p_star, num, den)
 
 
-def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[str] = frozenset()) -> ParsedAnswer:
+def _drop_echo(fields: Sequence[str], cells: Sequence[str]) -> list[str] | None:
+    """The 9 contract fields of an option line that carries ``n >= 1`` extra fields right after its target, when those
+    extra fields are, in order, printed cells of the SAME option's OPTIONS row (any column but ``id`` and ``target``);
+    else ``None``. Model-agnostic: it reads only the field count, one fixed position and the prompt's own cells."""
+    if len(fields) <= 9:
+        return None
+    extra = list(fields[2 : len(fields) - 7])
+    j = 0
+    for cell in cells:
+        if j < len(extra) and extra[j] == cell:
+            j += 1
+    if j != len(extra):
+        return None
+    return [*fields[:2], *fields[2 + len(extra) :]]
+
+
+def parse_answer(
+    text: str,
+    truth: Sequence[OptionTruth],
+    listed_ids: frozenset[str] = frozenset(),
+    *,
+    echo_cells: Sequence[Sequence[str]] | None = None,
+) -> ParsedAnswer:
     """Parse one completion against its ``K`` options; raise ``InvalidAnswer`` on any breach of the contract.
 
     ``listed_ids`` are the agent IDs the prompt lists; an agent obstacle naming any other ID is invalid, so an empty
     set accepts no agent ID at all (PRD §6.3: only listed agent IDs). Each option line echoes its option's ``target``
     word; where the key knows it (``truth[i].target`` not empty), any other word is invalid, so a line copied from
     another option is rejected.
+
+    ``echo_cells`` (transfer scoring only; ``option_cells`` of the prompt): an option line with extra fields after its
+    target is accepted when ``_drop_echo`` removes them; the other 9 fields then pass every unchanged check. ``None``
+    (the default: training reward, SFT checks) keeps the strict contract byte-identical.
     """
     if text.count(OPEN_TAG) != 1 or text.count(CLOSE_TAG) != 1:
         raise InvalidAnswer("not exactly one decision block")
@@ -349,8 +376,16 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
     if len(option_lines) != k:
         raise InvalidAnswer(f"{len(option_lines)} option lines for {k} options")
     by_id: dict[int, tuple[OptionEstimate, OptionTags]] = {}
+    echo_dropped = 0
     for line in option_lines:
         match = _OPTION_LINE.match(line)
+        if match is None and echo_cells is not None:
+            fields = line.split(" ")
+            if fields[0].isdigit() and len(fields[0]) <= _MAX_INT_DIGITS and 1 <= int(fields[0]) <= len(echo_cells):
+                kept = _drop_echo(fields, echo_cells[int(fields[0]) - 1])
+                if kept is not None:
+                    match = _OPTION_LINE.match(" ".join(kept))
+                    echo_dropped += match is not None
         if match is None:
             raise InvalidAnswer(f"option line does not parse: {line!r}")
         option_id = _id(match.group(1))
@@ -381,7 +416,9 @@ def parse_answer(text: str, truth: Sequence[OptionTruth], listed_ids: frozenset[
     if choice not in by_id:
         raise InvalidAnswer(f"choice {choice} is not a listed ID")
     ordered = [by_id[i] for i in range(1, k + 1)]
-    return ParsedAnswer(tuple(e for e, _ in ordered), tuple(t for _, t in ordered), audit, choice, before)
+    return ParsedAnswer(
+        tuple(e for e, _ in ordered), tuple(t for _, t in ordered), audit, choice, before, echo_dropped
+    )
 
 
 def option_targets(prompt: str) -> list[str]:
@@ -406,6 +443,33 @@ def option_targets(prompt: str) -> list[str]:
             if not fields or fields[0] != str(k) or not fields[1].startswith("target="):
                 break
             out.append(fields[1].removeprefix("target="))
+    if not out:
+        raise ValueError("the prompt lists no options")
+    return out
+
+
+def option_cells(prompt: str) -> list[list[str]]:
+    """The printed cells of every option's OPTIONS row except ``id`` and ``target``, in option order and column order
+    (the table ``option_targets`` reads; ``summary`` layout: the full ``key=value`` tokens after ``target=``). The
+    echoed-cell rule of ``parse_answer`` (``echo_cells``) reads only these strings."""
+    lines = prompt.splitlines()
+    at = lines.index("OPTIONS")
+    out: list[list[str]] = []
+    rows = lines[at + 1 :]
+    if rows and rows[0].startswith("id "):
+        header = rows[0].split()
+        skip = {header.index("id"), header.index("target")}
+        for k, row in enumerate(rows[1:], start=1):
+            fields = row.split()
+            if not fields or fields[0] != str(k):
+                break
+            out.append([f for j, f in enumerate(fields) if j not in skip])
+    else:
+        for k, row in enumerate(rows, start=1):
+            fields = row.split()
+            if not fields or fields[0] != str(k) or len(fields) < 2 or not fields[1].startswith("target="):
+                break
+            out.append(fields[2:])
     if not out:
         raise ValueError("the prompt lists no options")
     return out
@@ -471,6 +535,7 @@ def score(
     config: RewardConfig | None = None,
     *,
     truncated: bool = False,
+    echo_cells: Sequence[Sequence[str]] | None = None,
 ) -> RewardBreakdown:
     """Score one completion with ``config`` (the PRD defaults when ``None``); a cut completion scores ``R = -1``.
 
@@ -482,7 +547,7 @@ def score(
     if truncated:
         return RewardBreakdown(INVALID_REWARD, reason="cut by the length cap")
     try:
-        answer = parse_answer(text, truth, listed_ids)
+        answer = parse_answer(text, truth, listed_ids, echo_cells=echo_cells)
     except InvalidAnswer as error:
         return RewardBreakdown(INVALID_REWARD, reason=str(error))
     except (ArithmeticError, ValueError) as error:  # a last guard (``decimal`` errors are ``ArithmeticError``s)

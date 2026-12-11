@@ -44,7 +44,9 @@ def render(item: Mapping, mode: str) -> tuple[str | None, str, int]:
     if mode == "decision" or item.get("system") is None or item.get("fixed_prompt"):
         return item.get("system"), item["prompt"], int(item.get("max_tokens", 360))
     if item.get("prompt_neutral"):  # a transfer item: the domain-neutral p/v/c prompt with its own payoff unit
-        return item["system_neutral"], item["prompt_neutral"], FACTORED_MAX_TOKENS
+        # D-7 (analysis_plan amendment, Dec 11): prepare_transfer writes ``max_tokens_factored`` 1024 on the sealed
+        # transfer items; any other item keeps the registered factored cap.
+        return item["system_neutral"], item["prompt_neutral"], int(item.get("max_tokens_factored", FACTORED_MAX_TOKENS))
     return SYSTEM, factored_user(item["prompt"], bool(item.get("sportd"))), FACTORED_MAX_TOKENS
 
 
