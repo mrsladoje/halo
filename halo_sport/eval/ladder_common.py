@@ -24,7 +24,7 @@ from halo_sport.reward import SYSTEM_PROMPT
 
 FROZEN_MARKER = "FROZEN"
 MODES = ("decision", "factored", "few_shot", "reasoning")
-MODE_CAPS = {"decision": 360, "factored": 400, "few_shot": 400, "reasoning": 2048}
+MODE_CAPS = {"decision": 1024, "factored": 1024, "few_shot": 1024, "reasoning": 2048}  # gate redesign D-7
 REASONING_SUFFIX = ("\nReason step by step before you answer. You may write as much as you need. End with one last "
                     "line of the form `choice <id>`.")  # fmt: skip
 MIN_SENTENCE = 40

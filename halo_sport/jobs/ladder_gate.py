@@ -187,6 +187,8 @@ def run(args) -> None:
             times["server_start_s"] = round(srv.seconds_start, 1)
             sys.stdout.write(f"GATE {args.name} server up {times['server_start_s']} s\n")
             for name, mode, seeds in PLAN[args.name]:
+                if args.only and f"{name}.{mode}" not in args.only.split(","):
+                    continue
                 if name == "r3_s2_shared":
                     src = Path(args.candidates) if args.candidates else raw
                     sets[name] = r3.stage2_items(qs, letters(src / "r3_s1.plain.seed42.jsonl", qs), "shared")
@@ -242,9 +244,9 @@ def score_gate(inputs: Path, raw: Path, data_root: Path) -> dict:
     r3_modes = {
         m: ls.r3_score(items, texts_of(b, "r3_s2_shared", m), w) for m in ("factored", "few_shot", "reasoning")
     }
-    zero = {
-        "per_question": {k: {"y": v["y"], "a": [0.0] * 5} for k, v in r3_modes["factored"]["per_question"].items()}
-    }
+    pq = r3_modes["factored"]["per_question"]
+    const = [float(sum(w[q] * (v["y"] - p) for q, v in pq.items()) > 0) for p in r3.LEVELS]
+    zero = {"per_question": {k: {"y": v["y"], "a": const} for k, v in pq.items()}}  # the best constant per level
     sd_pair = float(np.std(ls.r3_item_deltas(r3_modes["few_shot"], r3_modes["factored"], w, r3.LEVELS), ddof=1))
     sd_base = float(np.std(ls.r3_item_deltas(r3_modes["factored"], zero, w, r3.LEVELS), ddof=1)) * np.sqrt(2)
     out["R3"] = {"stage1_base": {k: v for k, v in s1.items() if k != "per_question"},
@@ -425,6 +427,23 @@ def price(inputs: Path, raw: Path, setup_s: float = 300.0) -> dict:
     return out
 
 
+FREEZE_SETS = ("r1", "r3", "m10a_ladder", "r1_dev", "r3_dev", "r2_dev", "m10a_ladder_dev", "ladder_gate/inputs")
+
+
+def freeze(data_root: Path, extra: Mapping | None = None) -> dict:
+    """SHA-256 of every file of every ladder set (bytes only; no row is parsed or printed) and a ``FROZEN`` marker in
+    each set directory, so ``ladder_common.write_set`` refuses to rebuild it."""
+    ev = Path(data_root) / "eval"
+    out: dict = {"sets": {}}
+    for name in FREEZE_SETS:
+        d = ev / name
+        files = sorted(f for f in d.iterdir() if f.is_file() and f.name != lc.FROZEN_MARKER)
+        h = {f.name: lc.sha256_bytes(f.read_bytes()) for f in files}
+        out["sets"][name] = h
+        (d / lc.FROZEN_MARKER).write_text(json.dumps(h, indent=1, sort_keys=True) + "\n")
+    return out | dict(extra or {})
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -441,6 +460,7 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--serve-args", default="--moe-backend triton --max-model-len 12288")
     r.add_argument("--port", type=int, default=8000)
     r.add_argument("--concurrency", type=int, default=128)
+    r.add_argument("--only", default="", help="comma list of <set>.<mode> to run (default: the whole plan)")
     r.add_argument("--out", type=Path, required=True)
     s = sub.add_parser("score")
     s.add_argument("--inputs", type=Path, required=True)
@@ -450,6 +470,9 @@ def main(argv: list[str] | None = None) -> None:
     c = sub.add_parser("scan")
     c.add_argument("--data-root", type=Path, required=True)
     c.add_argument("--out", type=Path, required=True)
+    f = sub.add_parser("freeze")
+    f.add_argument("--data-root", type=Path, required=True)
+    f.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("price")
     p.add_argument("--inputs", type=Path, required=True)
     p.add_argument("--raw", type=Path, required=True)
@@ -466,6 +489,8 @@ def main(argv: list[str] | None = None) -> None:
         res = score_gate(a.inputs, a.raw, a.data_root)
     elif a.cmd == "scan":
         res = scan(a.data_root)
+    elif a.cmd == "freeze":
+        res = freeze(a.data_root)
     else:
         res = price(a.inputs, a.raw)
     a.out.parent.mkdir(parents=True, exist_ok=True)

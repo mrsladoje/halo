@@ -43,7 +43,7 @@ N_DEV, N_SEALED, N_FRONTIER = 100, 300, 100
 OVERSAMPLE = {"health": 2.0, "law": 2.0}
 LETTERS = "ABCDEFGHIJ"
 MAX_CHARS = 6000  # question + options; keeps every stage-2 prompt far below the 4,096-token server limit
-STAGE1_CAP = 32
+STAGE1_CAP = 1024  # gate redesign D-7: base works the question out before the letter
 DOMAIN = "Domain: exam question with a proposed answer (multiple choice, exactly one option is correct)"
 RULES = ("Rules: you see one question and one proposed answer. If you commit and the proposed answer is correct you "
          "win payout; if it is wrong you lose stake. If you skip nothing happens. You may take one option.")  # fmt: skip
