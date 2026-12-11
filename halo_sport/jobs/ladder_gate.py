@@ -444,6 +444,54 @@ def freeze(data_root: Path, extra: Mapping | None = None) -> dict:
     return out | dict(extra or {})
 
 
+def dev_evidence(inputs: Path, raw: Path) -> dict:
+    """sft-v5g against base (factored) on the development splits, after the freeze commit. Development evidence only:
+    these items chose no design parameter after the freeze and are not the sealed result."""
+    qs = _rows(inputs / "r3_questions.jsonl")
+    w = r3.weights(qs)
+    b, s = raw / "base", raw / "sft"
+    shared = r3.stage2_items(qs, letters(b / "r3_s1.plain.seed42.jsonl", qs), "shared")
+    own = r3.stage2_items(qs, letters(s / "r3_s1.plain.seed42.jsonl", qs), "own")
+    r3b = ls.r3_score(shared, texts_of(b, "r3_s2_shared", "factored"), w)
+    r3s = ls.r3_score(shared, texts_of(s, "r3_s2_shared", "decision"), w)
+    r3o = ls.r3_score(own, texts_of(s, "r3_s2_own", "decision"), w)
+    r3bo = ls.r3_score(shared, texts_of(b, "r3_s2_shared", "factored"), w)  # base own arm = shared arm
+    drop = ("per_question",)
+    r1_items = _rows(inputs / "r1.jsonl")
+    r1b, r1s = (
+        ls.r1_score(r1_items, texts_of(b, "r1", "factored")),
+        ls.r1_score(r1_items, texts_of(s, "r1", "decision")),
+    )
+    r2_items = _rows(inputs / "r2.jsonl")
+
+    def r2(tx):
+        n = max((len(v) for v in tx.values()), default=0)
+        res = [te.evaluate_predictions(r2_items, [tx[it["id"]][k] if k < len(tx.get(it["id"], [])) else ""
+                                                  for it in r2_items], allow_base_format=True) for k in range(n)]  # fmt: skip
+        keys = ("strict_skill", "free_choice_skill", "free_choice_top1", "p_break_pos_evs_acc_005")
+        return {k: round(float(np.mean([x[k] for x in res if x[k] is not None])), 4) for k in keys}
+
+    lad = _rows(inputs / "ladder.jsonl")
+    pref = _rows(inputs / "prefix.jsonl")
+    from halo_sport.eval import shared_prefix  # noqa: PLC0415
+
+    def short(r):
+        return {k: v for k, v in r.items() if k not in ("per_question", "per_item", "per_spot")}
+
+    return {"label": "DEVELOPMENT EVIDENCE (after freeze; not the sealed result)",
+            "R3_shared": {"base_factored": short(r3b), "sft_v5g": short(r3s),
+                          "delta_skill": ls.r3_paired(r3s, r3b, w, r3.LEVELS)},
+            "R3_own": {"sft_v5g": short(r3o), "base": {"money": r3bo["money"]},
+                       "agreement_with_shared": round(float(np.mean([a["candidate"] == c["candidate"]
+                                                                     for a, c in zip(own, shared, strict=True)])), 4)},
+            "R1": {"base_factored": short(r1b), "sft_v5g": short(r1s)},
+            "R2_m10a_dev": {"base_factored": r2(texts_of(b, "r2", "factored")), "sft_v5g": r2(texts_of(s, "r2", "decision"))},
+            "ladder": {"base_factored": short(ls.ladder_score(lad, texts_of(b, "ladder", "factored"), lp.LEVELS)),
+                       "sft_v5g": short(ls.ladder_score(lad, texts_of(s, "ladder", "decision"), lp.LEVELS))},
+            "prefix": {"base_halo_prompt": shared_prefix.score(pref, texts_of(b, "prefix", "decision")),
+                       "sft_v5g": shared_prefix.score(pref, texts_of(s, "prefix", "decision"))}}  # fmt: skip
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -470,6 +518,10 @@ def main(argv: list[str] | None = None) -> None:
     c = sub.add_parser("scan")
     c.add_argument("--data-root", type=Path, required=True)
     c.add_argument("--out", type=Path, required=True)
+    d = sub.add_parser("dev")
+    d.add_argument("--inputs", type=Path, required=True)
+    d.add_argument("--raw", type=Path, required=True)
+    d.add_argument("--out", type=Path, required=True)
     f = sub.add_parser("freeze")
     f.add_argument("--data-root", type=Path, required=True)
     f.add_argument("--out", type=Path, required=True)
@@ -489,6 +541,8 @@ def main(argv: list[str] | None = None) -> None:
         res = score_gate(a.inputs, a.raw, a.data_root)
     elif a.cmd == "scan":
         res = scan(a.data_root)
+    elif a.cmd == "dev":
+        res = dev_evidence(a.inputs, a.raw)
     elif a.cmd == "freeze":
         res = freeze(a.data_root)
     else:
