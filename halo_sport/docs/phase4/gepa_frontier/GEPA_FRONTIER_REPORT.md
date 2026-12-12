@@ -2,6 +2,8 @@
 
 **Conclusion.** On the sealed M1 set, the best prompting method on Base Gemma 4 (the GEPA-evolved prompt) scores +0.073 skill. The post-trained model f303 scores 0.744 on the same 1,000 items, so prompting closes less than a tenth of the gap. On the sealed M3 set (SportD), the GEPA prompt scores +0.396. f303 scores 0.474, the paired gap is -0.078 [-0.110, -0.045], and the GEPA prompt is not reliably better than always shooting (+0.035 [-0.008, +0.077]), while f303 is (+0.112 [+0.073, +0.153]). Every frontier model on the paired 100-item M1 slice and every published SportD frontier score is also below f303. The paired 95% intervals exclude zero wherever both genders exist (the women-only cells have no paired interval; the best, Gemini 3.1 Pro text, scores 0.408 against f303's 0.460 on the women's set).
 
+The strongest frontier row is Claude Opus 5.5 (subscription CLI, reasoning prompt) on the paired 100-item M1 slice: +0.468 skill against f303's 0.741, a paired gap of -0.273 [-0.396, -0.152]. With the GEPA-evolved prompt instead, Claude Opus 5.5 scores +0.453, a paired gap of -0.288 [-0.407, -0.170]: the GEPA prompt does not help a frontier model either.
+
 Skill: 1 = always the engine's best option, 0 = random choice, below 0 = worse than random. All numbers are means over items (seeds averaged per item) with 95% clustered bootstrap intervals, 10,000 draws. M1 clusters are moments (mirrored twins resample together). M3 clusters are decisions.
 
 ## 1. Sealed M1 (1,000 decisions, 6 held-out matches, T = 0.8, seeds 42, 43, 44)
@@ -38,19 +40,21 @@ The slice has 100 items: per match {'2010085': 17, '2011166': 17, '2013725': 17,
 | base_fewshot8 | -0.025 [-0.116, +0.069] | 0.187 | 1.00 | -0.766 [-0.887, -0.640] |
 | base_reasoning | +0.029 [-0.064, +0.120] | 0.197 | 1.00 | -0.712 [-0.821, -0.605] |
 | base_gepa | +0.131 [+0.041, +0.220] | 0.253 | 1.00 | -0.610 [-0.718, -0.497] |
-| codex-gpt-6.2-astra.reasoning (answered 54/100; missing = 0) | +0.228 [+0.120, +0.332] | 0.270 | 0.54 | -0.513 [-0.633, -0.390] |
+| Claude Opus 5.5, GEPA prompt (CLI alias `opus`) | +0.453 [+0.339, +0.566] | 0.460 | 1.00 | -0.288 [-0.407, -0.170] |
+| Claude Opus 5.5, reasoning prompt (CLI alias `opus`) | +0.468 [+0.341, +0.589] | 0.510 | 1.00 | -0.273 [-0.396, -0.152] |
+| Codex gpt-6.2-astra, reasoning prompt (answered 54/100; missing = 0) | +0.228 [+0.120, +0.332] | 0.270 | 0.54 | -0.513 [-0.633, -0.390] |
 
-**codex-gpt-6.2-astra.reasoning, answered items only (n = 54):** skill +0.422 [+0.239, +0.595], top-1 0.500; paired diff vs f303 on the same items -0.298 [-0.495, -0.109]. Same items: f303 +0.720, sft-v5g +0.629, base_factored -0.037, gbdt_specialist +0.618, base_reasoning -0.029, base_gepa +0.039.
+**Codex gpt-6.2-astra, reasoning prompt, answered items only (n = 54):** skill +0.422 [+0.239, +0.595], top-1 0.500; paired diff vs f303 on the same items -0.298 [-0.495, -0.109]. Same items: f303 +0.720, sft-v5g +0.629, base_factored -0.037, gbdt_specialist +0.618, base_reasoning -0.029, base_gepa +0.039.
 
-Codex `gpt-6.2-astra` ran on the ChatGPT subscription. It hit the plan's usage limit after 54 of 100 items (the CLI said to retry at 5:06 PM), so the full-slice row scores the 46 missing items as 0. The answered-only row is the fair paired comparison. The GEPA-prompt batch for Codex was not run. The Claude CLI is installed, but its sign-in had expired, so no Claude row exists. To finish both (the runner resumes and skips answered items):
+Claude Opus 5.5 ran through the Claude Code CLI (`claude -p --model opus`, subscription sign-in, no tools, every API-key variable removed) with the exact Base reasoning prompt and, as a second run, the exact Base GEPA prompt (`gepa_best`, evolved on Gemma 4): 100 of 100 items answered in each run, no rate-limit errors, 3 calls at a time.
+
+Codex `gpt-6.2-astra` ran on the ChatGPT subscription. It hit the plan's usage limit after 54 of 100 items (the CLI said to retry at 5:06 PM), so its full-slice row scores the 46 missing items as 0. Its answered-only row is the fair paired comparison. No further `gpt-6.2-astra` runs are planned (they use the Codex quota). Optional later runs (the runner resumes and skips answered items):
 
 ```bash
 cd /Users/admin/halo-baselines
 PY=/Users/admin/.venvs/halo-movement/bin/python; F=/Users/admin/Projects/white/data/gepa_frontier/frontier
-PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli codex --model gpt-6.2-astra --batch $F/batch_reasoning.jsonl --out $F/raw/codex-gpt-6.2-astra.reasoning.jsonl
-PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli codex --model gpt-6.2-astra --batch $F/batch_gepa.jsonl --out $F/raw/codex-gpt-6.2-astra.gepa.jsonl
-claude auth login   # once, then:
-PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli claude --model opus --batch $F/batch_reasoning.jsonl --out $F/raw/claude-opus.reasoning.jsonl
+# Codex after the quota reset: gpt-6.2-sol only
+PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli codex --model gpt-6.2-sol --workers 3 --batch $F/batch_reasoning.jsonl --out $F/raw/codex-gpt-6.2-sol.reasoning.jsonl
 HALO_FINAL_EVAL=1 PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier score --out $F/frontier_summary.json --final-sealed-run
 ```
 

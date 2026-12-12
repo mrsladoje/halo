@@ -592,6 +592,52 @@
      "clusters": 100
     }
    },
+   "claude-opus.gepa": {
+    "skill": [
+     0.45262835310657024,
+     0.33886023701718165,
+     0.5657469371691578
+    ],
+    "top1": [
+     0.46,
+     0.36,
+     0.56
+    ],
+    "coverage": 1.0,
+    "source": "/Users/admin/Projects/white/data/gepa_frontier/frontier/raw/claude-opus.gepa.jsonl",
+    "answered": 100,
+    "vs_f303": {
+     "diff": -0.28811171754746845,
+     "lo": -0.40722256528717965,
+     "hi": -0.17011207687745866,
+     "p": 0.0001,
+     "n": 100,
+     "clusters": 100
+    }
+   },
+   "claude-opus.reasoning": {
+    "skill": [
+     0.4679808957561587,
+     0.34068166763499674,
+     0.5889866805472098
+    ],
+    "top1": [
+     0.51,
+     0.41,
+     0.61
+    ],
+    "coverage": 1.0,
+    "source": "/Users/admin/Projects/white/data/gepa_frontier/frontier/raw/claude-opus.reasoning.jsonl",
+    "answered": 100,
+    "vs_f303": {
+     "diff": -0.27275917489788004,
+     "lo": -0.39615403478600497,
+     "hi": -0.1521471292617059,
+     "p": 0.0001,
+     "n": 100,
+     "clusters": 100
+    }
+   },
    "codex-gpt-6.2-astra.reasoning": {
     "skill": [
      0.2278200221648631,
