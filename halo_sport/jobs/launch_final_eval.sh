@@ -13,6 +13,7 @@
 #   INPUTS=<dir>                           launch_final_eval.sh plan         # CPU: item counts, token bound, cost
 #   INPUTS=<dir> ENGINE_COMMIT=<sha>       launch_final_eval.sh run <model>           # core suite, one job
 #   LINPUTS=<dir>                          launch_final_eval.sh ladder <model>        # ladder suite, one job
+#   LBINPUTS=<dir>                         launch_final_eval.sh ladder_b <model>      # post-hoc Mode B control
 #   INPUTS=<dir> JOB=<id> NAME=<name>      launch_final_eval.sh fetch        # laptop: decode the log, score again
 #
 # DRY RUN BY DEFAULT: `hf jobs run --dry-run` prints the job spec and submits nothing. SUBMIT=1 submits.
@@ -168,7 +169,7 @@ EOF
     "$PY" -m halo_sport.jobs.final_eval plan --inputs "$INPUTS" $SEALED_FLAG
     ;;
 
-  run|ladder)
+  run|ladder|ladder_b)
     [ -n "$SEALED_FLAG" ] || [ "$MODE" = --dry-run ] || { echo "a submitted run needs FINAL=1 (the sealed run)" >&2; exit 2; }
     R=/tmp/run
     if [ "$STAGE" = run ]; then
@@ -177,6 +178,14 @@ EOF
       TIMEOUT=${FE_TIMEOUT:-150m}; JOBNAME=fin-eval-$WHO; MNT="$INPUTS:/inputs:ro"; KIND=final_eval
       PREFIX=FINAL_EVAL
       CMD="-m halo_sport.jobs.final_eval run --inputs /inputs $SEALED_FLAG --model \$(cat $R/model_path) --tokenizer $MODEL --name $WHO --out $R/fe/raw"
+    elif [ "$STAGE" = ladder_b ]; then
+      # Post-hoc exact-prompt symmetry control (ladder_mode_b.py): Mode B on every ladder model, 3 seeds.
+      grep -qw -- "$WHO" <<< "$LADDER_MODELS" || { echo "ladder_b: one of $LADDER_MODELS" >&2; exit 2; }
+      LBINPUTS=${LBINPUTS:-/Users/admin/Projects/white/data/final_sealed_eval/ladder_mode_b/inputs}
+      [ -f "$LBINPUTS/mode_b_manifest.json" ] || { echo "no $LBINPUTS/mode_b_manifest.json: ladder_mode_b inputs first" >&2; exit 1; }
+      TIMEOUT=${FE_TIMEOUT:-75m}; JOBNAME=fin-ladderb-$WHO
+      MNT="$LBINPUTS:/inputs:ro"; KIND=ladder_mode_b; PREFIX=LADDERB
+      CMD="-m halo_sport.jobs.ladder_mode_b run --inputs /inputs $SEALED_FLAG --model \$(cat $R/model_path) --tokenizer $MODEL --name $WHO --out $R/fe/raw"
     else
       grep -qw -- "$WHO" <<< "$LADDER_MODELS" || { echo "ladder: one of $LADDER_MODELS" >&2; exit 2; }
       [ -f "$LINPUTS/ladder_manifest.json" ] || { echo "no $LINPUTS/ladder_manifest.json: run prepare first" >&2; exit 1; }
@@ -244,12 +253,12 @@ EOF
 
   fetch)
     JOB=${JOB:?set JOB}; NAME=${NAME:?set NAME}; KIND=${KIND:-final_eval}
-    TAG=$(tr a-z A-Z <<< "$NAME"); PREFIX=$( [ "$KIND" = ladder ] && echo LADDER || echo FINAL_EVAL )
+    TAG=$(tr a-z A-Z <<< "$NAME"); PREFIX=FINAL_EVAL; [ "$KIND" = ladder ] && PREFIX=LADDER; [ "$KIND" = ladder_mode_b ] && PREFIX=LADDERB
     DEST=${DEST:-/Users/admin/Projects/white/data/final_sealed_eval/$KIND/$NAME}
     mkdir -p "$DEST"
     "$HF" jobs logs "$JOB" > "$DEST/job.log"
     sed -n "/^${PREFIX}_${TAG}_RAW_B64_BEGIN/,/^${PREFIX}_${TAG}_RAW_B64_END/p" "$DEST/job.log" | sed '1d;$d' | base64 -d | tar xzf - -C "$DEST"
-    if [ "$KIND" = ladder ]; then echo "ladder raw -> $DEST/fe/raw"; exit 0; fi
+    if [ "$KIND" = ladder ] || [ "$KIND" = ladder_mode_b ]; then echo "$KIND raw -> $DEST/fe/raw"; exit 0; fi
     sed -n "/^FINAL_EVAL_${TAG}_BEGIN/,/^FINAL_EVAL_${TAG}_END/p" "$DEST/job.log" | sed '1d;$d' > "$DEST/summary_brief.json"
     MODE_ARG=$( [ "$NAME" = base ] && echo factored || echo decision )
     "$PY" -m halo_sport.jobs.final_eval score --inputs "$INPUTS" $SEALED_FLAG --raw "$DEST/fe/raw" --mode "$MODE_ARG" \
