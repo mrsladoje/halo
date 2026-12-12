@@ -165,9 +165,9 @@ def score(final_sealed_run: bool, out: Path, extra_raw: Sequence[Path]) -> dict:
             "source": f"gepa_frontier job 2 ({len(files)} seeds)"}  # fmt: skip
     for f in [*sorted((GF / "frontier/raw").glob("*.jsonl")), *extra_raw]:
         per = {}
-        for c in _rows(f):
-            if c["id"] in by_id and c["id"] not in per:
-                ch = gf.free_choice(c.get("text", ""), len(by_id[c["id"]]["truth"]))
+        for c in _rows(f):  # the last answered row per item (a resumed run appends after empty rate-limit rows)
+            if c["id"] in by_id and c.get("text"):
+                ch = gf.free_choice(c["text"], len(by_id[c["id"]]["truth"]))
                 s, t = _skill_choice(by_id[c["id"]], ch)
                 per[c["id"]] = (s, t, float(ch is not None))
         if len(per) < len(ids):
@@ -175,7 +175,7 @@ def score(final_sealed_run: bool, out: Path, extra_raw: Sequence[Path]) -> dict:
         rows[f.stem] = {"skill": {i: per.get(i, (0.0, 0.0, 0.0))[0] for i in ids},
                         "top1": {i: per.get(i, (0.0, 0.0, 0.0))[1] for i in ids},
                         "coverage": {i: per.get(i, (0.0, 0.0, 0.0))[2] for i in ids},
-                        "source": str(f), "answered": len(per)}  # fmt: skip
+                        "source": str(f), "answered": len(per), "answered_ids": sorted(per)}  # fmt: skip
     res = {"n": len(ids), "subset_sha256": __import__("hashlib").sha256(SUBSET.read_bytes()).hexdigest(), "rows": {}}
     for name, r in rows.items():
         res["rows"][name] = {"skill": cluster_boot(r["skill"], grp), "top1": cluster_boot(r["top1"], grp),
@@ -183,6 +183,14 @@ def score(final_sealed_run: bool, out: Path, extra_raw: Sequence[Path]) -> dict:
                              "source": r["source"]} | ({"answered": r["answered"]} if "answered" in r else {})  # fmt: skip
         if name != "f303":
             res["rows"][name]["vs_f303"] = paired_cluster(r["skill"], rows["f303"]["skill"], grp)
+        if r.get("answered", len(ids)) < len(ids):  # partial CLI run: the paired comparison on the answered items only
+            ans = r["answered_ids"]
+            sub = lambda d: {i: d[i] for i in ans}  # noqa: E731
+            res["rows"][name]["answered_only"] = {
+                "n": len(ans), "skill": cluster_boot(sub(r["skill"]), grp), "top1": cluster_boot(sub(r["top1"]), grp),
+                "vs_f303": paired_cluster(sub(r["skill"]), sub(rows["f303"]["skill"]), grp),
+                "others_on_same_items": {o: cluster_boot(sub(rows[o]["skill"]), grp) for o in rows
+                                         if o in ("f303", "sft-v5g", "gbdt_specialist", "base_factored", "base_reasoning", "base_gepa")}}  # fmt: skip
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(res, indent=1, default=float) + "\n")
     return res
