@@ -213,9 +213,11 @@ class HFBackend:
             if seed is not None:
                 torch.manual_seed(seed + idx[0])
             gen = {"do_sample": temperature > 0, "max_new_tokens": max_tokens, "eos_token_id": list(stop),
-                   "pad_token_id": self.pad, "top_k": 0, "top_p": 1.0}  # fmt: skip
-            if temperature > 0:
-                gen["temperature"] = temperature
+                   "pad_token_id": self.pad}  # fmt: skip
+            if temperature > 0:  # plain sampling at T, as the sealed vLLM run (no top-k / top-p cut)
+                gen |= {"temperature": temperature, "top_k": 0, "top_p": 1.0}
+            else:
+                gen |= {"temperature": None, "top_k": None, "top_p": None}
             with torch.inference_mode():
                 seqs = self.m.generate(input_ids=ids.to(self.m.device), attention_mask=att.to(self.m.device), **gen)
             for r, k in enumerate(idx):
