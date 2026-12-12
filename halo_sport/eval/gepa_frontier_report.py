@@ -11,6 +11,14 @@ import math
 from pathlib import Path
 
 
+LABELS = {
+    "claude-opus.reasoning": "Claude Opus 5.5, reasoning prompt (CLI alias `opus`)",
+    "claude-opus.gepa": "Claude Opus 5.5, GEPA prompt (CLI alias `opus`)",
+    "codex-gpt-6.2-astra.reasoning": "Codex gpt-6.2-astra, reasoning prompt",
+    "codex-gpt-6.2-sol.reasoning": "Codex gpt-6.2-sol, reasoning prompt",
+}
+
+
 def ci(t, signed=True) -> str:
     if not t or not math.isfinite(t[0]):
         return "n/a"
@@ -55,6 +63,11 @@ def build(gf: Path, spend: dict) -> tuple[str, dict]:
       "frontier model on the paired 100-item M1 slice and every published SportD frontier score is also below f303. "
       "The paired 95% intervals exclude zero wherever both genders exist (the women-only cells have no paired "
       "interval; the best, Gemini 3.1 Pro text, scores 0.408 against f303's 0.460 on the women's set).\n")  # fmt: skip
+    cl = (fr or {}).get("rows", {}).get("claude-opus.reasoning")
+    if cl:
+        w(f"The strongest frontier row is Claude Opus 5.5 (subscription CLI, reasoning prompt) on the paired "
+          f"100-item M1 slice: {cl['skill'][0]:+.3f} skill against f303's {fr['rows']['f303']['skill'][0]:.3f}, a paired "
+          f"gap of {dci(cl['vs_f303'])}.\n")  # fmt: skip
     w("Skill: 1 = always the engine's best option, 0 = random choice, below 0 = worse than random. All numbers are "
       "means over items (seeds averaged per item) with 95% clustered bootstrap intervals, 10,000 draws. M1 clusters are "
       "moments (mirrored twins resample together). M3 clusters are decisions.\n")  # fmt: skip
@@ -104,26 +117,28 @@ def build(gf: Path, spend: dict) -> tuple[str, dict]:
         names = [*(n for n in order if n in fr["rows"]), *(n for n in fr["rows"] if n not in order)]
         for n in names:
             r = fr["rows"][n]
-            extra = f" (answered {r['answered']}/100; missing = 0)" if "answered" in r else ""
-            w(f"| {n}{extra} | {ci(r['skill'])} | {r['top1'][0]:.3f} | {r['coverage']:.2f} | {dci(r.get('vs_f303')) if n != 'f303' else '0'} |")
+            extra = f" (answered {r['answered']}/100; missing = 0)" if r.get("answered", 100) < 100 else ""
+            w(f"| {LABELS.get(n, n)}{extra} | {ci(r['skill'])} | {r['top1'][0]:.3f} | {r['coverage']:.2f} | {dci(r.get('vs_f303')) if n != 'f303' else '0'} |")
         w("")
         for n, r in fr["rows"].items():
             if "answered_only" in r:
                 a = r["answered_only"]
                 others = ", ".join(f"{o} {v[0]:+.3f}" for o, v in a["others_on_same_items"].items())
-                w(f"**{n}, answered items only (n = {a['n']}):** skill {ci(a['skill'])}, top-1 {a['top1'][0]:.3f}; "
+                w(f"**{LABELS.get(n, n)}, answered items only (n = {a['n']}):** skill {ci(a['skill'])}, top-1 {a['top1'][0]:.3f}; "
                   f"paired diff vs f303 on the same items {dci(a['vs_f303'])}. Same items: {others}.\n")  # fmt: skip
+    w("Claude Opus 5.5 ran through the Claude Code CLI (`claude -p --model opus`, subscription sign-in, no tools, every "
+      "API-key variable removed) with the exact Base reasoning prompt: 100 of 100 items answered, no rate-limit "
+      "errors, 3 calls at a time.\n")  # fmt: skip
     w("Codex `gpt-6.2-astra` ran on the ChatGPT subscription. It hit the plan's usage limit after 54 of 100 items "
-      "(the CLI said to retry at 5:06 PM), so the full-slice row scores the 46 missing items as 0. The answered-only "
-      "row is the fair paired comparison. The GEPA-prompt batch for Codex was not run. The Claude CLI is installed, "
-      "but its sign-in had expired, so no Claude row exists. To finish both (the runner resumes and skips answered "
-      "items):\n")  # fmt: skip
+      "(the CLI said to retry at 5:06 PM), so its full-slice row scores the 46 missing items as 0. Its answered-only "
+      "row is the fair paired comparison. No further `gpt-6.2-astra` runs are planned (they use the Codex quota). "
+      "Optional later runs (the runner resumes and skips answered items):\n")  # fmt: skip
     w("```bash\ncd /Users/admin/halo-baselines\n"
       "PY=/Users/admin/.venvs/halo-movement/bin/python; F=/Users/admin/Projects/white/data/gepa_frontier/frontier\n"
-      "PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli codex --model gpt-6.2-astra --batch $F/batch_reasoning.jsonl --out $F/raw/codex-gpt-6.2-astra.reasoning.jsonl\n"
-      "PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli codex --model gpt-6.2-astra --batch $F/batch_gepa.jsonl --out $F/raw/codex-gpt-6.2-astra.gepa.jsonl\n"
-      "claude auth login   # once, then:\n"
-      "PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli claude --model opus --batch $F/batch_reasoning.jsonl --out $F/raw/claude-opus.reasoning.jsonl\n"
+      "# Codex after the quota reset: gpt-6.2-sol only\n"
+      "PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli codex --model gpt-6.2-sol --workers 3 --batch $F/batch_reasoning.jsonl --out $F/raw/codex-gpt-6.2-sol.reasoning.jsonl\n"
+      "# Claude Opus with the GEPA prompt\n"
+      "PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli claude --model opus --workers 3 --batch $F/batch_gepa.jsonl --out $F/raw/claude-opus.gepa.jsonl\n"
       "HALO_FINAL_EVAL=1 PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier score --out $F/frontier_summary.json --final-sealed-run\n```\n")
     # ---------------- M3
     w("## 3. Sealed M3: SportD (1,421 decisions: 726 men's + 695 women's)\n")
