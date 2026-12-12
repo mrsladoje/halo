@@ -236,3 +236,6 @@ def test_m10b_full_100_items_contract_balance_cf_and_prompt_reproducibility(tmp_
     write_drone_dataset(out_a, n=12, seed=555, write_counterfactuals=False)
     write_drone_dataset(out_b, n=12, seed=555, write_counterfactuals=False)
     assert (out_a / "items.jsonl").read_bytes() == (out_b / "items.jsonl").read_bytes()
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

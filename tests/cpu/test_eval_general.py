@@ -225,3 +225,6 @@ def test_ifeval_official_checker():
              {"id": "ifeval:1", "seed": 43, "text": "One, two", "finish_reason": "stop"}]  # fmt: skip
     s = g.score([item], comps)["sets"]["ifeval"]
     assert s["prompt_strict"]["per_seed"] == {"42": 1.0, "43": 0.0}
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -134,3 +134,6 @@ def test_as_v5e_renames():
 
 def test_rng_is_keyed():
     assert np.array_equal(v5e._rng("a", 1).random(3), v5e._rng("a", 1).random(3))
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

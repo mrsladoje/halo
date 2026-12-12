@@ -113,3 +113,6 @@ def test_calibration_frames_never_show_a_disc_that_misses_the_tracked_state():
             misses += _misses(frame, 74121 + 7 * int(i) + seed)
     assert checked == 1200
     assert not misses, misses[:5]
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

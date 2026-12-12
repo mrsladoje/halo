@@ -112,3 +112,6 @@ def test_the_command_exits_nonzero_on_any_difference_or_missed_control(tmp_path,
         with pytest.raises(SystemExit) as exit_:
             hfs.main()
         assert exit_.value.code == code
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

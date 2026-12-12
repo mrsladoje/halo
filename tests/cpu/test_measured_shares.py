@@ -368,3 +368,6 @@ def test_a_touch_goal_on_a_branch_with_goal_exits_only_keeps_its_total():
     race.p_them[:] = 0.0
     got = event_trees.with_touch_goal(race, 0, 2, np.array([0.1, 0.2]), 0.4)
     assert _branch_total(got, 0, 2) == pytest.approx(_branch_total(race, 0, 2), abs=1e-12)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

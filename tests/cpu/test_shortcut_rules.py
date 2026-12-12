@@ -231,3 +231,6 @@ def test_learned_check_finds_a_printed_shortcut_on_held_out_matches(monkeypatch,
         assert out["all"]["skill"] > 0.5 and not out["pass"] and len(out["confident_correct"]) == 50
     else:
         assert abs(out["all"]["skill"]) < 0.10 and out["pass"]
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

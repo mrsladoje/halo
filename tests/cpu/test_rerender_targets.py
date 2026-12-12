@@ -14,7 +14,8 @@ from halo_sport.jobs import gate2
 from halo_sport.jobs.replay_syntax import leaks
 from halo_sport.jobs.rerender_targets import old_format, rerender, upgrade_text
 from halo_sport.reward import OptionTruth, engine_answer, option_targets, score
-from tests.cpu.test_tag_verifier import KEYS, MOMENT, _frame
+from tests.cpu.test_decision import _frame
+from tests.cpu.test_tag_verifier import KEYS, MOMENT
 
 OLD_CORPUS = Path("/Users/admin/Projects/white/data/corpus/corpus-bb2bd150/optionB/rows.jsonl")
 
@@ -101,3 +102,6 @@ def test_leak_detectors_catch_new_format_lines(line):
 def test_leak_detectors_ignore_plain_ratio_text(text):
     assert not gate2.strict_leak(text)
     assert not leaks(text)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

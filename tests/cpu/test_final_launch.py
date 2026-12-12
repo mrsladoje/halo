@@ -282,3 +282,6 @@ def test_launcher_rejects_unknown_candidate(tmp_path, fake_hf):
     env = os.environ | {"HF": str(fake_hf[0]), "PY": sys.executable, "DATA": str(tmp_path), "ENGINE_COMMIT": "x" * 8}
     r = subprocess.run([str(JOBS / "launch_final.sh"), "sft", "llama"], env=env, cwd=REPO, capture_output=True, text=True)
     assert r.returncode == 2
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

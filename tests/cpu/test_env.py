@@ -287,3 +287,6 @@ def test_reward_weights_helper():
                 {"choice": 0, "p": 0, "vc": 0, "why": 0, "arith": 0, "audit": 0}):
         with pytest.raises(ValueError):
             kscev_env.reward_weights(bad)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

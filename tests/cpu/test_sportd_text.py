@@ -16,8 +16,6 @@ import pytest
 from halo_sport import sportd_text as st
 from halo_sport.sportd_pilot import parse
 
-pytestmark = pytest.mark.cpu
-
 MEN_LR = "AAA_BBB_GAME__010m00_Alpha_One"  # attacks left to right
 MEN_RL = "AAA_BBB_GAME__020m00_Beta_Two"  # attacks right to left
 WOMEN = "COL_KOR_GAME__030m00_Colombia_Three"  # positions from a 360 frame
@@ -193,3 +191,6 @@ def test_parse_reply():
     assert parse(ok, 3) is None  # an option is missing
     assert parse(ok.replace("choice 2", "choice 5"), 2) is None
     assert parse(ok.replace("p=0.30", "p=1.30"), 2) is None
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

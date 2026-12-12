@@ -87,3 +87,6 @@ def test_the_committed_fit_is_from_the_18_calibration_matches_with_provenance_an
     assert np.asarray(fitted["weights"]).shape == (5, 7) and fitted["points"] > 5000
     for p, share in fitted["check"]["coverage"]["all"].items():
         assert share == pytest.approx(float(p), abs=0.02)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -170,3 +170,6 @@ def test_ladder_final_refuses_unarmed():
 
     with pytest.raises(sealed.SealedError):
         lf.build_inputs(__import__("pathlib").Path("/nonexistent"), __import__("pathlib").Path("/nonexistent2"), False)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

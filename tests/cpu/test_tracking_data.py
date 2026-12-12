@@ -91,3 +91,6 @@ def test_idsse_signs_come_from_the_kick_off_not_later_frames():
     later = pos.copy()
     later[1 : n // 2, 0, 0], later[1 : n // 2, 2, 0] = 100.0, 5.0  # keepers swap for the rest of the half
     assert td.idsse_signs(td.Tracking(**{**tr.__dict__, "pos": later})) == want
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

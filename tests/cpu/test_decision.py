@@ -462,3 +462,6 @@ def test_moving_the_true_keeper_inside_his_radius_with_the_same_prompt_leaves_th
         again, *rest = observed(moved, (call, delta))
         assert again == perception
         assert rest == base
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

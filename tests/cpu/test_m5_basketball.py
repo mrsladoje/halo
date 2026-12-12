@@ -249,3 +249,6 @@ def test_m5_full_200_items_contract_balance_twins_and_prompt_reproducibility(tmp
     write_basketball_dataset(out_a, n=20, seed=777, write_twins=False)
     write_basketball_dataset(out_b, n=20, seed=777, write_twins=False)
     assert (out_a / "items.jsonl").read_bytes() == (out_b / "items.jsonl").read_bytes()
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

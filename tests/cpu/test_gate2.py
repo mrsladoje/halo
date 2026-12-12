@@ -162,3 +162,6 @@ def test_mmlu_stratified():
     assert len(got) == 100 and len({r["id"] for r in got}) == 100
     assert {s: sum(r["subject"] == s for r in got) for s in "xyz"} == {"x": 70, "y": 20, "z": 10}
     assert gate2.mmlu_stratified(recs, 100, 1) == got
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -1,5 +1,7 @@
 """The fixed-field proxy_dice diagnostic: fixed positions only, coverage, omissions, and the error split."""
 
+import pytest
+
 from halo_sport.jobs.dice_lenient import cost_critical, fixed_fields, score_fixed
 
 ITEM = {"truth": [{"p": 2 / 3, "v": 45.0, "c": 21.5, "ev": 22.8333}, {"p": 0.625, "v": 49.0, "c": 11.5, "ev": 26.3125}],
@@ -36,3 +38,6 @@ def test_cost_critical():
     assert not cost_critical(ITEM)
     assert cost_critical({"truth": [{"p": 0.5, "v": 10, "ev": 4.0}, {"p": 0.6, "v": 10, "ev": -1.0}]})  # p x payout picks 2, EV picks 1
     assert cost_critical({"truth": [{"p": 0.9, "v": 10, "ev": -2.0}, {"p": 0.5, "v": 10, "ev": 4.0}]})
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

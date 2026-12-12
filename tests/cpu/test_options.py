@@ -1,6 +1,7 @@
 """The option generator of PRD §6.2: the engine labels exactly the aims the prompt shows."""
 
 import numpy as np
+import pytest
 
 from halo_sport.causal_tags import perceived_scene
 from halo_sport.decision import ATTACKERS, DEFENDERS, Perception, SeenPlayer
@@ -76,3 +77,6 @@ def test_the_prompt_names_a_clipped_pass_at_a_teammate_by_the_teammate():
     assert ((51.5, 0.5), "T6") in words
     assert not any(t == "ahead:T6" for _, t in words)
     assert sum(t == "ahead:T2" for _, t in words) == 1
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

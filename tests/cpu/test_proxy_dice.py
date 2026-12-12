@@ -7,8 +7,6 @@ import pytest
 from halo_sport.eval import proxy_dice as pd
 from halo_sport.reward import OptionTruth, engine_answer, score
 
-pytestmark = pytest.mark.cpu
-
 
 def _event(name: str) -> pd.Event:
     return next(e for e in pd.events() if e.name == name)
@@ -49,3 +47,6 @@ def test_built_set_properties():
         assert score(r["target"], truth).reward == pytest.approx(1.0, abs=1e-3)
         low = r["prompt"].lower()
         assert not any(w in low for w in ("football", "basketball", "soccer", "poker", "drone", "offside"))
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

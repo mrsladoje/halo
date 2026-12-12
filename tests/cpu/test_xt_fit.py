@@ -78,3 +78,6 @@ def test_the_calibration_xt_fit_never_writes_over_the_shipped_grid(monkeypatch):
     monkeypatch.setattr("sys.argv", ["xt_fit", "--out", str(XT_GRID_FILE)])
     with pytest.raises(SystemExit, match="Wyscout"):
         xt_fit.main()
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

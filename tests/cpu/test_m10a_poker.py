@@ -293,3 +293,6 @@ def test_ceiling_breaker_variants_dead_cards_and_short_deck(dead_cards: bool, sh
         assert dead_card_ignore_flip_rate(rows, short_deck=short_deck) >= 0.30
     with pytest.raises(ValueError):
         select_poker_base_check_20(rows)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

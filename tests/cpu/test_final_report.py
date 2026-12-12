@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from halo_sport.jobs import final_report as fr
 
@@ -44,3 +45,6 @@ def test_figure1_svg(tmp_path):
     out = tmp_path / "f.svg"
     fr.figure1_svg(lv, lv, out, "t")
     assert out.read_text().startswith("<svg") and out.read_text().count("<polyline") == 3
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

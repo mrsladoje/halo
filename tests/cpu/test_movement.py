@@ -671,3 +671,6 @@ def test_a_sampled_future_spreads_as_the_scaled_covariance_says():
         for team in ("attackers", "defenders"):
             want = getattr(ref, team).pos + k * (getattr(free, team).pos - getattr(ref, team).pos)
             np.testing.assert_allclose(getattr(scaled, team).pos, want, atol=1e-6)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

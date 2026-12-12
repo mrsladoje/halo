@@ -2,6 +2,8 @@
 
 from collections import Counter
 
+import pytest
+
 from halo_sport.jobs.build_sft_v5 import pick_general
 
 
@@ -25,3 +27,6 @@ def test_keeps_every_short_answer_drops_essays_and_stratifies_the_rest():
     kinds = Counter(r["kind"] for r in got if len(r["messages"][-1]["content"]) > 2500)
     assert kinds == {"a": 20, "b": 10}  # in proportion to the 60/30 split of the mid rows
     assert pick_general(rows, n=60, seed=1)[0] == got
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

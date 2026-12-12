@@ -136,3 +136,6 @@ def test_held_out_items_are_sealed_without_the_final_run(rows, spec, monkeypatch
     with pytest.raises(sealed.SealedError):
         sp.main(["score", "--model", str(tmp_path / "x.pkl"), "--m1", str(path), "--matches", "held_out",
                  "--out", str(tmp_path / "s.json")])  # fmt: skip
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

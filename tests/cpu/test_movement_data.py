@@ -162,3 +162,6 @@ def test_attack_signs_never_read_a_later_goalkeeper_position():
     unseen = m.pos.copy()
     unseen[:10, 0] = np.nan  # team 0's keeper unseen at first: the opponents' keeper decides
     assert (md.attack_signs(md.Match10(**{**m.__dict__, "pos": unseen}))[0, :10] == 1).all()
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

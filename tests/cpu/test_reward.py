@@ -803,3 +803,6 @@ def test_fuzzed_extreme_exponents_in_every_number_never_raise():
             invalid += 1
             assert result.reward == -1 and grade == 0
     assert invalid > 1000
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

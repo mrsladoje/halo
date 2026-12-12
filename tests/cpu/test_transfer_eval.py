@@ -129,3 +129,6 @@ def test_paired_bootstrap_item_and_cluster_and_counterfactual_scorer():
     assert res["invariance_rate"] == 1.0
     assert res["offside_carryover_error_rate"] == 0.0
     assert res["delta_p_direction_acc"] == 1.0
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

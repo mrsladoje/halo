@@ -191,3 +191,6 @@ def test_a_deflection_at_10_hz_is_on_its_turn_frame():
     turn = round(fps)
     track = _track(ball, _players(len(ball), (ball[turn][0], ball[turn][1] + 0.8), (60.0, 10.0)), fps)
     assert [c.frame for c in detect_contacts(track)] == [turn]
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

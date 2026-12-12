@@ -298,3 +298,6 @@ def test_the_fitted_scale_puts_the_nominal_share_inside_two_sigma():
     c = fit_scale(m2)
     assert c == pytest.approx(3.0, rel=0.03)
     assert np.mean(m2 / c <= 4.0) == pytest.approx(COVERAGE_NOMINAL, abs=1e-3)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

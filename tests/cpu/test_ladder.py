@@ -306,3 +306,6 @@ def test_gate_fewshot_rows_and_one_sided_rule_audit():
     aud = ls.r3_rule_audit(items, w, LV)
     assert aud["always_commit"] < -0.10 and aud["always_skip"] < 0  # 25% correct: the best constant commits at 0.10
     assert aud["pass"] is (max(v for k, v in aud.items() if not k.startswith("pass")) <= 0.10)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -191,3 +191,6 @@ def test_make_final_data_splices_replay(tmp_path):
     for r in sft:
         has_sys = r["messages"][0]["role"] == "system"
         assert has_sys == (r["source"] == "football")
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

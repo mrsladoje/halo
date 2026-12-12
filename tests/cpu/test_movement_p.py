@@ -5,6 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from halo_sport import gate1a_movement as gm
 from halo_sport import movement_p
@@ -70,3 +71,6 @@ def test_the_delay_fit_scores_the_release_aim_as_check_3_does(monkeypatch):
         engine, query, future, replace(rp, played_aim=rp.aim), movement_p.DELAYS[0]
     )
     assert p_move[0] == at_release != post_release  # the ball's later direction would score another pass
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -2,6 +2,7 @@
 gain whose interval excludes zero, and pure noise gives none."""
 
 import numpy as np
+import pytest
 
 from halo_sport.pass_p_stack import gains, held_out_p
 
@@ -32,3 +33,6 @@ def test_noise_gives_no_gain():
     out = gains(held_out_p(x, offset, y, groups), base, y, groups, draws=300, seed=1)
     assert out["log_loss"]["gain"] < 1e-3
     assert out["log_loss"]["ci"][0] < 0
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

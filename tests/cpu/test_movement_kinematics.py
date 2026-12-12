@@ -322,3 +322,6 @@ def test_contest_players_rejects_impossible_sideways_reach():
     assert reach_time(dfn, np.array([[50.0, 34.0]]), consts.reaction)[0, 0] == 0.0
     got = contest_players(scene, path, samples, intercept, 1, n - 1, consts)
     assert [c for c in got if c.side == 1] == []
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

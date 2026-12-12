@@ -44,3 +44,6 @@ def test_mcnemar_exact():
     assert ss.mcnemar_exact([1, 1, 1, 0], [1, 1, 1, 0])["p_exact"] == 1.0
     r = ss.mcnemar_exact([1] * 10 + [0] * 5, [0] * 10 + [0] * 5)
     assert r["a_only"] == 10 and r["b_only"] == 0 and r["p_exact"] == float(f"{2 / 2**10:.3g}")
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

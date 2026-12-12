@@ -1073,3 +1073,6 @@ def test_the_attack_score_lower_bound_holds_for_slow_players():
     )
     lb = _reach_lower_bound64(slow.pos, np.array([1.0]), np.array([[50.004, 30.0]]), 0.0)
     assert lb[0] <= reach_time_pairs(slow, np.array([0]), np.array([[50.004, 30.0]]), 0.0)[0]
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

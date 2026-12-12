@@ -171,3 +171,6 @@ def test_fixed_probe_split_drops_every_unit_touching_the_probe():
     assert old[0]["group"] not in kept_groups and old[5]["group"] not in kept_groups
     assert "J03WMX:500" not in kept_groups  # joined to scene 0 through its pair_id
     assert len(sft) + facts["rows_dropped_touching_probe"] == len(new)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

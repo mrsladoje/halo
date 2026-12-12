@@ -243,3 +243,6 @@ def test_a_fold_without_its_prior_table_fails_loud():
     y = _outcome(rng, feats["count_true"], 1.0)
     with pytest.raises(KeyError, match="kinematic prior"):
         held_out_values("pass", {ALL_PRIOR: feats}, "true", y, groups, grids, CAP)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

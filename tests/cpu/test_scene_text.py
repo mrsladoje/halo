@@ -17,7 +17,8 @@ from halo_sport.jobs.replay_syntax import leaks
 from halo_sport.reward import TAGS_SYSTEM_PROMPT, engine_answer
 from halo_sport.scene_text import parse_layout, permuted_row, render_scene
 from halo_sport.tag_verifier import verify_tags
-from tests.cpu.test_tag_verifier import KEYS, MOMENT, _frame
+from tests.cpu.test_decision import _frame
+from tests.cpu.test_tag_verifier import KEYS, MOMENT
 
 CORPUS = Path("/Users/admin/Projects/white/data/corpus/corpus-bb2bd150/optionB-v4/rows.jsonl")
 
@@ -101,3 +102,6 @@ def test_tags_block_is_a_leak(text):
 def test_tags_word_alone_is_not_a_leak():
     assert not gate2.strict_leak("Add tags to the post.")
     assert not leaks("Add tags to the post.")
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

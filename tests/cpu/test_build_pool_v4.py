@@ -205,3 +205,6 @@ def test_group_parts_scores_answers():
     assert (nv, n) == (1, 3)
     assert m.shape == (1, 6) and m[0, 0] == pytest.approx(1.0)
     json.dumps(m.tolist())
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

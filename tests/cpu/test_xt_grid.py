@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from halo_sport import kscev
 
@@ -60,3 +61,6 @@ def test_no_runtime_code_imports_socceraction():
         if "offline" not in p.parts and re.search(r"^\s*(import|from)\s+socceraction", p.read_text(), re.M)
     ]
     assert offenders == []
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

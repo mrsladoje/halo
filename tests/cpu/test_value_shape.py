@@ -364,3 +364,6 @@ def test_shipped_value_shape_is_symmetric_and_names_its_inputs_and_weights():
     assert data["sha256"]["weights"]["movement_weights.npz"] == fvs.file_sha256(WEIGHTS)
     assert data["sha256"]["inputs"]["xt_grid.json"] == fvs.file_sha256(fvs.FITTED / "xt_grid.json")
     assert data["excluded"]["turnover:" + fvs.NO_TARGET] > 0
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

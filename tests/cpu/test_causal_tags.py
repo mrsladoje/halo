@@ -488,3 +488,6 @@ def test_the_round4_pass_beyond_the_goal_line_names_its_in_play_margin():
     # Review round 4: row 1986691:16306 slot 4 printed O3:-1.9s, timed beyond the goal line; in play it is -0.7 s.
     scene, names, options, tags = _written_scene_tags("1986691:16306:m:2177")
     assert tags[3].obstacle == "O3:-0.7s"
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

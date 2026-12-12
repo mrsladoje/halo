@@ -146,3 +146,6 @@ def test_cost_opp_batches_one_scene_bit_equal_to_one_point_at_a_time():
     got = cost_opp(FrameFuture(scene), pts, times, CONSTS, MODEL)
     one = np.array([turnover_costs(scene, p[None], CONSTS, MODEL)[0] for p in pts])
     np.testing.assert_array_equal(got, one)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

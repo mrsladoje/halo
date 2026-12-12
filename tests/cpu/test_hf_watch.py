@@ -208,3 +208,6 @@ def test_since_ignores_old_jobs(monkeypatch):
     fake.jobs["id101"]["created_at"] = "2026-12-01T00:00"
     w = make(fake, monkeypatch, ["r-s0"], since="2026-12-08")
     assert w.run(poll_secs=0, sleep=lambda s: None)[0] == hw.EXIT_OK
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

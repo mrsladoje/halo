@@ -253,3 +253,6 @@ def test_a_merge_refuses_missing_repeated_or_mixed_shards(monkeypatch):
     short = [sb.run_shard(i, 3, 6, 7, 2, "abc") for i in range(3)]
     with pytest.raises(ValueError, match="raise the prefix"):
         sb.merge_shards(short, 9)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

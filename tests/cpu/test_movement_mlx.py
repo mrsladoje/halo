@@ -105,3 +105,6 @@ def test_the_update_is_torch_adamw_after_the_clip_and_skips_a_non_finite_gradien
     for k in shapes:
         for got, was in zip(after[:3], (params, m, v), strict=True):
             np.testing.assert_array_equal(np.array(got[k]), np.array(was[k]))
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

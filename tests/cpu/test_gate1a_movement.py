@@ -1166,3 +1166,6 @@ def test_check_7_weighs_every_defender_alike(monkeypatch):
     assert len(responses) == 36 and list(groups[:12]) == ["a"] * 12
     state, numbers, _ = g.decide_anticipation(responses, groups)
     assert state == "fail" and numbers["mean_response_m"].estimate == pytest.approx(0.0825)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

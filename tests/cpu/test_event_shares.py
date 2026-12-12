@@ -542,3 +542,6 @@ def test_the_contact_refit_simulates_every_share_even_with_measured_shares_fitte
     monkeypatch.setattr(es, "simulate", fake_simulate)
     es.refit(None, None, 1)
     assert seen and all(tc.measured is None for tc in seen)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

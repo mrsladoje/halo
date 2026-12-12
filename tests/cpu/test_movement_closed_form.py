@@ -135,3 +135,6 @@ def test_a_run_through_player_keeps_his_speed_on_reaching_an_intermediate_goal_e
     p, v = closed_form(*args, np.array(6.0), run_through=True)
     np.testing.assert_allclose(p[0], goals[-1, 0], atol=1e-9)
     assert np.abs(v).max() == 0.0
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

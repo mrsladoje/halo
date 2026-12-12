@@ -249,3 +249,6 @@ def test_the_verifier_contests_a_pass_only_until_it_leaves_the_pitch():
     assert _pass_tags(scene, option, label, names, engine.consts)[0] == "clear"
     # Row 1986691:16306 slot 4 printed O3:-1.9s, timed 10.84 m beyond the goal line; in play it is -0.7 s.
     assert expected_tags(parse_prompt(ROUND3["1986691:16306:m:2177"]["prompt"]), engine)[3][0] == "O3:-0.7s"
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

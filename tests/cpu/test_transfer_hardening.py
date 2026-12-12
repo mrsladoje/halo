@@ -134,3 +134,6 @@ def test_manifest_has_no_hidden_answers(poker):
     rows, _, _ = te.load_transfer_dataset(poker)
     assert all("prompt" in r and "truth" in r for r in rows)
     assert json.loads((poker / "manifest.json").read_text())["sha256"]["items.jsonl"]
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

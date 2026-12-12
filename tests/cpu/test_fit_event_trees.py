@@ -131,3 +131,6 @@ def test_q_ctrl_is_fitted_on_the_touches_of_failed_passes_only():
     a, b, _ = report["coef"]
     assert 1 / (1 + np.exp(-a)) == pytest.approx(0.5, abs=0.05) and abs(b) < 0.05
     assert report["completed_passes"] == {"n": 400, "kept": 0}
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

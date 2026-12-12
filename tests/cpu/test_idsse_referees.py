@@ -38,3 +38,6 @@ def test_the_shipped_kinematic_priors_are_fitted_on_players_only():
     assert set(shipped) == set(fitted)
     for group, values in fitted.items():
         assert np.allclose(shipped[group], values, atol=6e-4), group
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

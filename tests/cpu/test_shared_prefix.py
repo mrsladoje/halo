@@ -52,3 +52,6 @@ def test_scoring_follow_edit_vs_engine(built):
         assert b[c]["follow_edit"]["mean"] == 0.0 and b[c]["follow_engine"]["mean"] == 1.0
     assert sp.score(items, {})["unedited"]["missing"]["mean"] == 1.0
     assert sp.paired(items, follow, engine, "verdict")["delta"] == 1.0
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

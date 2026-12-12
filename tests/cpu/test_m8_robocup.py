@@ -308,3 +308,6 @@ def test_real_m8_dataset_if_present():
         r1 = json.dumps(extract_real_passes(frames_sample, consts, seed=42), sort_keys=True)
         r2 = json.dumps(extract_real_passes(frames_sample, consts, seed=42), sort_keys=True)
         assert r1 == r2
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

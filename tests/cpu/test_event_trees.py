@@ -978,3 +978,6 @@ def test_a_wide_parry_leaves_the_keeper_where_he_touched_the_ball():
     assert keeper.landing.tolist() == [101.0, GOAL_Y + 4.0]
     reflected = KeeperState((101.0, GOAL_Y), -4.0, consts, 0.9, (101.0, GOAL_Y - 4.0), 1.3125)
     assert reflected.landing.tolist() == [101.0, GOAL_Y - 4.0]
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

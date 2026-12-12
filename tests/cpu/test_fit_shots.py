@@ -293,3 +293,6 @@ def test_the_engine_applies_the_distance_term_of_the_shot_map():
             assert got.fail_modes[k] == pytest.approx(v * (1 - got.p) / (1 - raw.p), rel=1e-9, abs=1e-12)
         ground = Option("ground", (PITCH_X - 40.0, 10.0))
         assert Engine(tilted).label_option(scene, ground).p == Engine(base).label_option(scene, ground).p
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

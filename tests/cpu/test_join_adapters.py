@@ -33,3 +33,6 @@ def test_join_refuses_mismatched_modules_and_patterns():
         ja.join_state(sd1, c1 | {"rank_pattern": {"m.q": 8}}, sd1, c1)
     with pytest.raises(ValueError):
         ja.join_state(sd1, c1 | {"use_dora": True}, sd1, c1)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

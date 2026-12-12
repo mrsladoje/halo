@@ -362,3 +362,6 @@ def test_sample_set_groups_by_cap_and_keeps_order(tmp_path):
     assert [c["text"] for c in out] == ["cap100", "cap200", "cap100", "cap200"]
     assert srv.calls == [(2, 100, fe.TEMPERATURE, 4_300_000), (2, 200, fe.TEMPERATURE, 4_300_000)]
     assert all(c["seed"] == 43 for c in out) and out[3]["prompt_tokens"] == out[1]["prompt_tokens"] + 3
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

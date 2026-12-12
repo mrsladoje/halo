@@ -1,5 +1,7 @@
 """SFT v3 on-policy general replay: evaluation-overlap rules and the answer filter."""
 
+import pytest
+
 from halo_sport.jobs.general_onpolicy import Exclusions, filter_rows, select_prompts
 
 EXCL = Exclusions([
@@ -39,3 +41,6 @@ def test_filter_rows():
     assert [r["id"] for r in rows] == ["general:0"]
     assert rows[0]["messages"][1]["content"] == "A fine answer." and rows[0]["source"] == "general"
     assert facts["dropped"] == {"finish_length": 1, "strict_leak": 1, "sport_in_answer": 1, "no_answer": 1}
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

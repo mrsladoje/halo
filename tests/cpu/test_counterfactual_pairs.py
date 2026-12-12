@@ -82,3 +82,6 @@ def test_pair_rows_share_the_split_with_base_and_mirror(pairs):
         assert base["group"] == other["group"] == f"{d.moment.match}:{d.moment.frame}"  # the mirror's group too
         assert (base["pair_role"], other["pair_role"]) == ("base", "twin")
         assert other["choice_flips"] == twin.flips
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

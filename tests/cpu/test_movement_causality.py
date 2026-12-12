@@ -170,3 +170,6 @@ def test_predicted_scene_pos_and_vel_read_no_later_ball_observation(model):
         for team in ("attackers", "defenders"):
             np.testing.assert_allclose(getattr(s_moved, team).pos, getattr(s_base, team).pos, atol=1e-12)
             np.testing.assert_allclose(getattr(s_moved, team).vel, getattr(s_base, team).vel, atol=1e-12)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

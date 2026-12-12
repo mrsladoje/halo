@@ -158,3 +158,6 @@ def test_the_fit_refuses_a_match_outside_calibration():
     for bad in ("2006363", "2010085"):
         with pytest.raises(ValueError, match="calibration"):
             fss.require_calibration([*fss.gd.CALIBRATION[:2], bad])
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

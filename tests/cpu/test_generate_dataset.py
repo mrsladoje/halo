@@ -574,3 +574,6 @@ def test_a_downside_tag_against_the_sign_of_the_printed_c_drops_the_decision():
     assert not gd.tag_c_sign_ok(SimpleNamespace(keys=[SimpleNamespace(c=-0.2, is_shot=True)], tags=[loss]))
     assert gd.tag_c_sign_ok(SimpleNamespace(keys=[SimpleNamespace(c=-0.2, is_shot=False)], tags=[loss]))
     assert gd.TAG_C_SIGN in gd.drop_counts([gd.TAG_C_SIGN])
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

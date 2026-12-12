@@ -57,3 +57,6 @@ def test_prepare_resume_and_score(tmp_path, monkeypatch, armed):
     assert res["per_seed"][42]["valid_rate"] == 1.0 and res["per_seed"][43]["missing_completions"] == 1
     assert res["per_seed"][43]["valid_rate"] < 1.0
     assert json.dumps(res)
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

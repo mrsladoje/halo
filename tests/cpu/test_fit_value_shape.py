@@ -89,3 +89,6 @@ def test_the_fitted_z_v_normalizes_pc_att_with_the_shape_term():
     oop = np.tile([r["oop_frame"] for r in lost], 2)
     np.testing.assert_allclose(z_c, fvs.cell_normalizer(ic, jc, oop, fit["beta_c"]).round(6), atol=2e-6)
     assert fit["mean_pc_att"] == pytest.approx(np.mean([r["pc_frame"] for r in done]))
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
