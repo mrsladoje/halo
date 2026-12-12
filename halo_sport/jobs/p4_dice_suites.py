@@ -159,7 +159,7 @@ def dc32() -> dict:
     for r in rows:
         by.setdefault(r["situation"], {})[r["variant"]] = r
     blind_all3 = 0
-    for sid, v in by.items():
+    for v in by.values():
         o, c, k_ = v["original"], v["crossing"], v["control"]
         for x in (c, k_):
             assert x["events"] == o["events"]

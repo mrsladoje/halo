@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from halo_sport.eval import shared_prefix as sp
-from halo_sport.reward import OptionTruth, audit_fields, engine_answer, printed_estimate
 
 ROWS = Path("/Users/admin/Projects/white/data/grpo_phase1/final_eval_inputs/spike/p3_base.jsonl")
 
@@ -40,7 +39,7 @@ def test_ev_only_has_no_audit_and_coherent_is_consistent(built):
             assert "audit " not in it["prefill"]
         if it["condition"] == "coherent":
             lines = it["prefill"].splitlines()[1:]
-            assert lines[-1].startswith("audit ") and f"verdict=" in lines[-1]
+            assert lines[-1].startswith("audit ") and "verdict=" in lines[-1]
 
 
 def test_scoring_follow_edit_vs_engine(built):

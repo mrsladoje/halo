@@ -129,7 +129,7 @@ def main(argv: list[str] | None = None) -> None:
         s = c.get("lenient_skill")
         vs = c.get("lenient_vs_f303") or c.get("vs_f303")
         st_ = c.get("strict_skill")
-        print(f"{k:<26} lenient {s[0]:+.3f} [{s[1]:+.3f},{s[2]:+.3f}]"
+        print(f"{k:<26} lenient {s[0]:+.3f} [{s[1]:+.3f},{s[2]:+.3f}]"  # noqa: T201
               + (f" strict {st_[0]:+.3f}" if st_ else "") + (f" cov {c['lenient_valid'][0]:.3f}" if "lenient_valid" in c else "")
               + (f"  vs f303 {vs['diff']:+.3f} [{vs['lo']:+.3f},{vs['hi']:+.3f}]" if vs and vs["n"] else ""))  # fmt: skip
 

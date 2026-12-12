@@ -94,7 +94,7 @@ def trace(paths: dict[str, Path]) -> tuple[dict, dict]:
 
 def target_scenes(p: Path) -> set[tuple[str, int]]:
     out = set()
-    files = [p] if p.is_file() else [x for x in sorted(p.glob("*.jsonl"))]
+    files = [p] if p.is_file() else sorted(p.glob("*.jsonl"))
     for f in files:
         for r in _rows(f):
             for i in _id_fields(r):

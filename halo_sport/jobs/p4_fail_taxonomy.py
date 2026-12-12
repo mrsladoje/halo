@@ -64,7 +64,7 @@ def parse(text: str, k: int) -> dict:
         tail = [float(x) for x in f[-4:] if NUM.match(x)]
         if len(tail) == 4:
             head = [float(x) for x in f[1:-4] if NUM.match(x)]
-            opts[int(f[0])] = dict(zip(("p", "v", "c", "ev"), tail)) | {"pre": head}
+            opts[int(f[0])] = dict(zip(("p", "v", "c", "ev"), tail, strict=False)) | {"pre": head}
     m = list(CHOICE.finditer(body))
     ch = int(m[-1].group(1)) if m else None
     return {"opts": opts, "choice": ch if ch and 1 <= ch <= k else None}
@@ -73,7 +73,7 @@ def parse(text: str, k: int) -> dict:
 def source(w: float, j: int, col: str, head, rows, truth, scale, vcols) -> str:
     """Where a wrong written number came from."""
     row = rows[j]
-    for name, x in zip(head, row):
+    for name, x in zip(head, row, strict=False):
         if name in vcols.values() and name == vcols[col]:
             continue
         if NUM.match(x) and copied(w, float(x)):
@@ -117,9 +117,8 @@ def grade(item, text, head, rows, vcols, p_tol, scale=None):
         # p is written to 2-3 decimals: allow its rounding (0.005 x (v + c)) on top of 0.02 x EV range
         if abs(x["ev"] - own) > 0.02 * span + 0.005 * (abs(x["v"]) + abs(x["c"])):
             flags["arith"] = True
-    if o and r["choice"] in o:
-        if o[r["choice"]]["ev"] < max(x["ev"] for x in o.values()) - 1e-9:
-            flags["choice"] = True
+    if o and r["choice"] in o and o[r["choice"]]["ev"] < max(x["ev"] for x in o.values()) - 1e-9:
+        flags["choice"] = True
     first = next((x for x in ORDER if flags[x]), None)
     return {"top1": r["choice"] == best, "flags": flags, "first": first, "src": srcs,
             "complete": bool(o) and len(o) == k and not flags["v_copy"] and not flags["c_copy"]}
@@ -223,7 +222,7 @@ def main(argv=None):
     txt = json.dumps(res, indent=1, default=str)
     if a.out:
         a.out.write_text(txt + "\n")
-    print(txt)
+    print(txt)  # noqa: T201
 
 
 if __name__ == "__main__":

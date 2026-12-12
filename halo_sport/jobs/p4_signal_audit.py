@@ -131,7 +131,7 @@ def main() -> None:
                      "rule": "max_grad_norm = 4 x median(pre-clip grad_norm over pilot steps with outcome/valid == 1)"}  # fmt: skip
     a.out.write_text(json.dumps(res, indent=1))
     for k, r in res.items():
-        print(k, json.dumps({x: r[x] for x in r if x not in ("per_step", "invalid")}))
+        print(k, json.dumps({x: r[x] for x in r if x not in ("per_step", "invalid")}))  # noqa: T201
 
 
 if __name__ == "__main__":

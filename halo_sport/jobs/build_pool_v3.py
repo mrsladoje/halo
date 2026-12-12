@@ -25,7 +25,6 @@ import json
 import math
 import sys
 from collections import Counter
-from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -224,7 +223,7 @@ def select(args) -> None:
         return len(new)
 
     # Flip pairs first (the spec's Failure 1 lever), then the quotas.
-    for pid, group in sorted(pairs.items(), key=lambda kv: _sha(f"{SEED}:pair:{kv[0]}")):
+    for _pid, group in sorted(pairs.items(), key=lambda kv: _sha(f"{SEED}:pair:{kv[0]}")):
         if any(ok(g) for g in group):
             take(group[0])
     for key, k in q.items():

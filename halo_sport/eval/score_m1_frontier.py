@@ -110,7 +110,7 @@ def run(cli: str, model: str, batch_p: Path, out: Path, workers: int, limit: int
             fh.write(json.dumps(res, ensure_ascii=False) + "\n")
             fh.flush()
             fails += not res["text"]
-            print(f"[{k}/{len(todo)}] {res['id']} rc={res['rc']} {res['wall_s']}s {'EMPTY ' + res['stderr_tail'][-160:] if not res['text'] else ''}", flush=True)  # fmt: skip
+            print(f"[{k}/{len(todo)}] {res['id']} rc={res['rc']} {res['wall_s']}s {'EMPTY ' + res['stderr_tail'][-160:] if not res['text'] else ''}", flush=True)  # fmt: skip  # noqa: T201
             if fails >= 5 and fails > k // 2:
                 raise SystemExit(f"{fails} empty answers in {k}: stopping (rate limit or sign-in?)")
     return {"todo": len(todo), "empty": fails}
@@ -171,7 +171,7 @@ def score(final_sealed_run: bool, out: Path, extra_raw: Sequence[Path]) -> dict:
                 s, t = _skill_choice(by_id[c["id"]], ch)
                 per[c["id"]] = (s, t, float(ch is not None))
         if len(per) < len(ids):
-            print(f"{f.name}: {len(per)}/{len(ids)} items answered; missing items score 0 (chance)")
+            print(f"{f.name}: {len(per)}/{len(ids)} items answered; missing items score 0 (chance)")  # noqa: T201
         rows[f.stem] = {"skill": {i: per.get(i, (0.0, 0.0, 0.0))[0] for i in ids},
                         "top1": {i: per.get(i, (0.0, 0.0, 0.0))[1] for i in ids},
                         "coverage": {i: per.get(i, (0.0, 0.0, 0.0))[2] for i in ids},
@@ -185,7 +185,7 @@ def score(final_sealed_run: bool, out: Path, extra_raw: Sequence[Path]) -> dict:
             res["rows"][name]["vs_f303"] = paired_cluster(r["skill"], rows["f303"]["skill"], grp)
         if r.get("answered", len(ids)) < len(ids):  # partial CLI run: the paired comparison on the answered items only
             ans = r["answered_ids"]
-            sub = lambda d: {i: d[i] for i in ans}  # noqa: E731
+            sub = lambda d, ans=ans: {i: d[i] for i in ans}  # noqa: E731
             res["rows"][name]["answered_only"] = {
                 "n": len(ans), "skill": cluster_boot(sub(r["skill"]), grp), "top1": cluster_boot(sub(r["top1"]), grp),
                 "vs_f303": paired_cluster(sub(r["skill"]), sub(rows["f303"]["skill"]), grp),
@@ -218,14 +218,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument(sealed.CLI_FLAG, dest="final_sealed_run", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "batch":
-        print(batch(a.mode, a.out, a.gepa_best), "prompts ->", a.out)
+        print(batch(a.mode, a.out, a.gepa_best), "prompts ->", a.out)  # noqa: T201
     elif a.cmd == "run":
-        print(run(a.cli, a.model, a.batch, a.out, a.workers, a.limit))
+        print(run(a.cli, a.model, a.batch, a.out, a.workers, a.limit))  # noqa: T201
     else:
         res = score(a.final_sealed_run, a.out, a.raw)
         for k, v in res["rows"].items():
             vs = v.get("vs_f303")
-            print(f"{k:<40} skill {v['skill'][0]:+.3f} [{v['skill'][1]:+.3f},{v['skill'][2]:+.3f}] top1 {v['top1'][0]:.3f}"
+            print(f"{k:<40} skill {v['skill'][0]:+.3f} [{v['skill'][1]:+.3f},{v['skill'][2]:+.3f}] top1 {v['top1'][0]:.3f}"  # noqa: T201
                   f" cov {v['coverage']:.2f}" + (f"  vs f303 {vs['diff']:+.3f} [{vs['lo']:+.3f},{vs['hi']:+.3f}]" if vs else ""))  # fmt: skip
 
 

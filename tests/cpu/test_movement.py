@@ -456,7 +456,7 @@ def test_scene_context_handles_empty_defenders_without_warning():
 
 
 def test_v2_network_causality_mirror_and_mlx_parity():
-    from halo_sport.movement import V2_DEFAULT_CONFIG
+    from halo_sport.movement import V2_DEFAULT_CONFIG  # noqa: PLC0415
 
     cfg = dict(
         V2_DEFAULT_CONFIG,
@@ -498,7 +498,7 @@ def test_v2_network_causality_mirror_and_mlx_parity():
 
     # NumPy <-> MLX parity (when MLX is installed)
     mx = pytest.importorskip("mlx.core")
-    from halo_sport.train_movement_mlx import network_v2
+    from halo_sport.train_movement_mlx import network_v2  # noqa: PLC0415
 
     prev_dev = mx.default_device()
     mx.set_default_device(mx.cpu)

@@ -242,7 +242,7 @@ def main(argv: list[str] | None = None) -> None:
     txt = json.dumps(res, indent=1)
     if a.out:
         a.out.write_text(txt + "\n")
-    print(txt)
+    print(txt)  # noqa: T201
 
 
 if __name__ == "__main__":

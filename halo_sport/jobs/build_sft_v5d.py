@@ -569,7 +569,7 @@ def devsuite(args) -> None:
     pairs: dict[str, list] = {f: [] for f in FAMILIES}
     rej: Counter = Counter()
     fams = ("invariance", "crossing", "noncrossing")
-    for sc, r in by_scene.items():  # each scene to the family most behind that it can serve (scene split)
+    for r in by_scene.values():  # each scene to the family most behind that it can serve (scene split)
         for fam in sorted((f for f in fams if len(pairs[f]) < args.per_family), key=lambda f: len(pairs[f])):
             prefer = None
             if fam in DIRECTIONS:
@@ -593,7 +593,7 @@ def devsuite(args) -> None:
         pairs["physical"].append(got)
     # unhinted columns-only copy set (reserved families): honest stakes and winner-moving permutations
     copyset = []
-    for k, (sc, r) in enumerate(by_scene.items()):
+    for k, r in enumerate(by_scene.values()):
         if len(copyset) >= args.copy_n:
             break
         rng = _rng(r["id"], "copy")
@@ -626,7 +626,7 @@ def devsuite(args) -> None:
            "sha256": sha, "source": {"dev_rows": hashlib.sha256(args.dev_rows.read_bytes()).hexdigest(),
                                      "p3": hashlib.sha256(args.p3.read_bytes()).hexdigest()}}  # fmt: skip
     (out / "manifest.json").write_text(json.dumps(man, indent=1) + "\n")
-    print(json.dumps(man, indent=1))
+    print(json.dumps(man, indent=1))  # noqa: T201
 
 
 def main(argv: list[str] | None = None) -> None:

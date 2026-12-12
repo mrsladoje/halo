@@ -26,7 +26,7 @@ def hf(args) -> None:
             model = getattr(tf, cls).from_pretrained(args.model, dtype=torch.bfloat16, device_map="cuda")
             break
         except Exception as e:  # noqa: BLE001
-            print(f"{cls}: {type(e).__name__}: {str(e)[:200]}")
+            print(f"{cls}: {type(e).__name__}: {str(e)[:200]}")  # noqa: T201
     assert model is not None, "could not load the merged model"
     model.eval()
     out = []
@@ -39,14 +39,14 @@ def hf(args) -> None:
         lp = torch.log_softmax(logits, -1)
         v, i = torch.topk(lp, 20)
         out.append({"id": it["id"], "n_prompt_tokens": len(ids),
-                    "top": {tok.decode([int(t)]): float(x) for t, x in zip(i.tolist(), v.tolist())},
+                    "top": {tok.decode([int(t)]): float(x) for t, x in zip(i.tolist(), v.tolist(), strict=False)},
                     "top_ids": [int(t) for t in i.tolist()]})  # fmt: skip
     Path(args.out).write_text("".join(json.dumps(r) + "\n" for r in out))
     sha = hashlib.sha256()
     for f in sorted(Path(args.model).glob("*.safetensors")):
         sha.update(f.name.encode())
         sha.update(str(f.stat().st_size).encode())
-    print(json.dumps({"logits_hf": len(out), "merged_files_size_sha": sha.hexdigest()}))
+    print(json.dumps({"logits_hf": len(out), "merged_files_size_sha": sha.hexdigest()}))  # noqa: T201
 
 
 def compare(hf_path: Path, vllm_path: Path) -> dict:
@@ -79,7 +79,7 @@ def main(argv=None) -> None:
     if a.cmd == "hf":
         hf(a)
     else:
-        print(json.dumps(compare(a.hf, a.vllm), indent=1))
+        print(json.dumps(compare(a.hf, a.vllm), indent=1))  # noqa: T201
 
 
 if __name__ == "__main__":

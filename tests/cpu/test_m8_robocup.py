@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import gzip
 import json
-import os
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -237,7 +237,7 @@ def test_binary_ssl_log_parser_single_source_prekick_filter_and_real_pass_extrac
 
 def test_real_m8_dataset_if_present():
     """Verify the generated 200-item real-log M8 dataset, SHA-256s, shortcut/CV gates, and raw-log determinism."""
-    from halo_sport.eval import sealed
+    from halo_sport.eval import sealed  # noqa: PLC0415
 
     out_dir = Path("/Users/admin/Projects/white/data/eval/m8")
     # The real M8 set is sealed: this test runs only inside the single final run (it never opens a file before).

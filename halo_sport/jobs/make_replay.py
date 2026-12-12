@@ -37,9 +37,9 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from halo_sport.jobs.gate1d_split import units  # noqa: E402
-from halo_sport.jobs.replay_syntax import LEAK_RE, leaks, scaled  # noqa: E402,F401
 from halo_sport.jobs.make_final_data import SEED as SPLIT_SEED  # noqa: E402
 from halo_sport.jobs.make_final_data import pool_size, split  # noqa: E402
+from halo_sport.jobs.replay_syntax import LEAK_RE, leaks, scaled  # noqa: E402,F401
 
 SEED = 2026_1208
 MAX_TOKENS = 4096
@@ -112,7 +112,7 @@ def parse_options(prompt: str) -> list[dict]:
     else:  # compact / reordered table with a header line
         cols = lines[0].split()
         for ln in lines[1:]:
-            d = dict(zip(cols, ln.split()))
+            d = dict(zip(cols, ln.split(), strict=False))
             out.append({"id": int(d["id"]), "target": d["target"], "type": d["type"]})
     return out
 
@@ -285,7 +285,7 @@ def build_plain(rows, probe, n_needed: int, seed: int):
 
 def general_rows(parquet: Path, n: int, seed: int) -> tuple[list[dict], dict]:
     if parquet.suffix == ".parquet":
-        import pyarrow.parquet as pq
+        import pyarrow.parquet as pq  # noqa: PLC0415
 
         table = pq.read_table(parquet, columns=["prompt_id", "messages"]).to_pylist()
     else:  # the same shard converted to JSON lines (prompt_id, messages), for a Python without pyarrow

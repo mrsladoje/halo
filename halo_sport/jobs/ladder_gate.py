@@ -456,7 +456,6 @@ def dev_evidence(inputs: Path, raw: Path) -> dict:
     r3s = ls.r3_score(shared, texts_of(s, "r3_s2_shared", "decision"), w)
     r3o = ls.r3_score(own, texts_of(s, "r3_s2_own", "decision"), w)
     r3bo = ls.r3_score(shared, texts_of(b, "r3_s2_shared", "factored"), w)  # base own arm = shared arm
-    drop = ("per_question",)
     r1_items = _rows(inputs / "r1.jsonl")
     r1b, r1s = (
         ls.r1_score(r1_items, texts_of(b, "r1", "factored")),

@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> None:
     (a.out / "adapter_config.json").write_text(json.dumps(cfg, indent=2) + "\n")
     if a.report:
         a.report.write_text(json.dumps(rep, indent=1) + "\n")
-    print(json.dumps(rep))
+    print(json.dumps(rep))  # noqa: T201
 
 
 if __name__ == "__main__":

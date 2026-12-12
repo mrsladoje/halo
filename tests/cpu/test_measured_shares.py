@@ -45,7 +45,10 @@ NEAR_MATE = (PITCH_X - 8.0, GOAL_Y - 4.0)
 FAR_MATE = (PITCH_X - 30.0, GOAL_Y - 20.0)
 
 
-def _shot_tree(tc: TreeConstants, scene: Scene, option=Option("shot:placed", (GOAL_Y + 2.0, 0.5))):
+SHOT_OPTION = Option("shot:placed", (GOAL_Y + 2.0, 0.5))
+
+
+def _shot_tree(tc: TreeConstants, scene: Scene, option=SHOT_OPTION):
     trees = EventTrees(tc)
     seen = []
     original = trees.shot_tree

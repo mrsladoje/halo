@@ -133,7 +133,7 @@ def test_counterfactual_pairs_use_echo_cells():
 
 
 def test_score_transfer_reports_echo_keys():
-    from halo_sport.jobs import final_eval as fe
+    from halo_sport.jobs import final_eval as fe  # noqa: PLC0415
 
     rows = _rows(n=2)
     comps = {42: [{"id": r["id"], "text": _echo(engine_answer(_truth(r)), 1, [option_cells(r["prompt"])[0][0]])}
@@ -145,7 +145,7 @@ def test_score_transfer_reports_echo_keys():
 
 
 def test_final_eval_never_names_m10b():
-    from halo_sport.jobs import final_eval as fe
+    from halo_sport.jobs import final_eval as fe  # noqa: PLC0415
 
     assert "t_m10b" not in fe.SET_FILES and "m10b" not in fe.TRANSFER.values()
     assert not any("m10b" in f for f in fe.SET_FILES.values())
@@ -153,7 +153,7 @@ def test_final_eval_never_names_m10b():
 
 
 def test_ladder_final_plan_has_no_native_thinking_and_mode_c():
-    from halo_sport.jobs import ladder_final as lf
+    from halo_sport.jobs import ladder_final as lf  # noqa: PLC0415
 
     assert set(lf.PLAN) == {"base", "sft-v5g", "f303", "c303", "soup"}
     for name, plan in lf.PLAN.items():
@@ -165,8 +165,8 @@ def test_ladder_final_plan_has_no_native_thinking_and_mode_c():
 
 
 def test_ladder_final_refuses_unarmed():
-    from halo_sport.eval import sealed
-    from halo_sport.jobs import ladder_final as lf
+    from halo_sport.eval import sealed  # noqa: PLC0415
+    from halo_sport.jobs import ladder_final as lf  # noqa: PLC0415
 
     with pytest.raises(sealed.SealedError):
         lf.build_inputs(__import__("pathlib").Path("/nonexistent"), __import__("pathlib").Path("/nonexistent2"), False)

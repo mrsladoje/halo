@@ -128,7 +128,7 @@ def build(args) -> None:
     st = [m for m in meta if m["type"] == "stakes"]
     leak = {"old_name_in_option_columns": 0, "cf3_names": 0, "cf3_slot": 0, "cf3_scales": 0, "v5g_reserved_slot": 0,
             "v4b_scale_values": 0, "transfer_words": 0}  # fmt: skip
-    for i, r in rows.items():
+    for r in rows.values():
         cols = set(v5e.option_columns(r["prompt"]))
         toks = set(r["prompt"].replace("=", " ").split())
         leak["old_name_in_option_columns"] += bool(cols & olds)

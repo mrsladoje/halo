@@ -44,9 +44,9 @@ def _misses(frame: Frame, seed: int) -> list[tuple]:
 def _frame(**changes) -> Frame:
     att = np.array([(60.03, 34.04), (70.06, 25.05), (72.04, 45.06), (40.05, 34.05), (5.0, 34.0)], float)
     dfn = np.array([(66.05, 32.05), (75.04, 30.06), (52.06, 36.04), (103.0, 34.0)], float)
-    base = dict(att_pos=att, att_vel=np.tile([[2.04, 0.05]], (5, 1)), def_pos=dfn,
-                def_vel=np.tile([[-1.05, 0.46]], (4, 1)), passer=0, att_gk=4, def_gk=3,
-                past_att_pos=att - [[3.0, 0.0]], past_def_pos=dfn + [[1.5, -0.7]], past_age=1.5)  # fmt: skip
+    base = {"att_pos": att, "att_vel": np.tile([[2.04, 0.05]], (5, 1)), "def_pos": dfn,
+                "def_vel": np.tile([[-1.05, 0.46]], (4, 1)), "passer": 0, "att_gk": 4, "def_gk": 3,
+                "past_att_pos": att - [[3.0, 0.0]], "past_def_pos": dfn + [[1.5, -0.7]], "past_age": 1.5}  # fmt: skip
     base.update(changes)
     return Frame(**base)
 

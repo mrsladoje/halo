@@ -207,15 +207,15 @@ def main() -> None:
     a.out.write_text(json.dumps(out, indent=1) + "\n")
     for name in ("v4c", "v4b"):
         r = out[name]
-        print(f"== {name}: valid {r['valid']} useful(train) {r['useful_share_train']} eligible {r['eligible']} "
+        print(f"== {name}: valid {r['valid']} useful(train) {r['useful_share_train']} eligible {r['eligible']} "  # noqa: T201
               f"groups {r['groups_train_ge6_valid']} invalid share sq adv {r['invalid_share_sq_adv_full']}")
-        print("   valid by type", {k: v["valid"] for k, v in r["valid_by_type"].items()})
-        print("   raw shares (PRD w, diag)", {k: (v["share"], v["lo"], v["hi"]) for k, v in r["raw_shares_prd_diag_ci"].items()})
-        print("   solved", r["solved"]["full"], "choice", r["solved"]["choice"], "minus_audit", r["solved"]["minus_audit"],
+        print("   valid by type", {k: v["valid"] for k, v in r["valid_by_type"].items()})  # noqa: T201
+        print("   raw shares (PRD w, diag)", {k: (v["share"], v["lo"], v["hi"]) for k, v in r["raw_shares_prd_diag_ci"].items()})  # noqa: T201
+        print("   solved", r["solved"]["full"], "choice", r["solved"]["choice"], "minus_audit", r["solved"]["minus_audit"],  # noqa: T201
               r["solved"]["minus_audit_how"])
-        print("   masking", r["masking_train_groups"], "fallback", r["fallback"], r["fallback_reasons"])
-        print("   WEIGHTS", json.dumps(r["weights"]))
-        print("   realized", r["realized_shares"])
+        print("   masking", r["masking_train_groups"], "fallback", r["fallback"], r["fallback_reasons"])  # noqa: T201
+        print("   WEIGHTS", json.dumps(r["weights"]))  # noqa: T201
+        print("   realized", r["realized_shares"])  # noqa: T201
 
 
 if __name__ == "__main__":

@@ -750,7 +750,7 @@ BOUNDARY_PROBABILITIES = [
 
 @pytest.mark.parametrize("token,valid", BOUNDARY_PROBABILITIES)
 def test_an_out_of_range_probability_grades_zero_and_never_raises(token, valid):
-    from halo_sport import env
+    from halo_sport import env  # noqa: PLC0415
 
     for line in range(4):
         fields = LINES[line].split()
@@ -783,7 +783,7 @@ def _extreme_number(rng: random.Random) -> str:
 def test_fuzzed_extreme_exponents_in_every_number_never_raise():
     """Every numeric field (p, V, C, EV, audit p, ratio and p_break) with extreme exponents: a grade always comes back, and
     an invalid answer always has R = -1 and grade 0."""
-    from halo_sport import env
+    from halo_sport import env  # noqa: PLC0415
 
     rng = random.Random(20261208)
     invalid = 0

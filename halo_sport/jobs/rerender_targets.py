@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> None:
     args.out.mkdir(parents=True, exist_ok=False)
     rows = [json.loads(line) for line in args.rows.read_text().splitlines() if line.strip()]
     new_rows = [rerender(r) for r in rows]
-    print(f"re-rendered {len(new_rows)} rows; format-only and full-marks checks pass", flush=True)
+    print(f"re-rendered {len(new_rows)} rows; format-only and full-marks checks pass", flush=True)  # noqa: T201
     pairs = [(r["id"], r["prompt"], r["target"]) for r in new_rows]
     disagree = {}
     with ProcessPoolExecutor(args.verify_workers) as pool:
@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> None:
             if out:
                 disagree[rid] = out
             if n % 1000 == 0:
-                print(f"verified {n}/{len(pairs)}, disagreements {len(disagree)}", flush=True)
+                print(f"verified {n}/{len(pairs)}, disagreements {len(disagree)}", flush=True)  # noqa: T201
     if disagree:
         sys.exit(f"tag_verifier disagrees on {len(disagree)} rows, first: {next(iter(disagree.items()))}")
     out_rows = args.out / "rows.jsonl"
@@ -142,7 +142,7 @@ def main(argv: list[str] | None = None) -> None:
         "checks": {"format_only": len(new_rows), "full_marks": len(new_rows), "tag_verifier_agree": len(new_rows)},
     }
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
-    print(json.dumps(manifest, indent=1))
+    print(json.dumps(manifest, indent=1))  # noqa: T201
 
 
 if __name__ == "__main__":

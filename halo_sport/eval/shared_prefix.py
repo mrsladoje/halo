@@ -100,7 +100,7 @@ def build_items(rows: Sequence[Mapping]) -> tuple[list[dict], dict]:
         common = {"scene": r["id"], "match": r["match"], "system": r["system"], "prompt": r["prompt"],
                   "k": len(truth), "engine_best": best, "engine_pick": pick, "margin": margin, "band": r.get("band")}  # fmt: skip
 
-        def add(cond: str, prefill: str, edit_pick: int, direction: str | None) -> None:
+        def add(cond: str, prefill: str, edit_pick: int, direction: str | None, common=common, r=r) -> None:
             out.append(common | {"id": f"{r['id']}:{cond}", "condition": cond, "prefill": prefill,
                                  "edit_pick": edit_pick, "direction": direction,
                                  "max_tokens": MAX_TOKENS[cond]})  # fmt: skip
@@ -263,14 +263,14 @@ def main(argv: list[str] | None = None) -> None:
         (a.out / "items.jsonl").write_text("".join(json.dumps(x) + "\n" for x in items))
         man["rows_sha256"] = hashlib.sha256(a.rows.read_bytes()).hexdigest()
         (a.out / "manifest.json").write_text(json.dumps(man, indent=1) + "\n")
-        print(json.dumps(man, indent=1))
+        print(json.dumps(man, indent=1))  # noqa: T201
     else:
         items = [json.loads(x) for x in a.items.read_text().splitlines() if x.strip()]
         res = score(items, load_comps(a.raw))
         txt = json.dumps(res, indent=1)
         if a.out:
             a.out.write_text(txt + "\n")
-        print(txt)
+        print(txt)  # noqa: T201
 
 
 if __name__ == "__main__":

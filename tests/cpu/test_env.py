@@ -253,7 +253,7 @@ def test_environment_weights_arms(env):
     record = grpo_record(ROW)
     full = kscev_env.KscevDecisionEnvironment()
     assert kscev_env.KscevDecisionEnvironment(weights={}).reward_config == full.reward_config
-    zero = dict(choice=0.45, p=0, vc=0, why=0, arith=0, audit=0)
+    zero = {"choice": 0.45, "p": 0, "vc": 0, "why": 0, "arith": 0, "audit": 0}
     choice45 = kscev_env.KscevDecisionEnvironment(weights=zero)
     assert choice45.reward_config.weights == kscev_env.RewardWeights(**zero)
     no_audit = kscev_env.KscevDecisionEnvironment(weights={"audit": 0})
@@ -265,7 +265,7 @@ def test_environment_weights_arms(env):
 
 
 @pytest.mark.parametrize("bad", [{"chioce": 1.0}, {"audit": -0.1}, {"audit": float("nan")}, {"audit": True},
-                                 dict(choice=0, p=0, vc=0, why=0, arith=0, audit=0)])
+                                 {"choice": 0, "p": 0, "vc": 0, "why": 0, "arith": 0, "audit": 0}])
 def test_environment_weights_refused(env, bad):
     with pytest.raises(ValueError):
         kscev_env.KscevDecisionEnvironment(weights=bad)
@@ -277,13 +277,13 @@ def test_environment_weights_and_choice_only_refused(env):
 
 
 def test_reward_weights_helper():
-    from halo_sport.reward import RewardWeights
+    from halo_sport.reward import RewardWeights  # noqa: PLC0415
 
     assert kscev_env.reward_weights({}) == RewardWeights()
     assert kscev_env.reward_weights({"audit": 0}) == RewardWeights(audit=0.0)
-    zero = dict(choice=0.45, p=0, vc=0, why=0, arith=0, audit=0)
+    zero = {"choice": 0.45, "p": 0, "vc": 0, "why": 0, "arith": 0, "audit": 0}
     assert kscev_env.reward_weights(zero) == RewardWeights(**zero)
     for bad in ({"chioce": 1.0}, {"audit": -0.1}, {"audit": float("nan")}, {"audit": True}, {"audit": float("inf")},
-                dict(choice=0, p=0, vc=0, why=0, arith=0, audit=0)):
+                {"choice": 0, "p": 0, "vc": 0, "why": 0, "arith": 0, "audit": 0}):
         with pytest.raises(ValueError):
             kscev_env.reward_weights(bad)

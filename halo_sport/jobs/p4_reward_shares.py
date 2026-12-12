@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> None:
         comp, pool, log, wj = rest.split(":", 3)
         w = json.loads(wj)
         res[name] = {"weights": w, "log": log_halves(Path(log)), "reward": shares(Path(comp), Path(pool), w)}
-        print(name, json.dumps(res[name]["log"]), json.dumps({h: v["shares"] for h, v in res[name]["reward"].items()}))
+        print(name, json.dumps(res[name]["log"]), json.dumps({h: v["shares"] for h, v in res[name]["reward"].items()}))  # noqa: T201
     a.out.write_text(json.dumps(res, indent=1) + "\n")
 
 

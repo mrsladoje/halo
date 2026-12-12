@@ -217,7 +217,7 @@ def main(argv: list[str] | None = None) -> None:
         res = build_frontier100(a.out, a.final_sealed_run)
     else:
         res = build_sealed(a.gepa_best, a.fewshot, a.out, a.final_sealed_run)
-    print(json.dumps(res, indent=1)[:4000])
+    print(json.dumps(res, indent=1)[:4000])  # noqa: T201
 
 
 if __name__ == "__main__":

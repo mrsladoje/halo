@@ -197,7 +197,7 @@ def test_group_parts_scores_answers():
               "downside": "exposed:1", "target": "T1"},
              {"p": 0.5, "v": 1.0, "c": 1.0, "ev": 0.0, "is_shot": False, "obstacle": "clear", "upside": "open",
               "downside": "exposed:1", "target": "T2"}]  # fmt: skip
-    from halo_sport.reward import OptionTruth, engine_answer
+    from halo_sport.reward import OptionTruth, engine_answer  # noqa: PLC0415
 
     target = engine_answer([OptionTruth(**o) for o in truth])
     item = {"id": "x", "truth": truth, "listed_ids": [], "prompt": ""}

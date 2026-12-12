@@ -96,7 +96,7 @@ def compare(expected: dict[str, dict], remote: dict[str, dict], prefix: str) -> 
 
 
 def hub_api():
-    from huggingface_hub import HfApi
+    from huggingface_hub import HfApi  # noqa: PLC0415
 
     return HfApi()
 
@@ -138,7 +138,7 @@ def push(api, repo: str, local_dir: Path, path_in_repo: str = "", hash_files: bo
 
 
 def read_manifests(api, repo: str, remote: dict[str, dict]) -> dict[str, dict]:
-    from huggingface_hub import hf_hub_download
+    from huggingface_hub import hf_hub_download  # noqa: PLC0415
 
     out = {}
     for path in sorted(p for p in remote if p.startswith(MANIFESTS + "/") and p.endswith(".json")):

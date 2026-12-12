@@ -529,7 +529,7 @@ def test_the_race_fit_recovers_a_known_share_and_beats_the_constant_forecast():
 def test_the_contact_refit_simulates_every_share_even_with_measured_shares_fitted(monkeypatch):
     """PRD §6.1: the measured shares replace only what is still outside after the refit, so the refit itself scores
     the simulated shares of every grid point."""
-    from halo_sport.event_trees import MeasuredShares
+    from halo_sport.event_trees import MeasuredShares  # noqa: PLC0415
 
     seen = []
 

@@ -20,12 +20,11 @@ from halo_sport.kscev import (
     Scene,
     ValueModel,
     attackers_out_of_position_scenes,
-    turnover_costs,
     xt_at,
     xt_cell,
     xt_opp_at,
 )
-from halo_sport.scene_future import SceneFuture, prefetch_each, prefetch_times
+from halo_sport.scene_future import SceneFuture, prefetch_times
 
 # A goal kick is taken from the goal area; 5.5 m is its depth.
 GOAL_AREA_DEPTH = 5.5

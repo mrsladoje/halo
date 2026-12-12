@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     save_file(sd, str(args.out / "adapter_model.safetensors"), metadata={"format": "pt"})
     (args.out / "adapter_config.json").write_text(json.dumps(cfg, indent=2) + "\n")
-    print(f"joined {len(_modules(sd))} modules: r {cfg1['r']} + {cfg2['r']} = {cfg['r']}, worst rel. error {worst:.2e}")
+    print(f"joined {len(_modules(sd))} modules: r {cfg1['r']} + {cfg2['r']} = {cfg['r']}, worst rel. error {worst:.2e}")  # noqa: T201
 
 
 if __name__ == "__main__":

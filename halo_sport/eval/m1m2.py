@@ -214,7 +214,13 @@ def m2_job(args) -> dict:
     """One real pass -> one prompt with the played pass as an option, or the reason it is dropped."""
     from halo_sport import generate_dataset as gd  # noqa: PLC0415
     from halo_sport.causal_tags import perceived_scene  # noqa: PLC0415
-    from halo_sport.decision import ATTACKERS, PromptOption, assign_ids, perceive, perception_drop_reason  # noqa: PLC0415
+    from halo_sport.decision import (  # noqa: PLC0415
+        ATTACKERS,
+        PromptOption,
+        assign_ids,
+        perceive,
+        perception_drop_reason,
+    )
     from halo_sport.gate1a_movement import query_at, track  # noqa: PLC0415
     from halo_sport.options import MAX_OPTIONS, decision_options, pass_option  # noqa: PLC0415
 

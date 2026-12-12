@@ -129,7 +129,7 @@ def test_main_writes_sets_and_manifest(tmp_path):
 
 
 def test_main_refuses_held_out_matches(tmp_path):
-    from halo_sport import tracking_data as td
+    from halo_sport import tracking_data as td  # noqa: PLC0415
 
     rows = fake_corpus(50)
     rows[0] |= {"match": sorted(td.SC_HELD_OUT)[0]}
@@ -161,7 +161,7 @@ class FakeApi:
         return SimpleNamespace(oid="abc123")
 
     def list_repo_tree(self, repo, recursive=True, expand=True, revision=None):
-        import hashlib
+        import hashlib  # noqa: PLC0415
 
         for path, data in self.files.items():
             lfs = SimpleNamespace(sha256=hashlib.sha256(data).hexdigest()) if len(data) > 10 else None

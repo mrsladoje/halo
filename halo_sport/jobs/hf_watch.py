@@ -165,7 +165,7 @@ class Watcher:
         self.result: tuple[int, str] | None = None
 
     def log(self, msg: str) -> None:
-        print(f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} {msg}", file=self.out, flush=True)
+        print(f"{dt.datetime.now(dt.UTC):%Y-%m-%dT%H:%M:%SZ} {msg}", file=self.out, flush=True)
 
     def set_state(self, js: JobState, state: str, reason: str = "") -> None:
         if (state, reason) != (js.state, js.reason):
@@ -177,10 +177,8 @@ class Watcher:
         jid = job["id"]
         if jid not in self.classified:
             _, message = status_of(inspect_job(self.hf, jid, self.namespace))
-            if INFRA_PATTERNS.search(message):
-                logs = ""  # the message is decisive; skip the log fetch
-            else:
-                logs = job_logs(self.hf, jid, self.namespace)
+            # an infrastructure message is decisive: skip the log fetch
+            logs = "" if INFRA_PATTERNS.search(message) else job_logs(self.hf, jid, self.namespace)
             cls = classify(message, logs)
             self.classified[jid] = (cls, message, traceback_tail(logs) if cls == "CODE" else "")
         return self.classified[jid]
@@ -288,7 +286,7 @@ class Watcher:
     def write_status(self, final: tuple[int, str] | None = None) -> None:
         if not self.status_file:
             return
-        d = {"updated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "labels": self.labels,
+        d = {"updated_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"), "labels": self.labels,
              "summary": self.summary(), "jobs": {n: asdict(js) for n, js in self.jobs.items()}}
         if final:
             d["exit_code"], d["exit_reason"] = final
@@ -347,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
           f"max retries {a.max_retries}{', NO RETRY (read only)' if a.no_retry else ''}")
     code, reason = w.run(poll_secs=a.poll, once=a.once)
     if code:
-        print(f"hf_watch: exit {code}: {reason}", file=sys.stderr)
+        print(f"hf_watch: exit {code}: {reason}", file=sys.stderr)  # noqa: T201
     return code
 
 

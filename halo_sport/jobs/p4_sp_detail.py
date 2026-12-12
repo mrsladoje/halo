@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> None:
         label, d = r.split("=", 1)
         res["models"][label] = detail(items, sp.load_comps(Path(d)))
     a.out.write_text(json.dumps(res, indent=1, default=float) + "\n")
-    print(json.dumps({"baselines": {k: v["follow_edit"] for k, v in res["baselines"].items()},
+    print(json.dumps({"baselines": {k: v["follow_edit"] for k, v in res["baselines"].items()},  # noqa: T201
                       "models": {k: {c: v["score"][c]["follow_edit"]["mean"] for c in v["score"]}
                                  for k, v in res["models"].items()}}, indent=1))  # fmt: skip
 

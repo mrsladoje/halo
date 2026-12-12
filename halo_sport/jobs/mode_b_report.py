@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
         figure(money, a.figure)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(out, indent=1, default=float) + "\n")
-    print(json.dumps({"scored": list(out["per_model"])}))
+    print(json.dumps({"scored": list(out["per_model"])}))  # noqa: T201
 
 
 def figure(money: dict, path: Path) -> None:

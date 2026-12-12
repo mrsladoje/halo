@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> None:
                 "column_pairs_used": len(used), "builder": "build_sft_v5f.py (wraps build_sft_v5e.build)",
                 "scene_reuse": "v5d/v5e family scenes allowed (parent v5); pools incl. pool v4 candidates blocked"})  # fmt: skip
     (a.out / "final_manifest.json").write_text(json.dumps(man, indent=1) + "\n")
-    print(json.dumps({"rows": man["sft_rows_total"], "pairs": man["pairs"], "column_pairs_used": len(used),
+    print(json.dumps({"rows": man["sft_rows_total"], "pairs": man["pairs"], "column_pairs_used": len(used),  # noqa: T201
                       "physical_large": man["physical_large"], "positions": man["positions"],
                       "hint_share": man["hint_share"], "leak_ok": man["leak_check"]["ok"]}, indent=1))  # fmt: skip
 

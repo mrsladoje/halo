@@ -27,8 +27,8 @@ import shutil
 import sys
 import time
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Mapping, Sequence
 
 import numpy as np
 
@@ -448,10 +448,10 @@ def shares(args) -> None:
     args.out.write_text(json.dumps(out, indent=1, default=float) + "\n")
     for label in ("ref", "v4b"):
         r = out[label]["train"]
-        print(label, {k: r[k] for k in ("groups", "of", "valid_share", "useful_share", "zero_spread_share")},
+        print(label, {k: r[k] for k in ("groups", "of", "valid_share", "useful_share", "zero_spread_share")},  # noqa: T201
               "raw diag shares", {k: round(v, 4) for k, v in r["report"]["before"]["shares_diag"].items()},
               "stakes-only", {k: round(v, 4) for k, v in (r["stakes_before_diag"] or {}).items()})
-    print("arms", out["arms"])
+    print("arms", out["arms"])  # noqa: T201
 
 
 def main(argv: list[str] | None = None) -> None:

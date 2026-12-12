@@ -87,7 +87,7 @@ def main() -> None:
                                "mde80_worst_n_scenes": round(worst, 4), "mde80_best_n_items": round(best, 4),
                                "retention": "kept" if worst <= 0.10 else "report-only"}  # fmt: skip
     a.out.write_text(json.dumps(out, indent=1) + "\n")
-    print(json.dumps({"sd_d": out["sd_d"], "suites": out["suites"]}, indent=1))
+    print(json.dumps({"sd_d": out["sd_d"], "suites": out["suites"]}, indent=1))  # noqa: T201
 
 
 if __name__ == "__main__":

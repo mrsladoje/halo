@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 PRICE = {"h200": 5.00, "h200x2": 10.00, "cpu-basic": 0.0, "cpu-upgrade": 0.03}
@@ -51,7 +51,7 @@ def main() -> None:
         g = getattr(j.network, "group", None) if j.network else None
         if g:
             by_group.setdefault(g, []).append(jid)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     total = total_api = 0.0
     live = 0
     rows = []
@@ -78,8 +78,8 @@ def main() -> None:
         live += st in ("RUNNING", "SCHEDULING")
         rows.append({"run": e["run"], "job_id": e["job_id"], "flavor": e["flavor"], "stage": st,
                      "minutes": round(secs / 60, 1), "cost": round(cost, 2), "how": how})  # fmt: skip
-        print(f"{e['run']:40} {e['job_id']} {e['flavor']:6} {st:10} {secs / 60:7.1f} min  ${cost:6.2f}  {how}")
-    print(f"TOTAL ${total:.2f} (API-measured ${total_api:.2f} + upper bounds ${total - total_api:.2f}) of the "
+        print(f"{e['run']:40} {e['job_id']} {e['flavor']:6} {st:10} {secs / 60:7.1f} min  ${cost:6.2f}  {how}")  # noqa: T201
+    print(f"TOTAL ${total:.2f} (API-measured ${total_api:.2f} + upper bounds ${total - total_api:.2f}) of the "  # noqa: T201
           f"${a.cap:.0f} Phase 4 cap (left ${a.cap - total:.2f}); live jobs: {live}")
     if a.json:
         a.json.write_text(json.dumps({"total": round(total, 2), "api": round(total_api, 2), "cap": a.cap,

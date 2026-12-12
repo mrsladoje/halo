@@ -11,7 +11,7 @@ implements ``SceneFuture``; the two simple futures here are the fallbacks and ba
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 import numpy as np

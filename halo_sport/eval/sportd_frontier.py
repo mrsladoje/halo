@@ -133,10 +133,10 @@ def main() -> None:
             if g in c:
                 s = c[g]["answered"] if g != "combined" and k.startswith("text") else c[g] if g == "combined" else c[g]["all_missing_worst"]
                 row.append(f"{g}: n={s['n']} skill={s['skill'][0]:+.3f} top1={s['top1'][0]:.3f}")
-        print(" | ".join(row))
+        print(" | ".join(row))  # noqa: T201
     for k, v in res["baselines"]["all"].items():
-        print(k, {m: round(v[m][0], 3) for m in ("skill", "top1")}, v["n"])
-    print("unmatched", res["unmatched_uids"])
+        print(k, {m: round(v[m][0], 3) for m in ("skill", "top1")}, v["n"])  # noqa: T201
+    print("unmatched", res["unmatched_uids"])  # noqa: T201
     _ = math
 
 

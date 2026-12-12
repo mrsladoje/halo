@@ -198,7 +198,7 @@ def cli_prompts(args) -> None:
         "prompts_sha256": file_sha(out / f"{args.name}.jsonl"),
     }
     (out / f"{args.name}_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
-    print(json.dumps(manifest, indent=1))
+    print(json.dumps(manifest, indent=1))  # noqa: T201
 
 
 def cli_generate(args) -> None:
@@ -209,14 +209,14 @@ def cli_generate(args) -> None:
     prompts = read_jsonl(Path(args.prompts))
     tok = AutoTokenizer.from_pretrained(args.model)
     ids = [ev.user_ids(tok, p["prompt"]) for p in prompts]  # the Gate 2 IFEval/MMLU/leakage render, thinking off
-    print(f"GEN prompts {len(ids)}, longest {max(map(len, ids))} tokens, stop {ev.stop_ids(tok)}", flush=True)
+    print(f"GEN prompts {len(ids)}, longest {max(map(len, ids))} tokens, stop {ev.stop_ids(tok)}", flush=True)  # noqa: T201
     with ev.Server(args.model, args.model, args.serve_args, args.port, None, name="gen") as srv:
         comps = srv.complete(ids, ev.stop_ids(tok), args.max_tokens, 0.0, None, args.concurrency)
     with open(args.out, "w") as f:
         for p, c, i in zip(prompts, comps, ids, strict=True):
             f.write(json.dumps({"id": p["id"], "text": c["text"], "finish_reason": c["finish_reason"],
                                 "prompt_tokens": len(i)}) + "\n")  # fmt: skip
-    print("GEN finish_reason", dict(Counter(c["finish_reason"] for c in comps)), flush=True)
+    print("GEN finish_reason", dict(Counter(c["finish_reason"] for c in comps)), flush=True)  # noqa: T201
 
 
 def filter_rows(prompts: list[dict], raw: dict[str, dict], model: str) -> tuple[list[dict], dict]:
@@ -271,7 +271,7 @@ def cli_filter(args) -> None:
         "sha256": file_sha(out / "general_onpolicy.jsonl"),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
-    print(json.dumps(manifest, indent=1))
+    print(json.dumps(manifest, indent=1))  # noqa: T201
 
 
 def main(argv: list[str] | None = None) -> None:

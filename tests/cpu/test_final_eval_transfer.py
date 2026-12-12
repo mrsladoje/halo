@@ -47,7 +47,7 @@ def test_prepare_resume_and_score(tmp_path, monkeypatch, armed):
     assert {k: m1[k] for k in fe.RESUME_KEYS} != {k: m2[k] for k in fe.RESUME_KEYS}
     # scoring through the real reader (m1m2.read_completions: {seed: [completion]}): perfect answers on seed 42,
     # one missing completion on seed 43 (Dec 10: the scorer read the seed keys as item ids and lost every answer)
-    from halo_sport.eval import m1m2
+    from halo_sport.eval import m1m2  # noqa: PLC0415
 
     raw = tmp_path / "raw2"
     fe._write(raw / "t_m10a.seed42.jsonl", [{"id": it["id"], "text": it["target"], "seed": 42} for it in items])

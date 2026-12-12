@@ -146,9 +146,9 @@ def main(argv: list[str] | None = None) -> None:
         full[label] = row
     # P1 pair contrasts (v3-full minus v3-choice, same seed)
     pairs = []
-    for lf, rf in full.items():
+    for lf in full:
         if res["arms"][lf]["kind"] == "full":
-            for lc, rc in full.items():
+            for lc in full:
                 if res["arms"][lc]["kind"] == "choice" and res["arms"][lc]["seed"] == res["arms"][lf]["seed"]:
                     pairs.append((res["arms"][lf]["seed"], lf, lc))
     metrics = {
@@ -188,7 +188,7 @@ def main(argv: list[str] | None = None) -> None:
                  else "unclear"}  # fmt: skip
     d = p.get("dev_skill")
     hyp["H2"] = {"test": f"v3-full - v3-choice dev skill inside +/-{DELTA_EQ} (equivalence)", "result": d,
-                 "status": None if d is None else "consistent" if -DELTA_EQ < d["lo"] and d["hi"] < DELTA_EQ
+                 "status": None if d is None else "consistent" if d["lo"] > -DELTA_EQ and d["hi"] < DELTA_EQ
                  else "not consistent" if d["lo"] > DELTA_EQ or d["hi"] < -DELTA_EQ else "unclear"}  # fmt: skip
     v = p.get("verdict_follow_edit")
     hyp["H3"] = {"test": "v3-full verdict follow-edit > v3-choice (Pilot 778 is prior evidence against)", "result": v,
@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> None:
                        "proxy_dice_top1": v.get("dice_top1"), "dice_aim_0.90": (v.get("dice_top1") or 0) >= 0.90}
                    for k, v in res["arms"].items()}  # fmt: skip
     a.out.write_text(json.dumps(res, indent=1, default=float) + "\n")
-    print(json.dumps({"promotion": res["promotion"], "hypotheses": {k: v["status"] for k, v in hyp.items()},
+    print(json.dumps({"promotion": res["promotion"], "hypotheses": {k: v["status"] for k, v in hyp.items()},  # noqa: T201
                       "pooled": p}, indent=1, default=float))  # fmt: skip
 
 

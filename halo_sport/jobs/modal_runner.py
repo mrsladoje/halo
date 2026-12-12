@@ -27,6 +27,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import modal
 
@@ -81,7 +82,7 @@ def run_script(script: str, run_id: str, timeout_min: float) -> int:
     try:
         rc = proc.wait(timeout=budget)
     except subprocess.TimeoutExpired:
-        print(f"HALO_JOB_SOFT_TIMEOUT after {budget:.0f} s: stopping the script, keeping its outputs", flush=True)
+        print(f"HALO_JOB_SOFT_TIMEOUT after {budget:.0f} s: stopping the script, keeping its outputs", flush=True)  # noqa: T201
         os.killpg(proc.pid, 15)
         try:
             proc.wait(timeout=30)
@@ -92,27 +93,27 @@ def run_script(script: str, run_id: str, timeout_min: float) -> int:
         f.write(f"rc={rc} seconds={time.time() - t0:.0f}\n")
     outputs.commit()
     hf_cache.commit()
-    print(f"HALO_JOB_END run={run_id} rc={rc} seconds={time.time() - t0:.0f}", flush=True)
+    print(f"HALO_JOB_END run={run_id} rc={rc} seconds={time.time() - t0:.0f}", flush=True)  # noqa: T201
     return rc
 
 
 @app.local_entrypoint()
 def main(script: str, name: str, local_out: str = ""):
     run_id = f"{name}-{time.strftime('%m%d-%H%M%S')}"
-    body = open(script).read()
-    print(f"HALO_JOB_START run={run_id} image={KIND} gpu={GPU} timeout={TIMEOUT_MIN} min mounts={MOUNTS}", flush=True)
+    body = Path(script).read_text()
+    print(f"HALO_JOB_START run={run_id} image={KIND} gpu={GPU} timeout={TIMEOUT_MIN} min mounts={MOUNTS}", flush=True)  # noqa: T201
     if os.environ.get("HALO_SPAWN") == "1":
         # Spawn and return: with `modal run --detach` the call keeps running when this local process ends or is
         # killed (Dec 9: three jobs were cancelled together when their local `.remote()` clients died). Progress:
         # `modal app logs <app>`; outputs: `modal volume get halo-outputs /<run id>` once /<run id>/_exit.txt exists.
         call = run_script.spawn(body, run_id, float(TIMEOUT_MIN))
-        print(f"HALO_JOB_SPAWNED run={run_id} call={call.object_id}", flush=True)
+        print(f"HALO_JOB_SPAWNED run={run_id} call={call.object_id}", flush=True)  # noqa: T201
         return
     rc = run_script.remote(body, run_id, float(TIMEOUT_MIN))
     if local_out:
         os.makedirs(local_out, exist_ok=True)
         subprocess.run([sys.executable, "-m", "modal", "volume", "get", "--force", "halo-outputs", f"/{run_id}", local_out],
                        check=False)
-        print(f"outputs -> {local_out}/{run_id}", flush=True)
+        print(f"outputs -> {local_out}/{run_id}", flush=True)  # noqa: T201
     if rc != 0:
         raise SystemExit(f"job {run_id} failed with exit code {rc}")

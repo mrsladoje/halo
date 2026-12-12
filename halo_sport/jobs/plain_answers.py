@@ -75,7 +75,7 @@ def check(p: dict, answer: str) -> str | None:
 
 
 def generate(args) -> None:
-    from vllm import LLM, SamplingParams
+    from vllm import LLM, SamplingParams  # noqa: PLC0415
 
     prompts = [json.loads(ln) for ln in args.prompts.read_text().splitlines() if ln.strip()]
     llm = LLM(model=args.model, max_model_len=4096, seed=args.seed, **json.loads(args.llm_kwargs))
@@ -83,7 +83,7 @@ def generate(args) -> None:
     convs = [[{"role": "user", "content": hinted(p)}] for p in prompts]
     outs = llm.chat(convs, sp, chat_template_kwargs={"enable_thinking": False})
     with args.out.open("w") as f:
-        for p, o in zip(prompts, outs):
+        for p, o in zip(prompts, outs, strict=False):
             c = o.outputs[0]
             f.write(json.dumps({"id": p["id"], "answer": c.text, "finish_reason": c.finish_reason}) + "\n")
     sys.stdout.write(f"generated {len(prompts)} answers -> {args.out}\n")

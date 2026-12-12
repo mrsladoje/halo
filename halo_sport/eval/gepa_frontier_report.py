@@ -10,7 +10,6 @@ import json
 import math
 from pathlib import Path
 
-
 LABELS = {
     "claude-opus.reasoning": "Claude Opus 5.5, reasoning prompt (CLI alias `opus`)",
     "claude-opus.gepa": "Claude Opus 5.5, GEPA prompt (CLI alias `opus`)",
@@ -81,12 +80,11 @@ def build(gf: Path, spend: dict) -> tuple[str, dict]:
       "`choice`). An unreadable answer scores 0 (the sealed M1 rule).\n")  # fmt: skip
     w("| Row | Skill, lenient [95% CI] | Skill, strict | Top-1, lenient | Coverage (readable) | Paired diff vs f303 [95% CI] | Paired diff vs Base factored |")
     w("|---|---|---|---|---|---|---|")
-    ref = se["sealed_reference_means"] if se else {}
     for name, key in (("Base factored (sealed, cap 400)", "m1/base_sealed"),):
         x = c.get(key, {})
         w(f"| {name} | {ci(x.get('lenient_skill'))} | -0.047 | 0.136 | 0.999 | {dci(x.get('vs_f303'))} | 0 |")
     w("| Base plain words (sealed M6 subset of 200) | +0.015 | n/a | n/a | n/a | n/a | n/a |")
-    for name, key, cap in (("Base 8-shot (factored, cap 1024)", "m1/fewshot8", 1024),
+    for name, key, _cap in (("Base 8-shot (factored, cap 1024)", "m1/fewshot8", 1024),
                            ("Base reasoning (step by step, cap 2048)", "m1/reasoning", 2048),
                            ("Base GEPA best (cap 2048)", "m1/gepa", 2048)):  # fmt: skip
         x = c.get(key)
@@ -95,7 +93,7 @@ def build(gf: Path, spend: dict) -> tuple[str, dict]:
             continue
         w(f"| {name} | {ci(x['lenient_skill'])} | {x['strict_skill'][0]:+.3f} | {x['lenient_top1'][0]:.3f} | "
           f"{x['lenient_valid'][0]:.3f} | {dci(x['lenient_vs_f303'])} | {dci(x['lenient_vs_base_factored'])} |")  # fmt: skip
-    w(f"| GBDT specialist (no LLM) | +0.694 | n/a | n/a | 1.000 | n/a | n/a |")
+    w("| GBDT specialist (no LLM) | +0.694 | n/a | n/a | 1.000 | n/a | n/a |")
     for name, key in (("sft-v5g", "m1/sft-v5g_sealed"), ("**f303**", "m1/f303_sealed"), ("soup", "m1/soup_sealed")):
         x = c.get(key, {})
         w(f"| {name} | {ci(x.get('lenient_skill'))} | (decision format) | | | {dci(x.get('vs_f303')) if 'f303' not in name else '0'} | |")
@@ -169,7 +167,7 @@ def build(gf: Path, spend: dict) -> tuple[str, dict]:
             wom = v.get("women", {})
             basis = "answered" if cond == "text" else "all_missing_worst"
 
-            def cell(g):
+            def cell(g, basis=basis):
                 if not g:
                     return "n/a"
                 s = g[basis]
@@ -276,7 +274,7 @@ def main() -> None:
     md, summ = build(a.gf, json.loads(a.spend))
     (a.gf / "GEPA_FRONTIER_REPORT.md").write_text(md)
     (a.gf / "summary.json").write_text(json.dumps(summ, indent=1, default=float) + "\n")
-    print(md[:3000])
+    print(md[:3000])  # noqa: T201
 
 
 if __name__ == "__main__":

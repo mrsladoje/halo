@@ -95,7 +95,7 @@ def test_splice_keeps_order_and_spreads():
     out = splice(main, extra, 1)
     assert len(out) == 110 and [r for r in out if r["id"].startswith("f")] == main
     pos = [i for i, r in enumerate(out) if r["id"].startswith("r")]
-    assert pos[0] > 0 and pos[-1] < 109 and max(b - a for a, b in zip(pos, pos[1:])) <= 12
+    assert pos[0] > 0 and pos[-1] < 109 and max(b - a for a, b in zip(pos, pos[1:], strict=False)) <= 12
 
 
 # ------------------------------------------------------------------------------------------ built files

@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> None:
     res["chosen_pool"] = ok[0] if ok else None
     res["action"] = f"Main Wave on pool_{ok[0]}" if ok else "STOP: no acceptable probe; candidate v5g"
     a.out.write_text(json.dumps(res, indent=1, default=float) + "\n")
-    print(json.dumps({"chosen_pool": res["chosen_pool"], "action": res["action"],
+    print(json.dumps({"chosen_pool": res["chosen_pool"], "action": res["action"],  # noqa: T201
                       "probes": {k: {"acceptable": v["acceptable"], "fails": v["fails"]} for k, v in res["probes"].items()}},
                      indent=1))  # fmt: skip
 

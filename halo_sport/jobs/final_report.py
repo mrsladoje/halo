@@ -115,7 +115,7 @@ def two_level(per_seed: Sequence[Mapping[str, list[float]]], draws: int = B, see
         verdict = "higher"
     elif hi < 0:
         verdict = "lower"
-    elif -DELTA_EQ <= lo90 and hi90 <= DELTA_EQ:
+    elif lo90 >= -DELTA_EQ and hi90 <= DELTA_EQ:
         verdict = "equivalent"
     else:
         verdict = "inconclusive"
@@ -425,7 +425,7 @@ def main(argv: list[str] | None = None) -> None:
             figure1_svg(f, b, a.figure, "R3 (exploratory): winnings per 300 sealed MMLU-Pro questions")
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(rep, indent=1, default=float) + "\n")
-    print(json.dumps({"core_models": sorted(scores), "ladder_models": sorted(lad["per_model"])}))
+    print(json.dumps({"core_models": sorted(scores), "ladder_models": sorted(lad["per_model"])}))  # noqa: T201
 
 
 if __name__ == "__main__":

@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> None:
         if ref is None:
             ref = r
         rows[label] = r
-        print(label, json.dumps({k: v for k, v in r.items() if not k.startswith("_")}, default=float)[:1500], flush=True)
+        print(label, json.dumps({k: v for k, v in r.items() if not k.startswith("_")}, default=float)[:1500], flush=True)  # noqa: T201
     a.out.write_text(json.dumps({k: {x: y for x, y in v.items() if not x.startswith("_")} for k, v in rows.items()},
                                 indent=1, default=float) + "\n")  # fmt: skip
 

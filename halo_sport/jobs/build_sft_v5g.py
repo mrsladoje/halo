@@ -504,7 +504,7 @@ def rerender_pair(pair: list[dict], names_cycle, state: Counter, rep: Counter) -
                 pos1 = next(p for p in order if p != pos)
             rr = []
             for m, (r, base, tr, names, h, ex, ps) in enumerate(zip(pair, bases, trs, (nm, nm1), (hint, hint1),
-                                                                    (ex0, ex1), (pos, pos1))):  # fmt: skip
+                                                                    (ex0, ex1), (pos, pos1), strict=False)):  # fmt: skip
                 got = None
                 for t in range(4):  # extras land elsewhere when a reserved slot results
                     exm = [(x, (a + 0.37 * t) % 1.0) for x, a in ex]
@@ -652,7 +652,7 @@ def build(args) -> None:
            "numeric_extra_share_rows": round(float(np.mean([bool(set(x["extras"]) & set(NUMERIC_EXTRAS)) for x in g])), 3),
            "extras": dict(Counter(e for x in g for e in x["extras"])),
            "hint_share": round(float(np.mean([r["hint"] for r in fam_rows])), 3),
-           "opaque_share_of_hinted_rows": round(sum(x["opaque"] for x, r in zip(g, fam_rows) if r["hint"])
+           "opaque_share_of_hinted_rows": round(sum(x["opaque"] for x, r in zip(g, fam_rows, strict=False) if r["hint"])
                                                 / max(1, sum(r["hint"] for r in fam_rows)), 3),
            "name_pairs_used": len({tuple(r["columns"]) for r in fam_rows}),
            "slots": dict(Counter("|".join(map(str, x["slot"])) for x in g).most_common(40)),

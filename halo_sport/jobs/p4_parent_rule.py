@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> None:
     res["rl_parent"] = "sft-v5e" if res["promote_v5e"] else "sft-v5d"
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(res, indent=1, default=float) + "\n")
-    print(json.dumps({"gate2_green": res["gate2"]["green"], "not_run": res["gate2"]["not_run"],
+    print(json.dumps({"gate2_green": res["gate2"]["green"], "not_run": res["gate2"]["not_run"],  # noqa: T201
                       "skill": {k: res["skill"][k] for k in ("v5e", "v5d", "diff", "ci95", "mcnemar_best", "pass")},
                       "copy5e": {"v5e": res["copy5e"]["v5e"]["all"]["copy_complete"], "v5d": res["copy5e"]["v5d"]["all"]["copy_complete"],
                                  "paired": res["copy5e"]["paired_complete"], "mcnemar": res["copy5e"]["mcnemar"], "pass": res["copy5e"]["pass"]},
