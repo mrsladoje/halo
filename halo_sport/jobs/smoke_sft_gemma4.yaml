@@ -1,9 +1,10 @@
 # run.command (competition/submission.yaml section 2): a short stock-Halo LoRA SFT of google/gemma-4-26B-A4B-it on
-# our public training data (mrsladoje/halo-sport-sft-v5g), on 1 GPU. It uses only stock scripts and config keys that
-# exist on base_commit, so the same command runs on base_commit and on the submission. The command downloads this
-# file from the dataset repo (a copy of it is uploaded there), because base_commit has no halo_sport/ directory.
-# Layout and hyperparameters follow the sft-v5g recipe (rank 32 / alpha 64 on attention and dense MLP, lr 3e-5,
-# packing to 4,096 tokens, accumulation 4), cut to 10 optimizer steps. Halo's own Gemma 4 chat template is used.
+# our public training data (mrsladoje/halo-sport-training-data), on 1 GPU. It uses only stock scripts and config
+# keys that exist on base_commit, so the same command runs on base_commit and on the submission. The command
+# downloads this file from the dataset repo (a copy of it is uploaded there), because base_commit has no
+# halo_sport/ directory. Layout and hyperparameters follow the Schema-SFT recipe (sft_schema_gemma4.yaml: rank 32 /
+# alpha 64 on attention and dense MLP, lr 3e-5, packing to 4,096 tokens, accumulation 4), cut to 10 optimizer steps.
+# Halo's own Gemma 4 chat template is used.
 
 model_name_or_path: google/gemma-4-26B-A4B-it
 attn_implementation: sdpa
@@ -11,7 +12,7 @@ moe_balancing: none
 expert_parallel_size: 1
 
 dataset:
-- mrsladoje/halo-sport-sft-v5g
+- mrsladoje/halo-sport-training-data
 conversation_field: messages
 test_size: 0.02                # Halo needs a proportion in (0, 1); eval_strategy "no" never uses the split
 assistant_message_template: "<|turn>model\n"

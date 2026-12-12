@@ -34,7 +34,7 @@ partner_tracks: [modal]
 title: "Simulator-reward SFT + GRPO teaches Gemma 4 to pick the best football pass or shot on unseen matches"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "We post-trained google/gemma-4-26B-A4B-it with Halo to choose the best pass or shot in a real football moment given as text (positions and speeds of all 22 players and the ball). Our football simulator (halo_sport/, engine bb2bd150, fitted on 18 public tracking matches) gives every option a success chance p, a gain v, a cost c and EV = p*v - (1-p)*c. Three Halo stages: SFT v5 (32,665 rows) and SFT v5g (4,465 rows) teach a decision format that writes p, v, c and EV per option, an audit line and the choice; then environment GRPO (halo_sport/jobs/train_env_grpo.py, pool v4c, 1,451 prompts, seed 303, 60 steps) rewards the choice and the written numbers against the simulator. Code: halo_sport/ (simulator, data builders, reward, GRPO environment, evaluation) and halo_sport/jobs/*.yaml (Halo configs). Why it is better: on 1,000 decisions from 6 held-out matches, skill rises from -0.047 (base, below a random choice) to 0.744 (1 = always the simulator's best option), above a gradient-boosting specialist (0.694). Prompting does not get there: base Gemma 4 with 8 examples, step-by-step reasoning or a GEPA-evolved prompt stays at or below 0.073, and Codex gpt-6.2-astra scores 0.422 on a 54-item slice where f303 scores 0.720. On SportD's World Cup decisions (M3), f303 scores 0.474, above always-shoot (0.361), real players (0.339) and every published frontier score. MMLU, IFEval and GSM8K stay within the base model's 95% interval. The sealed run also shows honest limits: the skill needs the trained layout, it does not transfer to poker or to stakes on the model's own knowledge, and the chance estimates still track EV (M4)."
+description: "We post-trained google/gemma-4-26B-A4B-it with Halo to choose the best pass or shot in a real football moment given as text (positions and speeds of all 22 players and the ball). Our football simulator (halo_sport/, engine bb2bd150, fitted on 18 public tracking matches) gives every option a success chance p, a gain v, a cost c and EV = p*v - (1-p)*c. Three Halo stages: a first SFT stage (32,665 rows) and Schema-SFT (4,465 rows) teach a decision format that writes p, v, c and EV per option, an audit line and the choice; then environment GRPO (halo_sport/jobs/train_env_grpo.py, 1,451 prompts, seed 303, 60 steps) rewards the choice and the written numbers against the simulator. The result is Halo-Sport Gemma 4 (Full-EV GRPO), EV-GRPO below. Code: halo_sport/ (simulator, data builders, reward, GRPO environment, evaluation) and halo_sport/jobs/*.yaml (Halo configs); halo_sport/README.md is the map. Why it is better: on 1,000 decisions from 6 held-out matches, skill rises from -0.047 (base, below a random choice) to 0.744 (1 = always the simulator's best option), above a gradient-boosting specialist (0.694). Prompting does not get there: base Gemma 4 with 8 examples, step-by-step reasoning or a GEPA-evolved prompt (Base GEPA) stays at or below 0.073. Frontier models stay below as well: on a paired 100-item slice where EV-GRPO scores 0.741, Claude Opus 5.5 scores 0.468 with the reasoning prompt and 0.453 with the GEPA prompt, and Codex gpt-6.2-astra scores 0.422 on the 54 items it answered (EV-GRPO 0.720 on the same items). On SportD's World Cup decisions (M3), EV-GRPO scores 0.474, above always-shoot (0.361), real players (0.339) and every published frontier score. MMLU, IFEval and GSM8K stay within the base model's 95% interval. The sealed run also shows honest limits: the skill needs the trained layout, it does not transfer to poker or to stakes on the model's own knowledge, and the chance estimates still track EV (M4)."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,7 +54,7 @@ base_commit: "2ffbfc15639dc288163214618e17a2e76d63c1fa"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "hf download mrsladoje/halo-sport-sft-v5g smoke_sft_gemma4.yaml --repo-type dataset --local-dir /tmp/halo_smoke_cfg && torchrun --nproc_per_node=1 scripts/training/sft.py /tmp/halo_smoke_cfg/smoke_sft_gemma4.yaml --report_to=none"       # ONE command that reproduces your result
+  command: "hf download mrsladoje/halo-sport-training-data smoke_sft_gemma4.yaml --repo-type dataset --local-dir /tmp/halo_smoke_cfg && torchrun --nproc_per_node=1 scripts/training/sft.py /tmp/halo_smoke_cfg/smoke_sft_gemma4.yaml --report_to=none"       # ONE command that reproduces your result
   config: "halo_sport/jobs/smoke_sft_gemma4.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
@@ -74,7 +74,7 @@ result:
   value: 0.744       # the same WITH it
   repeats: 3     # how many times you measured each side. At least 3.
   seed: 303
-  conditions: "Sealed held-out evaluation, run once (frozen commit 6553b11e, Dec 11-12, 2026): 1,000 M1 decisions from 6 held-out SkillCorner matches (2010085, 2011166, 2013725, 2015213, 2016236, 2017461), M1 seed 644952; 3 sampling seeds (42, 43, 44) at T = 0.8, top_p 1.0, max 360 new tokens, mean over seeds; M6 greedy (T = 0). Base = google/gemma-4-26B-A4B-it with the factored prompt (its best fixed prompt); f303 = the checkpoint with the decision prompt. 1x H200 per model, vLLM 0.32.0, bf16. result.seed is the training seed of the final GRPO stage (303). In points, baseline = base model and value = f303 unless the label names other rows; skill: 1 = the simulator's best option, 0 = a random option; Brier and MAE: lower is better. Mode A = decision prompt (base: factored), Mode B = the same step-by-step prompt for every model, Mode C = think, then decide. R1-R3, M5, M8, the frontier rows and the Mode B control are exploratory or descriptive; null = not computable. finetune.eval_command reproduces M1, M2, M6 (MMLU, GSM8K, leakage) in the stock image with transformers (IFEval needs lm_eval, which the image lacks; SportD M3/M4 need a local rebuild, see notes)."    # anything else that fixes the measurement: batch size, context length, sampling settings
+  conditions: "Sealed held-out evaluation, run once (frozen commit 6553b11e, Dec 11-12, 2026): 1,000 M1 decisions from 6 held-out SkillCorner matches (2010085, 2011166, 2013725, 2015213, 2016236, 2017461), M1 seed 644952; 3 sampling seeds (42, 43, 44) at T = 0.8, top_p 1.0, max 360 new tokens, mean over seeds; M6 greedy (T = 0). Base = google/gemma-4-26B-A4B-it with the factored prompt (its best fixed prompt); EV-GRPO = finetune.checkpoint with the decision prompt. 1x H200 per model, vLLM 0.32.0, bf16. result.seed is the training seed of the final GRPO stage (303). In points, baseline = base model and value = EV-GRPO unless the label names other rows; skill: 1 = the simulator's best option, 0 = a random option; Brier and MAE: lower is better. Mode A = decision prompt (base: factored), Mode B = the same step-by-step prompt for every model, Mode C = think, then decide. R1-R3, M5, M8, the frontier rows and the Mode B control are exploratory or descriptive; null = not computable. finetune.eval_command reproduces M1, M2, M6 (MMLU, GSM8K, leakage) in the stock image with transformers (IFEval needs lm_eval, which the image lacks; SportD M3/M4 need a local rebuild, see notes)."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
@@ -85,40 +85,42 @@ result:
     - {label: "M1 valid answer share", baseline: 0.999, value: 0.994}
     - {label: "M1 skill, same moments in 2 alternate layouts (400)", baseline: 0.022, value: 0.698}
     - {label: "M1 skill, asked in plain words (200)", baseline: 0.015, value: 0.09}
-    - {label: "M1 skill, SFT parent sft-v5g (baseline) vs f303", baseline: 0.698, value: 0.744}
-    - {label: "M1 skill, GBDT specialist without an LLM (baseline) vs f303", baseline: 0.694, value: 0.744}
-    - {label: "M1 skill, base vs uniform soup of the 6 GRPO arms (not submitted)", baseline: -0.047, value: 0.748}
+    - {label: "M1 skill, Schema-SFT parent (baseline) vs EV-GRPO", baseline: 0.698, value: 0.744}
+    - {label: "M1 skill, GBDT specialist without an LLM (baseline) vs EV-GRPO", baseline: 0.694, value: 0.744}
+    - {label: "M1 skill, base vs 6-Run Model Soup (uniform average of the 6 GRPO runs; not submitted)", baseline: -0.047, value: 0.748}
     - {label: "M2 Brier of p on 2,008 real passes (lower is better)", baseline: 0.224, value: 0.119}
     - {label: "M2 AUC of p on real passes", baseline: 0.656, value: 0.847}
     - {label: "M3 SportD skill, 1,421 World Cup decisions", baseline: 0.016, value: 0.474}
     - {label: "M3 SportD skill, men's (726)", baseline: 0.014, value: 0.487}
     - {label: "M3 SportD skill, women's (695)", baseline: 0.019, value: 0.46}
-    - {label: "M3 SportD skill, sft-v5g (baseline) vs f303", baseline: 0.423, value: 0.474}
+    - {label: "M3 SportD skill, Schema-SFT (baseline) vs EV-GRPO", baseline: 0.423, value: 0.474}
     - {label: "M4 rho(p, EV) on SportD beliefs (target band -0.16 to 0.00; failure 6 holds)", baseline: 0.69, value: 0.493}
-    - {label: "P1 pooled delta M1 skill, full reward minus choice-only reward (3 seed pairs; p = 0.0098)", baseline: 0.0, value: 0.014}
-    - {label: "P1 M1 skill, choice-only c101 (baseline) vs full f101", baseline: 0.726, value: 0.738}
-    - {label: "P1 M1 skill, choice-only c202 (baseline) vs full f202", baseline: 0.726, value: 0.746}
-    - {label: "P1 M1 skill, choice-only c303 (baseline) vs full f303", baseline: 0.733, value: 0.744}
+    - {label: "P1 pooled delta M1 skill, Full-EV GRPO minus Choice-Only GRPO (seeds 101, 202, 303; p = 0.0098)", baseline: 0.0, value: 0.014}
+    - {label: "P1 M1 skill, seed 101: Choice-Only GRPO (baseline) vs Full-EV GRPO", baseline: 0.726, value: 0.738}
+    - {label: "P1 M1 skill, seed 202: Choice-Only GRPO (baseline) vs Full-EV GRPO", baseline: 0.726, value: 0.746}
+    - {label: "P1 M1 skill, seed 303: Choice-Only GRPO (baseline) vs Full-EV GRPO (EV-GRPO)", baseline: 0.733, value: 0.744}
     - {label: "M6 MMLU accuracy (500, greedy)", baseline: 0.806, value: 0.794}
     - {label: "M6 IFEval prompt-level strict (541, greedy)", baseline: 0.885, value: 0.883}
     - {label: "M6 GSM8K accuracy (250, greedy)", baseline: 0.956, value: 0.956}
     - {label: "M6 Halo-format leaks in 750 general answers (count)", baseline: 0, value: 0}
-    - {label: "M1 skill, base with 8 examples (baseline) vs f303", baseline: 0.029, value: 0.744}
-    - {label: "M1 skill, base with step-by-step reasoning (baseline) vs f303", baseline: 0.022, value: 0.744}
-    - {label: "M1 skill, base with the GEPA-evolved prompt (baseline) vs f303", baseline: 0.073, value: 0.744}
-    - {label: "M1 skill, 100-item frontier slice, base GEPA (baseline) vs f303", baseline: 0.131, value: 0.741}
-    - {label: "M1 skill, 54 answered slice items, Codex gpt-6.2-astra (baseline) vs f303 (delta 0.298 [0.109, 0.495])", baseline: 0.422, value: 0.72}
-    - {label: "M1 skill, 100-item slice, Codex gpt-6.2-astra with 46 unanswered items scored 0 (baseline) vs f303", baseline: 0.228, value: 0.741}
-    - {label: "M3 skill, base GEPA prompt (baseline) vs f303", baseline: 0.396, value: 0.474}
-    - {label: "M3 skill, always shoot (baseline) vs f303", baseline: 0.361, value: 0.474}
-    - {label: "M3 skill, real World Cup players (baseline) vs f303", baseline: 0.339, value: 0.474}
-    - {label: "M3 skill, Gemini 3.5 Flash, SportD text (published; baseline) vs f303", baseline: 0.328, value: 0.474}
-    - {label: "M3 skill, Claude Opus 4.8, SportD text (published; baseline) vs f303", baseline: 0.274, value: 0.474}
-    - {label: "M3 skill, GPT-5.6 Sol, SportD text (published; baseline) vs f303", baseline: 0.235, value: 0.474}
-    - {label: "M3 skill, GPT-5.6 Sol, SportD images (published; baseline) vs f303", baseline: 0.298, value: 0.474}
-    - {label: "M3 skill, Gemini 3.5 Flash, SportD images (published; baseline) vs f303", baseline: 0.263, value: 0.474}
-    - {label: "M3 skill, Claude Opus 4.8, SportD images (published; baseline) vs f303", baseline: 0.156, value: 0.474}
-    - {label: "M3 skill, women's only, Gemini 3.1 Pro text (published; baseline) vs f303", baseline: 0.408, value: 0.46}
+    - {label: "M1 skill, base with 8 examples (baseline) vs EV-GRPO", baseline: 0.029, value: 0.744}
+    - {label: "M1 skill, base with step-by-step reasoning (baseline) vs EV-GRPO", baseline: 0.022, value: 0.744}
+    - {label: "M1 skill, Base GEPA (base with the GEPA-evolved prompt; baseline) vs EV-GRPO", baseline: 0.073, value: 0.744}
+    - {label: "M1 skill, 100-item frontier slice, Base GEPA (baseline) vs EV-GRPO", baseline: 0.131, value: 0.741}
+    - {label: "M1 skill, 100-item frontier slice, Claude Opus 5.5 with the reasoning prompt (baseline) vs EV-GRPO (delta 0.273 [0.152, 0.396])", baseline: 0.468, value: 0.741}
+    - {label: "M1 skill, 100-item frontier slice, Claude Opus 5.5 with the Base GEPA prompt (baseline) vs EV-GRPO (delta 0.288 [0.170, 0.407])", baseline: 0.453, value: 0.741}
+    - {label: "M1 skill, 54 answered slice items, Codex gpt-6.2-astra (baseline) vs EV-GRPO (delta 0.298 [0.109, 0.495])", baseline: 0.422, value: 0.72}
+    - {label: "M1 skill, 100-item slice, Codex gpt-6.2-astra with 46 unanswered items scored 0 (baseline) vs EV-GRPO", baseline: 0.228, value: 0.741}
+    - {label: "M3 skill, base GEPA prompt (baseline) vs EV-GRPO", baseline: 0.396, value: 0.474}
+    - {label: "M3 skill, always shoot (baseline) vs EV-GRPO", baseline: 0.361, value: 0.474}
+    - {label: "M3 skill, real World Cup players (baseline) vs EV-GRPO", baseline: 0.339, value: 0.474}
+    - {label: "M3 skill, Gemini 3.5 Flash, SportD text (published; baseline) vs EV-GRPO", baseline: 0.328, value: 0.474}
+    - {label: "M3 skill, Claude Opus 4.8, SportD text (published; baseline) vs EV-GRPO", baseline: 0.274, value: 0.474}
+    - {label: "M3 skill, GPT-5.6 Sol, SportD text (published; baseline) vs EV-GRPO", baseline: 0.235, value: 0.474}
+    - {label: "M3 skill, GPT-5.6 Sol, SportD images (published; baseline) vs EV-GRPO", baseline: 0.298, value: 0.474}
+    - {label: "M3 skill, Gemini 3.5 Flash, SportD images (published; baseline) vs EV-GRPO", baseline: 0.263, value: 0.474}
+    - {label: "M3 skill, Claude Opus 4.8, SportD images (published; baseline) vs EV-GRPO", baseline: 0.156, value: 0.474}
+    - {label: "M3 skill, women's only, Gemini 3.1 Pro text (published; baseline) vs EV-GRPO", baseline: 0.408, value: 0.46}
     - {label: "R1 balanced top-1, Mode A (exploratory; saturated)", baseline: 0.715, value: 0.89}
     - {label: "R1 balanced top-1, Mode B", baseline: 1.0, value: 1.0}
     - {label: "R1 balanced top-1, Mode C", baseline: 0.841, value: 1.0}
@@ -144,8 +146,8 @@ result:
     - {label: "M8 strict skill (Tier C, descriptive)", baseline: 0.0, value: 0.114}
     - {label: "M8 free-choice skill", baseline: 0.09, value: 0.153}
     - {label: "M8 strict valid share", baseline: 0.0, value: 0.75}
-    - {label: "Failure 1: causal choice-flip rate on tag edits, f303 (failure if <= 0.50)", baseline: null, value: 0.196}
-    - {label: "Failure 2: audit break-even crossing, f303 (failure if <= 0.70)", baseline: null, value: 0.674}
+    - {label: "Failure 1: causal choice-flip rate on tag edits, EV-GRPO (failure if <= 0.50)", baseline: null, value: 0.196}
+    - {label: "Failure 2: audit break-even crossing, EV-GRPO (failure if <= 0.70)", baseline: null, value: 0.674}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -168,11 +170,11 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: "mrsladoje/halo-sport-gemma4-f303"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "mrsladoje/halo-sport-gemma4-ev-grpo"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "halo_sport/jobs/grpo_v3c_gemma4.yaml"            # path of the Halo config you trained with
   command: "NAME=p4-main-v4c-full303 CFG=halo_sport/jobs/grpo_v3c_gemma4.yaml ARM=full WEIGHTS='{choice: 0.1092, p: 0.1971, vc: 0.3929, why: 0.1938, arith: 0.0646, audit: 0.0424}' SEED=303 STEPS=90 STOP=60 SAVE=30 SFT_REPO=mrsladoje/halo-final-gemma4-sft-v5g-bb2bd150 SFT_REV=6ecce719901a2ec4010291b6ed44e396f186e2ca REPO=mrsladoje/halo-p4-rlv3-v4c-full303-bb2bd150 DATA=<folder with lineage/grpo_v4c/grpo.jsonl of the dataset> TIMEOUT_MIN=110 SUBMIT=1 bash halo_sport/jobs/hf/launch_grpo.sh"           # the training command you ran. Its seed goes in result.seed.
-  dataset: "mrsladoje/halo-sport-sft-v5g"           # where your FULL training dataset is, on HuggingFace
+  dataset: "mrsladoje/halo-sport-training-data"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "halo_sport/jobs/build_sft_v5g.py"      # path of the code that generated it
   generated_with: ["Hugging Face Jobs: google/gemma-4-26B-A4B-it"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "python -m halo_sport.jobs.submit_eval --model <checkpoint> --out /tmp/halo_eval/<name>"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
@@ -186,8 +188,8 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: "Modal: Phase 3 development on Dec 9, 2026, on Modal H200 GPUs: the stage 1 probe, the diagnostic SFT runs sft-v5d and sft-v5d-ctrl, adapter joins and their vLLM evaluations, through halo_sport/jobs/modal_runner.py with a persistent Hugging Face cache Volume and an outputs Volume ($14.00 metered at the Stage 2 stop gate, paid with credits). The submitted model's three training stages and the sealed evaluation ran on Hugging Face Jobs (not a partner track)."          # which partner platforms you used, and for what
-  url: "https://huggingface.co/mrsladoje/halo-sport-gemma4-f303"           # where to look at what you built, for example a demo
+  used: "Modal: Phase 3 development on Dec 9, 2026, on Modal H200 GPUs: the stage 1 probe, two diagnostic SFT runs (a schema run and its control), adapter joins and their vLLM evaluations, through halo_sport/jobs/modal_runner.py with a persistent Hugging Face cache Volume and an outputs Volume ($14.00 metered at the Stage 2 stop gate, paid with credits). The submitted model's three training stages and the sealed evaluation ran on Hugging Face Jobs (not a partner track)."          # which partner platforms you used, and for what
+  url: "https://huggingface.co/mrsladoje/halo-sport-gemma4-ev-grpo"           # where to look at what you built, for example a demo
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -222,9 +224,9 @@ writeup: ""         # PLACEHOLDER (fill before final_review: true): the writeup 
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: ["halo_sport/docs/phase4/SEALED_FINAL_REPORT.md", "halo_sport/docs/phase4/SEALED_FINAL_SUMMARY.json", "halo_sport/docs/phase4/figure1_r3_winnings.svg", "halo_sport/docs/phase4/gepa_frontier/GEPA_FRONTIER_REPORT.md", "halo_sport/docs/phase4/gepa_frontier/summary.json", "halo_sport/docs/phase4/stop2_report.md", "halo_sport/docs/phase4/v5g_report.md"]       # paths with logs, traces or profiles
-agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "Lineage (all adapters LoRA on attention + dense MLP, merged in order): base -> SFT v5 (halo_sport/jobs/sft_v5_gemma4.yaml, seed 42, adapter mrsladoje/halo-final-gemma4-sft-v5-bb2bd150 @ b3f0f31f) -> SFT v5g (halo_sport/jobs/sft_schema_gemma4.yaml, 2 epochs, launcher halo_sport/jobs/hf/step1c_v5g.sh, adapter mrsladoje/halo-final-gemma4-sft-v5g-bb2bd150 @ 6ecce719) -> GRPO f303 (finetune.recipe and finetune.command, checkpoint-60 of mrsladoje/halo-p4-rlv3-v4c-full303-bb2bd150 @ 0e40b024). finetune.checkpoint is the merged bf16 model; both adapter SHA-256 values match the sealed run. Dataset builders: halo_sport/jobs/build_sft_v5.py, build_sft_v5g.py (finetune.dataset_code) and build_pool_v4c.py; all three files are in finetune.dataset with the hashes the training jobs recorded. Leak check: halo_sport/jobs/release_leak_check.py, log leak_check.json in the dataset: every football row is from the 18 calibration matches; 0 held-out or development rows, 0 shared scenes or prompts, 0 13-word overlaps with M6 or SportD M4, 0 StatsBomb/SportD content. SportD M3/M4 are built from StatsBomb data, which may not be redistributed, so finetune.eval_data holds M1, M2 and M6 only; rebuild them with python -m halo_sport.eval.sportd build --repo <SportD clone> --statsbomb <StatsBomb open data> --out DIR and pass --sportd-items DIR to the eval command (without it M3/M4 are reported as SKIPPED). The eval command needs no install and no token in the stock image; smoke runs on 1x H200 (8-16 items per set) agree with the sealed numbers (base M1 -0.012, f303 0.786); a full 3-seed run is estimated at about 1 hour per model, not measured. run.command is a 10-step stock-Halo LoRA SFT on the training data; it ran with exit code 0 on base_commit (117 s) and on our commit (69 s) with identical losses. The sealed run used vLLM; the eval command uses vLLM only when it is installed, else batched transformers, so judge numbers can differ by sampling noise."           # free form: anything else the judges should know
-limitations: "The skill needs the trained input layout: asked in plain words, no trained model is clearly above base (f303 0.090 vs base 0.015). The decision rule does not transfer: poker (M10a) strict skill stays 0 and free-choice poker skill drops (0.197 -> -0.035); with the same reasoning prompt, R3 stakes skill falls from 0.267 to 0.001, because the model commits on about 90% of questions at every penalty. The chance estimates still move with EV (M4 rho 0.493; target -0.16 to 0), and the written tags and audit control the choice only weakly (failures 1 and 2 hold), so the pre-registered claim that the model learns why, not only what, is not supported. MMLU drops by 0.012 (inside the base interval). The full reward beats a choice-only reward by only +0.014. Labels come from our simulator, so the model inherits its errors; M2 (real passes) is the only check against real outcomes. Not tested: other sports, live video, other models. Cost: about $36 for the sealed run and about $43 for Phase 4 training on HF Jobs (1x H200 at $5/h)."     # free form: where it does not help, what it costs, what you did not test
+agents: [{name: "Claude Code", model: "claude-opus-5-5"}, {name: "Antigravity", model: "gemini-3.1-pro"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "Names and lineage IDs: EV-GRPO = Halo-Sport Gemma 4 (Full-EV GRPO) = f303; Full-EV GRPO seeds 101, 202, 303 = f101, f202, f303; Choice-Only GRPO seeds 101, 202, 303 = c101, c202, c303; Schema-SFT = sft-v5g; first SFT stage = sft-v5; GRPO prompt pool = v4c; 6-Run Model Soup = soup. The archived reports and SHA-256 manifests use the lineage IDs. Lineage (all adapters LoRA on attention + dense MLP, merged in order): base -> first SFT stage (halo_sport/jobs/sft_v5_gemma4.yaml, seed 42, adapter mrsladoje/halo-final-gemma4-sft-v5-bb2bd150 @ b3f0f31f) -> Schema-SFT (halo_sport/jobs/sft_schema_gemma4.yaml, 2 epochs, launcher halo_sport/jobs/hf/step1c_v5g.sh, adapter mrsladoje/halo-final-gemma4-sft-v5g-bb2bd150 @ 6ecce719) -> EV-GRPO (finetune.recipe and finetune.command, checkpoint-60 of mrsladoje/halo-p4-rlv3-v4c-full303-bb2bd150 @ 0e40b024). finetune.checkpoint is the merged bf16 model; both adapter SHA-256 values match the sealed run. Dataset builders: halo_sport/jobs/build_sft_v5.py, build_sft_v5g.py (finetune.dataset_code) and build_pool_v4c.py; all three files are in finetune.dataset with the hashes the training jobs recorded. Leak check: halo_sport/jobs/release_leak_check.py, log leak_check.json in the dataset: every football row is from the 18 calibration matches; 0 held-out or development rows, 0 shared scenes or prompts, 0 13-word overlaps with M6 or SportD M4, 0 StatsBomb/SportD content. SportD M3/M4 are built from StatsBomb data, which may not be redistributed, so finetune.eval_data holds M1, M2 and M6 only; rebuild them with python -m halo_sport.eval.sportd build --repo <SportD clone> --statsbomb <StatsBomb open data> --out DIR and pass --sportd-items DIR to the eval command (without it M3/M4 are reported as SKIPPED). The eval command needs no install and no token in the stock image; smoke runs on 1x H200 (8-16 items per set) agree with the sealed numbers (base M1 -0.012, EV-GRPO 0.786); a full 3-seed run is estimated at about 1 hour per model, not measured. run.command is a 10-step stock-Halo LoRA SFT on the training data; it ran with exit code 0 on base_commit (117 s) and on our commit (69 s) with identical losses. The sealed run used vLLM; the eval command uses vLLM only when it is installed, else batched transformers, so judge numbers can differ by sampling noise."
+limitations: "The skill needs the trained input layout: asked in plain words, no trained model is clearly above base (EV-GRPO 0.090 vs base 0.015). The decision rule does not transfer: poker (M10a) strict skill stays 0 and free-choice poker skill drops (0.197 -> -0.035); with the same reasoning prompt, R3 stakes skill falls from 0.267 to 0.001, because the model commits on about 90% of questions at every penalty. The chance estimates still move with EV (M4 rho 0.493; target -0.16 to 0), and the written tags and audit control the choice only weakly (failures 1 and 2 hold), so the pre-registered claim that the model learns why, not only what, is not supported. MMLU drops by 0.012 (inside the base interval). Full-EV GRPO beats Choice-Only GRPO by only +0.014. Labels come from our simulator, so the model inherits its errors; M2 (real passes) is the only check against real outcomes. Not tested: other sports, live video, other models. Cost: about $36 for the sealed run and about $43 for Phase 4 training on HF Jobs (1x H200 at $5/h)."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
