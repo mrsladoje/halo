@@ -67,7 +67,10 @@ def build(gf: Path, spend: dict) -> tuple[str, dict]:
     if cl:
         w(f"The strongest frontier row is Claude Opus 5.5 (subscription CLI, reasoning prompt) on the paired "
           f"100-item M1 slice: {cl['skill'][0]:+.3f} skill against f303's {fr['rows']['f303']['skill'][0]:.3f}, a paired "
-          f"gap of {dci(cl['vs_f303'])}.\n")  # fmt: skip
+          f"gap of {dci(cl['vs_f303'])}."
+          + (f" With the GEPA-evolved prompt instead, Claude Opus 5.5 scores {cg['skill'][0]:+.3f}, a paired gap of "
+             f"{dci(cg['vs_f303'])}: the GEPA prompt does not help a frontier model either."
+             if (cg := fr["rows"].get("claude-opus.gepa")) else "") + "\n")  # fmt: skip
     w("Skill: 1 = always the engine's best option, 0 = random choice, below 0 = worse than random. All numbers are "
       "means over items (seeds averaged per item) with 95% clustered bootstrap intervals, 10,000 draws. M1 clusters are "
       "moments (mirrored twins resample together). M3 clusters are decisions.\n")  # fmt: skip
@@ -127,8 +130,9 @@ def build(gf: Path, spend: dict) -> tuple[str, dict]:
                 w(f"**{LABELS.get(n, n)}, answered items only (n = {a['n']}):** skill {ci(a['skill'])}, top-1 {a['top1'][0]:.3f}; "
                   f"paired diff vs f303 on the same items {dci(a['vs_f303'])}. Same items: {others}.\n")  # fmt: skip
     w("Claude Opus 5.5 ran through the Claude Code CLI (`claude -p --model opus`, subscription sign-in, no tools, every "
-      "API-key variable removed) with the exact Base reasoning prompt: 100 of 100 items answered, no rate-limit "
-      "errors, 3 calls at a time.\n")  # fmt: skip
+      "API-key variable removed) with the exact Base reasoning prompt and, as a second run, the exact Base GEPA "
+      "prompt (`gepa_best`, evolved on Gemma 4): 100 of 100 items answered in each run, no rate-limit errors, 3 calls "
+      "at a time.\n")  # fmt: skip
     w("Codex `gpt-6.2-astra` ran on the ChatGPT subscription. It hit the plan's usage limit after 54 of 100 items "
       "(the CLI said to retry at 5:06 PM), so its full-slice row scores the 46 missing items as 0. Its answered-only "
       "row is the fair paired comparison. No further `gpt-6.2-astra` runs are planned (they use the Codex quota). "
@@ -137,8 +141,7 @@ def build(gf: Path, spend: dict) -> tuple[str, dict]:
       "PY=/Users/admin/.venvs/halo-movement/bin/python; F=/Users/admin/Projects/white/data/gepa_frontier/frontier\n"
       "# Codex after the quota reset: gpt-6.2-sol only\n"
       "PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli codex --model gpt-6.2-sol --workers 3 --batch $F/batch_reasoning.jsonl --out $F/raw/codex-gpt-6.2-sol.reasoning.jsonl\n"
-      "# Claude Opus with the GEPA prompt\n"
-      "PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier run --cli claude --model opus --workers 3 --batch $F/batch_gepa.jsonl --out $F/raw/claude-opus.gepa.jsonl\n"
+
       "HALO_FINAL_EVAL=1 PYTHONPATH=. $PY -m halo_sport.eval.score_m1_frontier score --out $F/frontier_summary.json --final-sealed-run\n```\n")
     # ---------------- M3
     w("## 3. Sealed M3: SportD (1,421 decisions: 726 men's + 695 women's)\n")
