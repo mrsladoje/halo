@@ -1,7 +1,7 @@
 """Submission evaluation (finetune.eval_command): ONE command that scores any model in the stock Halo image.
 
     python -m halo_sport.jobs.submit_eval --model google/gemma-4-26B-A4B-it --out /tmp/halo_eval/base
-    python -m halo_sport.jobs.submit_eval --model mrsladoje/halo-sport-gemma4-f303 --out /tmp/halo_eval/f303
+    python -m halo_sport.jobs.submit_eval --model mrsladoje/halo-sport-gemma4-ev-grpo --out /tmp/halo_eval/ev-grpo
 
 It installs nothing. The stock image (public.ecr.aws/whitecircle/halo:hopper-1.3.0) has torch, transformers, peft and
 datasets but no vLLM, so sampling uses batched ``transformers.generate`` in bf16 on one GPU. If ``vllm`` is already
@@ -340,6 +340,28 @@ def brief(x):
     return {k: brief(v) for k, v in x.items() if k not in ("per_item", "trace", "examples")}
 
 
+# headline key prefix -> the set (or skip note) it comes from; the first matching prefix wins
+HEADLINE_SETS = (("M1_layout", "m1_layout"), ("M1_plain", "m1_plain"), ("M1", "m1"), ("M2", "m2"), ("M3", "m3"),
+                 ("M4", "m4"), ("M6_ifeval", "ifeval"), ("M6", "general"))
+
+
+def report_lines(summary: Mapping) -> list[str]:
+    """A short readable table of headline.json: one line per number, SKIPPED with its reason where a set did not run."""
+    notes = summary.get("notes", {})
+    lines = [f"model {summary['model']} | mode {summary['mode']} | backend {summary['backend']} | "
+             f"seeds {','.join(map(str, summary['seeds']))} | items {summary['n_items']}"]  # fmt: skip
+    for key, val in summary["headline"].items():
+        if isinstance(val, Sequence) and len(val) == 3 and all(isinstance(v, (int, float)) for v in val):
+            text = f"{val[0]:+.3f}  [95% CI {val[1]:+.3f}, {val[2]:+.3f}]"
+        elif isinstance(val, (int, float)):
+            text = f"{val:+.3f}"
+        else:
+            source = next((s for prefix, s in HEADLINE_SETS if key.startswith(prefix)), "")
+            text = notes.get(source) or "not scored"
+        lines.append(f"  {key:<24} {text}")
+    return lines
+
+
 # ---------------------------------------------------------------------------------------------------------------- run
 
 
@@ -453,6 +475,7 @@ def main(argv: list[str] | None = None) -> None:
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=float) + "\n")
     (out / "headline.json").write_text(json.dumps(summary["headline"], indent=1, default=float) + "\n")
     sys.stdout.write("SUBMIT_EVAL_BEGIN\n" + json.dumps(brief(summary), default=float) + "\nSUBMIT_EVAL_END\n")
+    sys.stdout.write("\n".join(report_lines(summary)) + "\n")
     log(f"done in {summary['wall_s']} s -> {out}/summary.json")
 
 
