@@ -1,0 +1,145 @@
+{
+ "eval": {
+  "m1.jsonl": 1000,
+  "m1_layout.jsonl": 400,
+  "m1_plain.jsonl": 200,
+  "m2.jsonl": 2008,
+  "general/items.jsonl": 1541,
+  "sportd/m3.jsonl": 1421,
+  "sportd/m4.jsonl": 2842
+ },
+ "eval_prompts": 11012,
+ "eval_scenes": 4778,
+ "eval_ngrams": 169663,
+ "template_ngrams_dropped": 1034,
+ "ngram": 13,
+ "statsbomb_match_ids": 64,
+ "sportd_event_ids": 4263,
+ "train": {
+  "sft_v5": {
+   "path": "lineage/sft_v5/sft.jsonl",
+   "sha256": "fc7dea023a5a14183f799ce8eb02fecb1c4e6ef74fa54c67f19f92934386afd3",
+   "rows": 32665,
+   "sources": {
+    "football": 19146,
+    "football_tags": 12000,
+    "general": 1200,
+    "plain_football": 319
+   },
+   "football_rows": 31465,
+   "non_football_rows": 1200,
+   "matches": 18,
+   "calibration_match_rows": 31465,
+   "other_match_ids": {},
+   "must_be_0": {
+    "heldout_match_rows": 0,
+    "development_match_rows": 0,
+    "statsbomb_match_rows": 0,
+    "heldout_or_dev_id_anywhere": 0,
+    "scene_overlap": 0,
+    "exact_prompt_overlap": 0,
+    "ngram_hits": 0,
+    "statsbomb_sportd_words": 0,
+    "statsbomb_match_id_anywhere": 0,
+    "sportd_event_id_anywhere": 0
+   },
+   "ngram_hits_by_eval_set": {},
+   "world_cup_mentions_info": 0
+  },
+  "sft_v5g": {
+   "path": "sft.jsonl",
+   "sha256": "0c425f225ef4b3559de79e3e86843f00a8bc963b664c617b709f9616a745984b",
+   "rows": 4465,
+   "sources": {
+    "replay_football": 1654,
+    "replay_general": 500,
+    "replay_football_tags": 450,
+    "v5g_crossing": 380,
+    "v5g_noncrossing": 380,
+    "v5g_physical": 380,
+    "v5g_invariance": 366,
+    "v5g_permuted": 280,
+    "replay_plain_football": 75
+   },
+   "football_rows": 3965,
+   "non_football_rows": 500,
+   "matches": 18,
+   "calibration_match_rows": 3965,
+   "other_match_ids": {},
+   "must_be_0": {
+    "heldout_match_rows": 0,
+    "development_match_rows": 0,
+    "statsbomb_match_rows": 0,
+    "heldout_or_dev_id_anywhere": 0,
+    "scene_overlap": 0,
+    "exact_prompt_overlap": 0,
+    "ngram_hits": 0,
+    "statsbomb_sportd_words": 0,
+    "statsbomb_match_id_anywhere": 0,
+    "sportd_event_id_anywhere": 0
+   },
+   "ngram_hits_by_eval_set": {},
+   "world_cup_mentions_info": 0
+  },
+  "grpo_v4c": {
+   "path": "lineage/grpo_v4c/grpo.jsonl",
+   "sha256": "0a8cbbfb2d5c2e1589587ba4ca9f6bacf2565a9b9ba697fcfd46b6eeee1388b1",
+   "rows": 1451,
+   "sources": {
+    "reordered": 488,
+    "compact": 485,
+    "summary": 478
+   },
+   "football_rows": 1451,
+   "non_football_rows": 0,
+   "matches": 18,
+   "calibration_match_rows": 1451,
+   "other_match_ids": {},
+   "must_be_0": {
+    "heldout_match_rows": 0,
+    "development_match_rows": 0,
+    "statsbomb_match_rows": 0,
+    "heldout_or_dev_id_anywhere": 0,
+    "scene_overlap": 0,
+    "exact_prompt_overlap": 0,
+    "ngram_hits": 0,
+    "statsbomb_sportd_words": 0,
+    "statsbomb_match_id_anywhere": 0,
+    "sportd_event_id_anywhere": 0
+   },
+   "ngram_hits_by_eval_set": {},
+   "world_cup_mentions_info": 0
+  },
+  "grpo_v4c_val": {
+   "path": "lineage/grpo_v4c/val.jsonl",
+   "sha256": "8931a79e1b452a41bc4cef01b06a7e2a04c9402666615d9c74cd1da634135637",
+   "rows": 260,
+   "sources": {
+    "summary": 88,
+    "reordered": 86,
+    "compact": 86
+   },
+   "football_rows": 260,
+   "non_football_rows": 0,
+   "matches": 18,
+   "calibration_match_rows": 260,
+   "other_match_ids": {},
+   "must_be_0": {
+    "heldout_match_rows": 0,
+    "development_match_rows": 0,
+    "statsbomb_match_rows": 0,
+    "heldout_or_dev_id_anywhere": 0,
+    "scene_overlap": 0,
+    "exact_prompt_overlap": 0,
+    "ngram_hits": 0,
+    "statsbomb_sportd_words": 0,
+    "statsbomb_match_id_anywhere": 0,
+    "sportd_event_id_anywhere": 0
+   },
+   "ngram_hits_by_eval_set": {},
+   "world_cup_mentions_info": 0
+  }
+ },
+ "ok": true,
+ "eval_source": "mrsladoje/halo-sport-eval (M1, M1 layout, M1 plain, M2, M6) + SportD M3/M4 rebuilt locally (not redistributed)"
+}
