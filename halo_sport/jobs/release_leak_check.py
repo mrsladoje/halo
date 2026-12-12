@@ -1,8 +1,8 @@
 """Release leak check: training data vs eval data, and no StatsBomb / SportD / World Cup data in training.
 
-Run before the training and eval datasets go public. Standard library only. Every ``must_be_0`` count must be 0.
+Run before the training and eval datasets go public, from the repository root. Standard library only. Every ``must_be_0`` count must be 0.
 
-    python -I -m halo_sport.jobs.release_leak_check \
+    python -m halo_sport.jobs.release_leak_check \
         --train sft_v5=TRAIN/lineage/sft_v5/sft.jsonl --train sft_v5g=TRAIN/sft.jsonl \
         --train grpo_v4c=TRAIN/lineage/grpo_v4c/grpo.jsonl --train grpo_v4c_val=TRAIN/lineage/grpo_v4c/val.jsonl \
         --eval EVAL [--sportd-items DIR] [--statsbomb-matches matches_72_107.json] --out leak_check.json

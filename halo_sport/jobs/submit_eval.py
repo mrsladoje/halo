@@ -16,7 +16,7 @@ importable, it is used instead (``--backend auto``); nothing is ever installed. 
   ``m1_plain.jsonl``, ``m2.jsonl``, ``general/items.jsonl``). Judges' fresh items in the same format go here.
   ``--fresh-seed`` draws a fresh random subset of ``--limit`` items per set.
 - ``--sportd-items``: M3 and M4 (SportD) are built from StatsBomb data, which may not be redistributed, so the public
-  eval dataset does not hold them. Build them locally (``python -I -m halo_sport.eval.sportd build --repo SPORTD
+  eval dataset does not hold them. Build them locally (``python -m halo_sport.eval.sportd build --repo SPORTD
   --statsbomb SB --out DIR``) and pass ``--sportd-items DIR``. Without them, M3 and M4 are reported as SKIPPED.
 - Sampling: seeds 42, 43, 44 at T = 0.8 for the decision sets; M6 (``general``) once at T = 0 (copied to every seed).
 - Scores: M1 (headline: mean option skill over seeds), M1 layout and plain-words controls, M2 (real-pass Brier), M3
@@ -105,7 +105,7 @@ def load_sets(root: Path, names: Sequence[str], limit: int | None, fresh_seed: i
             path = sportd_items / f"{name}.jsonl"  # the `sportd build --out DIR` layout
         if not path.exists():
             notes[name] = (f"SKIPPED: {SET_FILES[name]} not in the eval data (SportD/StatsBomb items are not "
-                           "redistributed; build them with `python -I -m halo_sport.eval.sportd build` and pass "
+                           "redistributed; build them with `python -m halo_sport.eval.sportd build` and pass "
                            "--sportd-items DIR)" if name in ("m3", "m4") else
                            f"SKIPPED: {SET_FILES[name]} not in the eval data")
             continue

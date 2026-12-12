@@ -56,7 +56,7 @@ python -m halo_sport.jobs.submit_eval --model <checkpoint> --out /tmp/halo_eval/
 
 1 GPU, measured on H200, 2 minutes: a 10-step stock-Halo LoRA SFT on our data. The eval command installs nothing.
 SportD M3/M4 come from StatsBomb data, which may not be redistributed: rebuild them with
-`python -I -m halo_sport.eval.sportd build` and pass `--sportd-items DIR`; without it they are reported as SKIPPED.
+`python -m halo_sport.eval.sportd build` and pass `--sportd-items DIR`; without it they are reported as SKIPPED.
 
 ## What it builds on
 
