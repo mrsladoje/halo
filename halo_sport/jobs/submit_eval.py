@@ -13,8 +13,11 @@ importable, it is used instead (``--backend auto``); nothing is ever installed. 
 - ``--mode auto``: ``factored`` (the base model's prompt, PRD §5.2 item 8) for the base model, ``decision`` (our system
   prompt and answer contract) for every trained model.
 - ``--eval-data``: a Hub dataset repo or a local directory with the item files (``m1.jsonl``, ``m1_layout.jsonl``,
-  ``m1_plain.jsonl``, ``m2.jsonl``, ``sportd/m3.jsonl``, ``sportd/m4.jsonl``, ``general/items.jsonl``). Judges' fresh
-  items in the same format go here. ``--fresh-seed`` draws a fresh random subset of ``--limit`` items per set.
+  ``m1_plain.jsonl``, ``m2.jsonl``, ``general/items.jsonl``). Judges' fresh items in the same format go here.
+  ``--fresh-seed`` draws a fresh random subset of ``--limit`` items per set.
+- ``--sportd-items``: M3 and M4 (SportD) are built from StatsBomb data, which may not be redistributed, so the public
+  eval dataset does not hold them. Build them locally (``python -I -m halo_sport.eval.sportd build --repo SPORTD
+  --statsbomb SB --out DIR``) and pass ``--sportd-items DIR``. Without them, M3 and M4 are reported as SKIPPED.
 - Sampling: seeds 42, 43, 44 at T = 0.8 for the decision sets; M6 (``general``) once at T = 0 (copied to every seed).
 - Scores: M1 (headline: mean option skill over seeds), M1 layout and plain-words controls, M2 (real-pass Brier), M3
   (SportD skill), M4 (SportD rho(p, EV)), M6 (MMLU, GSM8K, leakage; IFEval only when ``lm_eval`` is installed: it is
@@ -91,14 +94,20 @@ def has_ifeval_checker() -> bool:
     return True
 
 
-def load_sets(root: Path, names: Sequence[str], limit: int | None, fresh_seed: int | None) -> tuple[dict, dict]:
+def load_sets(root: Path, names: Sequence[str], limit: int | None, fresh_seed: int | None,
+              sportd_items: Path | None = None) -> tuple[dict, dict]:
     """The item sets (the stock image has no IFEval checker: IFEval items are dropped and reported as skipped)."""
     sets, notes = {}, {}
     ifeval_ok = has_ifeval_checker()
     for name in names:
         path = root / SET_FILES[name]
+        if name in ("m3", "m4") and sportd_items is not None:
+            path = sportd_items / f"{name}.jsonl"  # the `sportd build --out DIR` layout
         if not path.exists():
-            notes[name] = f"SKIPPED: {SET_FILES[name]} not in the eval data"
+            notes[name] = (f"SKIPPED: {SET_FILES[name]} not in the eval data (SportD/StatsBomb items are not "
+                           "redistributed; build them with `python -I -m halo_sport.eval.sportd build` and pass "
+                           "--sportd-items DIR)" if name in ("m3", "m4") else
+                           f"SKIPPED: {SET_FILES[name]} not in the eval data")
             continue
         rows = read_jsonl(path)
         if name == "general" and not ifeval_ok:
@@ -364,6 +373,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--mode", choices=("auto", "decision", "factored"), default="auto")
     ap.add_argument("--eval-data", default=EVAL_DATA, help="Hub dataset repo or local dir of item files")
     ap.add_argument("--eval-revision", default=None)
+    ap.add_argument("--sportd-items", type=Path, default=None,
+                    help="local dir with m3.jsonl and m4.jsonl from `halo_sport.eval.sportd build` (not redistributed)")
     ap.add_argument("--sets", default=",".join(DEFAULT_SETS))
     ap.add_argument("--seeds", default=",".join(map(str, SEEDS)))
     ap.add_argument("--temperature", type=float, default=TEMPERATURE)
@@ -389,7 +400,7 @@ def main(argv: list[str] | None = None) -> None:
     if bad:
         raise SystemExit(f"unknown sets {bad}; known: {list(SET_FILES)}")
     root = resolve_eval_data(args.eval_data, args.eval_revision)
-    sets, notes = load_sets(root, names, args.limit, args.fresh_seed)
+    sets, notes = load_sets(root, names, args.limit, args.fresh_seed, args.sportd_items)
     log(f"model {args.model} mode {mode} seeds {seeds} T {args.temperature}; eval data {root}; "
         f"items {{{', '.join(f'{k}: {len(v)}' for k, v in sets.items())}}}")  # fmt: skip
 
