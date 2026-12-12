@@ -9,7 +9,7 @@ cd /workspace
 TAG=v5g
 MODEL=google/gemma-4-26B-A4B-it
 CFG=halo_sport/jobs/sft_schema_gemma4.yaml
-INIT_REPO=mrsladoje/halo-final-gemma4-sft-v5-bb2bd150
+INIT_REPO=mrsladoje/halo-sport-gemma4-stage1-format-sft
 INIT_REV=b3f0f31f98daf68183e74bf91b6745beda027f2e
 REPO=mrsladoje/halo-final-gemma4-sft-$TAG-bb2bd150
 V5D=mrsladoje/halo-final-gemma4-sft-v5d-bb2bd150@3c9be5c12d8fb6667924a066427ce2a14e694c24

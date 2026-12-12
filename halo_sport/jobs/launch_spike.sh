@@ -14,7 +14,7 @@ NS=${HF_NAMESPACE:-mrsladoje}
 BUCKET="hf://buckets/$NS/halo-runs"
 SPIKE_IN=${SPIKE_IN:?set SPIKE_IN to the spike.py inputs dir}
 # SPIKE_SFT_REPO / SPIKE_SFT_REV: another sealed SFT model (default SFT v5).
-SFT_REPO=${SPIKE_SFT_REPO:-$NS/halo-final-gemma4-sft-v5-bb2bd150}
+SFT_REPO=${SPIKE_SFT_REPO:-$NS/halo-sport-gemma4-stage1-format-sft}
 SFT_REV_EXPECTED=${SPIKE_SFT_REV:-b3f0f31f}
 MODEL=google/gemma-4-26B-A4B-it
 TRAIN_IMAGE=public.ecr.aws/whitecircle/halo:hopper-1.3.0

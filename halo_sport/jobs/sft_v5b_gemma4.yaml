@@ -4,7 +4,7 @@
 # --model_name_or_path; this LoRA (same targets, rank 32 / alpha 64) is then joined with SFT v5's into one exact adapter.
 # Changes from v5: lr 4e-5 cosine with 15 warmup steps; one save at the end.
 # Launch: SFT_CFG=halo_sport/jobs/sft_v5b_gemma4.yaml SFT_TAG=v5b EPOCHS=1 SFT_TIMEOUT=50m DATA=<v5b dir> \
-#         INIT_SFT_REPO=mrsladoje/halo-final-gemma4-sft-v5-bb2bd150 INIT_SFT_REV=b3f0f31f98daf68183e74bf91b6745beda027f2e \
+#         INIT_SFT_REPO=mrsladoje/halo-sport-gemma4-stage1-format-sft INIT_SFT_REV=b3f0f31f98daf68183e74bf91b6745beda027f2e \
 #         ENGINE_COMMIT=bb2bd150 halo_sport/jobs/launch_final.sh sft gemma4
 
 model_name_or_path: google/gemma-4-26B-A4B-it

@@ -23,6 +23,10 @@ choice and the written numbers against the simulator. The submitted model is
 Hugging Face: model [`mrsladoje/halo-sport-gemma4-ev-grpo`](https://huggingface.co/mrsladoje/halo-sport-gemma4-ev-grpo),
 training data [`mrsladoje/halo-sport-training-data`](https://huggingface.co/datasets/mrsladoje/halo-sport-training-data),
 eval data [`mrsladoje/halo-sport-eval`](https://huggingface.co/datasets/mrsladoje/halo-sport-eval).
+The three training stages, as LoRA adapters: stage 1 Format-SFT [`mrsladoje/halo-sport-gemma4-stage1-format-sft`](https://huggingface.co/mrsladoje/halo-sport-gemma4-stage1-format-sft),
+stage 2 Schema-SFT [`mrsladoje/halo-sport-gemma4-stage2-schema-sft`](https://huggingface.co/mrsladoje/halo-sport-gemma4-stage2-schema-sft),
+stage 3 GRPO [`mrsladoje/halo-sport-gemma4-stage3-grpo-seed303`](https://huggingface.co/mrsladoje/halo-sport-gemma4-stage3-grpo-seed303).
+Dated reports use their old IDs (`halo-final-gemma4-sft-v5-bb2bd150`, `halo-final-gemma4-sft-v5g-bb2bd150`, `halo-p4-rlv3-v4c-full303-bb2bd150`); Hugging Face redirects them.
 
 ## Reproduce
 
