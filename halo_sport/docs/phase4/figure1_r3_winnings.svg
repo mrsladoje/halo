@@ -1,22 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="380" font-family="sans-serif" font-size="12">
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="400" font-family="sans-serif" font-size="12">
 <text x="70" y="22" font-size="14">R3 (exploratory): winnings per 300 sealed MMLU-Pro questions</text>
-<line x1="70" x2="470" y1="109.7" y2="109.7" stroke="#bbb" stroke-dasharray="4 3"/>
-<text x="476" y="113.7" fill="#777">never answer (0)</text>
-<text x="70.0" y="348" text-anchor="middle">11.1</text>
-<text x="170.0" y="348" text-anchor="middle">42.9</text>
-<text x="270.0" y="348" text-anchor="middle">100</text>
-<text x="370.0" y="348" text-anchor="middle">233.3</text>
-<text x="470.0" y="348" text-anchor="middle">900</text>
-<text x="270.0" y="370" text-anchor="middle">penalty for a wrong answer (reward 100)</text>
-<text x="64" y="334.0" text-anchor="end">-64,000</text>
-<text x="64" y="261.5" text-anchor="end">-42,935</text>
-<text x="64" y="189.0" text-anchor="end">-21,870</text>
-<text x="64" y="116.5" text-anchor="end">-806</text>
-<text x="64" y="44.0" text-anchor="end">20,259</text>
-<polyline points="70.0,40.0 170.0,48.8 270.0,62.3 370.0,95.7 470.0,247.6" fill="none" stroke="#2a6fdb" stroke-width="2.2"/>
-<text x="476" y="251.6" fill="#2a6fdb">f303 (own answers)</text>
-<polyline points="70.0,42.0 170.0,47.7 270.0,57.5 370.0,85.1 470.0,199.1" fill="none" stroke="#d1495b" stroke-width="2.2"/>
-<text x="476" y="203.1" fill="#d1495b">base Gemma 4</text>
-<polyline points="70.0,42.4 170.0,52.7 270.0,71.2 370.0,114.3 470.0,330.0" fill="none" stroke="#8a8a8a" stroke-width="2.2"/>
-<text x="476" y="334.0" fill="#8a8a8a">always answer</text>
+<line x1="70" x2="470" y1="121.3" y2="121.3" stroke="#bbb" stroke-dasharray="4 3"/>
+<text x="476" y="125.3" fill="#777">never answer (0)</text>
+<text x="70.0" y="368" text-anchor="middle">11.1</text>
+<text x="170.0" y="368" text-anchor="middle">42.9</text>
+<text x="270.0" y="368" text-anchor="middle">100</text>
+<text x="370.0" y="368" text-anchor="middle">233.3</text>
+<text x="470.0" y="368" text-anchor="middle">900</text>
+<text x="270.0" y="390" text-anchor="middle">penalty for a wrong answer (reward 100)</text>
+<text x="64" y="354.0" text-anchor="end">-64,000</text>
+<text x="64" y="278.5" text-anchor="end">-42,873</text>
+<text x="64" y="203.0" text-anchor="end">-21,746</text>
+<text x="64" y="127.5" text-anchor="end">-619</text>
+<text x="64" y="52.0" text-anchor="end">20,507</text>
+<polyline points="70.0,48.9 170.0,58.0 270.0,72.1 370.0,106.7 470.0,264.5" fill="none" stroke="#2a6fdb" stroke-width="2.2"/>
+<text x="476" y="276.8" fill="#2a6fdb">f303 Mode A (own)</text>
+<polyline points="70.0,48.0 170.0,55.9 270.0,69.2 370.0,101.6 470.0,259.8" fill="none" stroke="#2a6fdb" stroke-width="2.2" stroke-dasharray="6 3"/>
+<text x="476" y="263.8" fill="#2a6fdb">f303 Mode B (own)</text>
+<polyline points="70.0,48.8 170.0,55.3 270.0,67.1 370.0,90.8 470.0,198.8" fill="none" stroke="#2a6fdb" stroke-width="2.2" stroke-dasharray="2 3"/>
+<text x="476" y="202.8" fill="#2a6fdb">f303 Mode C (own)</text>
+<polyline points="70.0,50.9 170.0,56.8 270.0,67.1 370.0,95.7 470.0,214.1" fill="none" stroke="#d1495b" stroke-width="2.2"/>
+<text x="476" y="228.8" fill="#d1495b">base factored</text>
+<polyline points="70.0,50.3 170.0,56.1 270.0,66.3 370.0,89.2 470.0,202.8" fill="none" stroke="#d1495b" stroke-width="2.2" stroke-dasharray="6 3"/>
+<text x="476" y="215.8" fill="#d1495b">base Mode B</text>
+<polyline points="70.0,51.4 170.0,62.1 270.0,81.3 370.0,126.1 470.0,350.0" fill="none" stroke="#8a8a8a" stroke-width="2.2"/>
+<text x="476" y="354.0" fill="#8a8a8a">always answer (base candidates)</text>
+<text x="70" y="36" font-size="10" fill="#777">Mode B / Mode C lines: post-hoc control (Dec 12), not pre-registered</text>
 </svg>

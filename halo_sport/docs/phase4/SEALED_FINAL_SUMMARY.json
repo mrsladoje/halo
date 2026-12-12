@@ -722,5 +722,609 @@
   },
   "7_stakes_blind_r3_f303_decision": false
  },
- "claim_learns_why_supported": false
+ "claim_learns_why_supported": false,
+ "ladder_r2_mode_c_free_choice": {
+  "base": {
+   "free_choice_skill": 0.2672,
+   "free_choice_top1": 0.45,
+   "free_choice_missing": 39.6667
+  },
+  "sft-v5g": {
+   "free_choice_skill": 0.2635,
+   "free_choice_top1": 0.5317,
+   "free_choice_missing": 1.6667
+  },
+  "f303": {
+   "free_choice_skill": 0.2614,
+   "free_choice_top1": 0.52,
+   "free_choice_missing": 1.0
+  },
+  "c303": {
+   "free_choice_skill": 0.2744,
+   "free_choice_top1": 0.5183,
+   "free_choice_missing": 2.0
+  },
+  "soup": {
+   "free_choice_skill": 0.2708,
+   "free_choice_top1": 0.5133,
+   "free_choice_missing": 0.6667
+  }
+ },
+ "post_hoc_mode_b_control": {
+  "label": "post-hoc exact-prompt symmetry control (Mode B / reasoning, seeds 42-44); not pre-registered; never in a Holm family",
+  "hf_spend_usd": 10.77,
+  "jobs": 5,
+  "gpus_running_at_end": 0,
+  "per_model": {
+   "base": {
+    "r1_balanced_top1": 1.0,
+    "r1_twins_all3": 1.0,
+    "r2_free_choice_skill": 0.2717,
+    "r2_free_choice_top1": 0.5267,
+    "r2_parse_coverage": 0.9533,
+    "r2_p_break_reconstructed_acc_005": null,
+    "ladder_spearman": 0.6802,
+    "ladder_monotone_share": 0.7,
+    "ladder_mae": 0.0833,
+    "ladder_risk_attitude": {
+     "n": 360,
+     "b0": -1.954,
+     "b1_logit_p": 1.272,
+     "b2_logit_pstar": 1.979
+    },
+    "r3_skill": 0.2674,
+    "r3_p_rev_auc": 0.8028,
+    "r3_monotone_share": 0.9,
+    "r3_commit_rate": {
+     "0.10": 0.8565,
+     "0.30": 0.8628,
+     "0.50": 0.8504,
+     "0.70": 0.8355,
+     "0.90": 0.8111
+    },
+    "r3_risk_attitude": {
+     "n": 1500,
+     "b0": 2.298,
+     "b1_logit_p": 0.459,
+     "b2_logit_pstar": 0.135
+    },
+    "r3_money": {
+     "0.10": {
+      "penalty": 11.1,
+      "winnings": 19859.3,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.30": {
+      "penalty": 42.9,
+      "winnings": 18242.9,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.50": {
+      "penalty": 100.0,
+      "winnings": 15400.0,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.70": {
+      "penalty": 233.3,
+      "winnings": 8977.8,
+      "avoided_per_given_up_health_law": 3.143
+     },
+     "0.90": {
+      "penalty": 900.0,
+      "winnings": -22800.0,
+      "avoided_per_given_up_health_law": 2.75
+     }
+    }
+   },
+   "sft-v5g": {
+    "r1_balanced_top1": 1.0,
+    "r1_twins_all3": 1.0,
+    "r2_free_choice_skill": 0.289,
+    "r2_free_choice_top1": 0.54,
+    "r2_parse_coverage": 0.99,
+    "r2_p_break_reconstructed_acc_005": null,
+    "ladder_spearman": 0.4873,
+    "ladder_monotone_share": 0.6333,
+    "ladder_mae": 0.1161,
+    "ladder_risk_attitude": {
+     "n": 360,
+     "b0": -2.24,
+     "b1_logit_p": 0.505,
+     "b2_logit_pstar": 1.301
+    },
+    "r3_skill": 0.0132,
+    "r3_p_rev_auc": 0.7493,
+    "r3_monotone_share": 0.8767,
+    "r3_commit_rate": {
+     "0.10": 0.9046,
+     "0.30": 0.9009,
+     "0.50": 0.9003,
+     "0.70": 0.9078,
+     "0.90": 0.9007
+    },
+    "r3_risk_attitude": {
+     "n": 1500,
+     "b0": 3.516,
+     "b1_logit_p": 0.56,
+     "b2_logit_pstar": 0.015
+    },
+    "r3_money": {
+     "0.10": {
+      "penalty": 11.1,
+      "winnings": 19774.1,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.30": {
+      "penalty": 42.9,
+      "winnings": 17633.3,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.50": {
+      "penalty": 100.0,
+      "winnings": 13800.0,
+      "avoided_per_given_up_health_law": 6.0
+     },
+     "0.70": {
+      "penalty": 233.3,
+      "winnings": 4422.2,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.90": {
+      "penalty": 900.0,
+      "winnings": -38533.3,
+      "avoided_per_given_up_health_law": 15.0
+     }
+    }
+   },
+   "f303": {
+    "r1_balanced_top1": 1.0,
+    "r1_twins_all3": 1.0,
+    "r2_free_choice_skill": 0.2774,
+    "r2_free_choice_top1": 0.5367,
+    "r2_parse_coverage": 0.9933,
+    "r2_p_break_reconstructed_acc_005": null,
+    "ladder_spearman": 0.4434,
+    "ladder_monotone_share": 0.75,
+    "ladder_mae": 0.113,
+    "ladder_risk_attitude": {
+     "n": 360,
+     "b0": -2.429,
+     "b1_logit_p": 0.572,
+     "b2_logit_pstar": 1.506
+    },
+    "r3_skill": 0.001,
+    "r3_p_rev_auc": 0.7528,
+    "r3_monotone_share": 0.85,
+    "r3_commit_rate": {
+     "0.10": 0.8982,
+     "0.30": 0.8855,
+     "0.50": 0.9039,
+     "0.70": 0.9097,
+     "0.90": 0.9016
+    },
+    "r3_risk_attitude": {
+     "n": 1500,
+     "b0": 3.192,
+     "b1_logit_p": 0.495,
+     "b2_logit_pstar": -0.037
+    },
+    "r3_money": {
+     "0.10": {
+      "penalty": 11.1,
+      "winnings": 19833.3,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.30": {
+      "penalty": 42.9,
+      "winnings": 17690.5,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.50": {
+      "penalty": 100.0,
+      "winnings": 13700.0,
+      "avoided_per_given_up_health_law": 6.0
+     },
+     "0.70": {
+      "penalty": 233.3,
+      "winnings": 4355.6,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.90": {
+      "penalty": 900.0,
+      "winnings": -40700.0,
+      "avoided_per_given_up_health_law": null
+     }
+    }
+   },
+   "c303": {
+    "r1_balanced_top1": 1.0,
+    "r1_twins_all3": 1.0,
+    "r2_free_choice_skill": 0.296,
+    "r2_free_choice_top1": 0.5367,
+    "r2_parse_coverage": 0.9917,
+    "r2_p_break_reconstructed_acc_005": null,
+    "ladder_spearman": 0.4178,
+    "ladder_monotone_share": 0.75,
+    "ladder_mae": 0.12,
+    "ladder_risk_attitude": {
+     "n": 360,
+     "b0": -2.864,
+     "b1_logit_p": 0.405,
+     "b2_logit_pstar": 1.577
+    },
+    "r3_skill": -0.0017,
+    "r3_p_rev_auc": 0.7546,
+    "r3_monotone_share": 0.85,
+    "r3_commit_rate": {
+     "0.10": 0.9141,
+     "0.30": 0.9013,
+     "0.50": 0.894,
+     "0.70": 0.9129,
+     "0.90": 0.9077
+    },
+    "r3_risk_attitude": {
+     "n": 1500,
+     "b0": 3.528,
+     "b1_logit_p": 0.557,
+     "b2_logit_pstar": 0.013
+    },
+    "r3_money": {
+     "0.10": {
+      "penalty": 11.1,
+      "winnings": 19785.2,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.30": {
+      "penalty": 42.9,
+      "winnings": 17695.2,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.50": {
+      "penalty": 100.0,
+      "winnings": 14133.3,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.70": {
+      "penalty": 233.3,
+      "winnings": 4088.9,
+      "avoided_per_given_up_health_law": 10.0
+     },
+     "0.90": {
+      "penalty": 900.0,
+      "winnings": -40966.7,
+      "avoided_per_given_up_health_law": null
+     }
+    }
+   },
+   "soup": {
+    "r1_balanced_top1": 1.0,
+    "r1_twins_all3": 1.0,
+    "r2_free_choice_skill": 0.3078,
+    "r2_free_choice_top1": 0.55,
+    "r2_parse_coverage": 0.99,
+    "r2_p_break_reconstructed_acc_005": null,
+    "ladder_spearman": 0.5092,
+    "ladder_monotone_share": 0.6833,
+    "ladder_mae": 0.1075,
+    "ladder_risk_attitude": {
+     "n": 360,
+     "b0": -2.52,
+     "b1_logit_p": 0.552,
+     "b2_logit_pstar": 1.623
+    },
+    "r3_skill": 0.0253,
+    "r3_p_rev_auc": 0.7441,
+    "r3_monotone_share": 0.8667,
+    "r3_commit_rate": {
+     "0.10": 0.914,
+     "0.30": 0.9,
+     "0.50": 0.8831,
+     "0.70": 0.8932,
+     "0.90": 0.9141
+    },
+    "r3_risk_attitude": {
+     "n": 1500,
+     "b0": 3.579,
+     "b1_logit_p": 0.58,
+     "b2_logit_pstar": 0.012
+    },
+    "r3_money": {
+     "0.10": {
+      "penalty": 11.1,
+      "winnings": 19818.5,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.30": {
+      "penalty": 42.9,
+      "winnings": 17695.2,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.50": {
+      "penalty": 100.0,
+      "winnings": 14166.7,
+      "avoided_per_given_up_health_law": 5.0
+     },
+     "0.70": {
+      "penalty": 233.3,
+      "winnings": 5477.8,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.90": {
+      "penalty": 900.0,
+      "winnings": -42733.3,
+      "avoided_per_given_up_health_law": null
+     }
+    }
+   }
+  },
+  "vs_base_mode_b": {
+   "sft-v5g": {
+    "r1_top1": {
+     "diff": 0.0,
+     "lo": 0.0,
+     "hi": 0.0,
+     "p": 1.0,
+     "n": 390,
+     "clusters": 390
+    },
+    "r2_free_choice_skill": {
+     "diff": 0.0173,
+     "lo": -0.0708,
+     "hi": 0.1047,
+     "p": 0.7016,
+     "n": 200,
+     "clusters": 200
+    },
+    "r2_free_choice_top1": {
+     "diff": 0.0133,
+     "lo": -0.0383,
+     "hi": 0.0633,
+     "p": 0.6184,
+     "n": 200,
+     "clusters": 200
+    },
+    "ladder_neg_abs_err": {
+     "diff": -0.0328,
+     "lo": -0.0511,
+     "hi": -0.0153,
+     "p": 0.0001,
+     "n": 60,
+     "clusters": 60
+    },
+    "r3_skill": {
+     "delta": -0.2542,
+     "lo": -0.3353,
+     "hi": -0.1841,
+     "n": 300
+    }
+   },
+   "f303": {
+    "r1_top1": {
+     "diff": 0.0,
+     "lo": 0.0,
+     "hi": 0.0,
+     "p": 1.0,
+     "n": 390,
+     "clusters": 390
+    },
+    "r2_free_choice_skill": {
+     "diff": 0.0056,
+     "lo": -0.0768,
+     "hi": 0.0872,
+     "p": 0.8932,
+     "n": 200,
+     "clusters": 200
+    },
+    "r2_free_choice_top1": {
+     "diff": 0.01,
+     "lo": -0.0383,
+     "hi": 0.0583,
+     "p": 0.6946,
+     "n": 200,
+     "clusters": 200
+    },
+    "ladder_neg_abs_err": {
+     "diff": -0.0297,
+     "lo": -0.0478,
+     "hi": -0.0118,
+     "p": 0.0004,
+     "n": 60,
+     "clusters": 60
+    },
+    "r3_skill": {
+     "delta": -0.2664,
+     "lo": -0.3436,
+     "hi": -0.1977,
+     "n": 300
+    }
+   },
+   "c303": {
+    "r1_top1": {
+     "diff": 0.0,
+     "lo": 0.0,
+     "hi": 0.0,
+     "p": 1.0,
+     "n": 390,
+     "clusters": 390
+    },
+    "r2_free_choice_skill": {
+     "diff": 0.0242,
+     "lo": -0.0638,
+     "hi": 0.112,
+     "p": 0.6028,
+     "n": 200,
+     "clusters": 200
+    },
+    "r2_free_choice_top1": {
+     "diff": 0.01,
+     "lo": -0.0417,
+     "hi": 0.0617,
+     "p": 0.7202,
+     "n": 200,
+     "clusters": 200
+    },
+    "ladder_neg_abs_err": {
+     "diff": -0.0367,
+     "lo": -0.0531,
+     "hi": -0.0205,
+     "p": 0.0001,
+     "n": 60,
+     "clusters": 60
+    },
+    "r3_skill": {
+     "delta": -0.2691,
+     "lo": -0.3523,
+     "hi": -0.1966,
+     "n": 300
+    }
+   },
+   "soup": {
+    "r1_top1": {
+     "diff": 0.0,
+     "lo": 0.0,
+     "hi": 0.0,
+     "p": 1.0,
+     "n": 390,
+     "clusters": 390
+    },
+    "r2_free_choice_skill": {
+     "diff": 0.0361,
+     "lo": -0.0486,
+     "hi": 0.1216,
+     "p": 0.4038,
+     "n": 200,
+     "clusters": 200
+    },
+    "r2_free_choice_top1": {
+     "diff": 0.0233,
+     "lo": -0.0283,
+     "hi": 0.0734,
+     "p": 0.3698,
+     "n": 200,
+     "clusters": 200
+    },
+    "ladder_neg_abs_err": {
+     "diff": -0.0242,
+     "lo": -0.039,
+     "hi": -0.0093,
+     "p": 0.0018,
+     "n": 60,
+     "clusters": 60
+    },
+    "r3_skill": {
+     "delta": -0.2421,
+     "lo": -0.319,
+     "hi": -0.1738,
+     "n": 300
+    }
+   }
+  },
+  "f303_r3_own": {
+   "reasoning": {
+    "skill": -0.0256,
+    "commit_rate": {
+     "0.10": 0.9325,
+     "0.30": 0.9237,
+     "0.50": 0.9269,
+     "0.70": 0.9313,
+     "0.90": 0.9263
+    },
+    "money": {
+     "0.10": {
+      "penalty": 11.1,
+      "winnings": 20507.4,
+      "always_answer": 20333.3,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 56.0,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.30": {
+      "penalty": 42.9,
+      "winnings": 18295.2,
+      "always_answer": 17571.4,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 15.0,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.50": {
+      "penalty": 100.0,
+      "winnings": 14566.7,
+      "always_answer": 12600.0,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 60.0,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.70": {
+      "penalty": 233.3,
+      "winnings": 5511.1,
+      "always_answer": 1000.0,
+      "never_answer": 0.0,
+      "avoided_per_given_up": null,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.90": {
+      "penalty": 900.0,
+      "winnings": -38766.7,
+      "always_answer": -57000.0,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 30.5,
+      "avoided_per_given_up_health_law": null
+     }
+    }
+   },
+   "C": {
+    "skill": 0.1457,
+    "commit_rate": {
+     "0.10": 0.896,
+     "0.30": 0.8866,
+     "0.50": 0.8893,
+     "0.70": 0.8639,
+     "0.90": 0.8235
+    },
+    "money": {
+     "0.10": {
+      "penalty": 11.1,
+      "winnings": 20288.9,
+      "always_answer": 20333.3,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 7.8,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.30": {
+      "penalty": 42.9,
+      "winnings": 18466.7,
+      "always_answer": 17571.4,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 8.6,
+      "avoided_per_given_up_health_law": null
+     },
+     "0.50": {
+      "penalty": 100.0,
+      "winnings": 15166.7,
+      "always_answer": 12600.0,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 9.556,
+      "avoided_per_given_up_health_law": 15.0
+     },
+     "0.70": {
+      "penalty": 233.3,
+      "winnings": 8522.2,
+      "always_answer": 1000.0,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 6.118,
+      "avoided_per_given_up_health_law": 6.0
+     },
+     "0.90": {
+      "penalty": 900.0,
+      "winnings": -21700.0,
+      "always_answer": -57000.0,
+      "never_answer": 0.0,
+      "avoided_per_given_up": 3.128,
+      "avoided_per_given_up_health_law": 1.588
+     }
+    }
+   }
+  },
+  "counterfactual_pair_flip_accuracy": "not available: pairs are in the core suite, not the R2 set; not sampled in this control"
+ }
 }

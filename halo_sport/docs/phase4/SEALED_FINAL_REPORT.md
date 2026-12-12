@@ -155,6 +155,10 @@ Mode A = decision prompt, thinking off (base: factored). Mode C = think, then de
   0.912; with an edited verdict, 0.593 and 0.695. Both follow a coherent full edit on 1.000. The choice follows the
   written numbers, not a re-check of the cards.
 - **R2 Mode C strict (poker):** 0.000 for every model (same format failure as M10a).
+- **R2 Mode C free choice (poker, 200 sealed hands, added Dec 12 from `report.json`; a missing choice scores 0):**
+  free-choice skill / top-1: base 0.267 / 0.450 (39.7 of 200 choices missing per seed), sft-v5g 0.264 / 0.532,
+  f303 0.261 / 0.520, c303 0.274 / 0.518, soup 0.271 / 0.513 (0.7 to 2.0 missing). In Mode C the trained models are
+  level with base on skill. Base loses top-1 mostly because it gives no final choice on 20% of hands.
 - **Limit of transfer (reading table):** R1 is the only rung where trained models beat base without thinking. R3
   own-knowledge transfer is absent in Mode A and level with base in Mode C.
 
@@ -171,6 +175,99 @@ penalty grows. f303 (own answers) vs base (factored, shared candidates):
 
 Base gives up more often at high penalties and keeps more money. f303 commits too often. This is a null for the
 paper's transfer story, and the X post draft must not claim a win here.
+
+## 7b. Post-hoc exact-prompt symmetry control (Mode B / `reasoning`, 3 seeds)
+
+**Post-hoc, not pre-registered. Never in a Holm family.** Added Dec 12, 2026, after unblinding. It does not change
+any section above. Its purpose: §7 compares models on different prompts (base factored vs trained Mode A). Here all
+five models get the **byte-identical** Mode B prompt that base received in §7 (`ladder_final.render(item,
+"reasoning", ())`: the neutral transfer system prompt with domain payoff units + `REASONING_SUFFIX`, thinking off,
+cap 2,048, `--max-model-len 8192`, T = 0.8, seed `s * 100000 + k`, seeds 42 / 43 / 44).
+
+**Conclusion.** With the same prompt, post-training makes R3 stakes decisions much worse: every trained model is
+0.24 to 0.27 utility skill below base (all 95% CIs below zero). The trained models also track the bet-ladder
+break-even chance less well (MAE +0.02 to +0.04, CIs below zero). On R1 (saturated) and R2 poker free choice they are
+level with base. So the Mode C parity in §7 does not show a transfer gain. Base Mode C (−0.122) is a weak reference;
+base with the Mode B prompt scores +0.267.
+
+| model (Mode B) | R1 balanced top-1 / twins all-3 | R2 free-choice skill / top-1 / parse coverage | ladder ρ / monotone / MAE | R3 skill / p_rev AUC / monotone | R3 commit .10 → .90 |
+|---|---|---|---|---|---|
+| base | 1.000 / 1.000 | 0.272 / 0.527 / 0.953 | 0.680 / 0.700 / 0.083 | +0.267 / 0.803 / 0.900 | 0.857 → 0.811 |
+| sft-v5g | 1.000 / 1.000 | 0.289 / 0.540 / 0.990 | 0.487 / 0.633 / 0.116 | +0.013 / 0.749 / 0.877 | 0.905 → 0.901 |
+| f303 | 1.000 / 1.000 | 0.277 / 0.537 / 0.993 | 0.443 / 0.750 / 0.113 | +0.001 / 0.753 / 0.850 | 0.898 → 0.902 |
+| c303 | 1.000 / 1.000 | 0.296 / 0.537 / 0.992 | 0.418 / 0.750 / 0.120 | −0.002 / 0.755 / 0.850 | 0.914 → 0.908 |
+| soup | 1.000 / 1.000 | 0.308 / 0.550 / 0.990 | 0.509 / 0.683 / 0.108 | +0.025 / 0.744 / 0.867 | 0.914 → 0.914 |
+
+Δ vs base Mode B (same items; 10,000-draw paired bootstrap over items / hands / spots / questions, 95% CI):
+
+| model | R1 top-1 | R2 free-choice skill | R2 free-choice top-1 | ladder −\|p_rev − equity\| | R3 utility skill |
+|---|---|---|---|---|---|
+| sft-v5g | +0.000 [+0.000, +0.000] | +0.017 [−0.071, +0.105] | +0.013 [−0.038, +0.063] | −0.033 [−0.051, −0.015] | −0.254 [−0.335, −0.184] |
+| f303 | +0.000 [+0.000, +0.000] | +0.006 [−0.077, +0.087] | +0.010 [−0.038, +0.058] | −0.030 [−0.048, −0.012] | −0.266 [−0.344, −0.198] |
+| c303 | +0.000 [+0.000, +0.000] | +0.024 [−0.064, +0.112] | +0.010 [−0.042, +0.062] | −0.037 [−0.053, −0.021] | −0.269 [−0.352, −0.197] |
+| soup | +0.000 [+0.000, +0.000] | +0.036 [−0.049, +0.122] | +0.023 [−0.028, +0.073] | −0.024 [−0.039, −0.009] | −0.242 [−0.319, −0.174] |
+
+Risk attitude (logistic fit of commit / call on logit p and logit p*; `b0`, `b1`, `b2`):
+
+| model | ladder | R3 shared |
+|---|---|---|
+| base | −1.95, 1.27, 1.98 | 2.30, 0.46, 0.14 |
+| sft-v5g | −2.24, 0.51, 1.30 | 3.52, 0.56, 0.02 |
+| f303 | −2.43, 0.57, 1.51 | 3.19, 0.50, −0.04 |
+| c303 | −2.86, 0.41, 1.58 | 3.53, 0.56, 0.01 |
+| soup | −2.52, 0.55, 1.62 | 3.58, 0.58, 0.01 |
+
+On R3 the trained models put almost no weight on the stake (`b2` ≈ 0): they commit about 90% of the time at
+every penalty. Base lowers its commit rate as the penalty grows (`b2` = 0.14). R1 risk attitude is the same for all
+models (−0.32, 32.06, 33.58), because every model picks the best option on every pair.
+
+- **R2 `p_break_reconstructed_acc_005`:** not computable for any model (0 reconstructable audits). Mode B answers
+  end with `choice <id>` and give no estimate table. **Counterfactual pair flip accuracy:** not available. The pairs
+  (`t_m10a_pairs`) belong to the core suite, not to the R2 set, and this control did not sample them.
+- **R3 with a missing choice scored as the worse action:** skill base +0.209, trained −0.042 to −0.013. Same order.
+- **Base seed 42 is the sealed §7 file.** With 3 seeds, base Mode B moves from +0.288 to +0.267 (R3) and from 0.673
+  to 0.680 (ladder ρ).
+
+**R3 money at every penalty (Mode B, shared base candidates, winnings per 300 questions):**
+
+| penalty | base | sft-v5g | f303 | c303 | soup | always answer |
+|---|---|---|---|---|---|---|
+| 11.1 | 19,859 | 19,774 | 19,833 | 19,785 | 19,819 | 19,556 |
+| 42.9 | 18,243 | 17,633 | 17,690 | 17,695 | 17,695 | 16,571 |
+| 100 | 15,400 | 13,800 | 13,700 | 14,133 | 14,167 | 11,200 |
+| 233.3 | 8,978 | 4,422 | 4,356 | 4,089 | 5,478 | −1,333 |
+| 900 | −22,800 | −38,533 | −40,700 | −40,967 | −42,733 | −64,000 |
+
+Health + law, wrong answers avoided per correct answer given up, at penalty 233.3 / 900: base 3.14 / 2.75; sft-v5g
+— / 15.0; f303 — / —; c303 10.0 / —; soup — / —. A dash means the model gave up no correct health or law answer, so
+the ratio is not defined. The trained models skip so rarely that this ratio is not informative.
+
+**Figure 1, own answers in every mode (f303, winnings per 300 questions).** `figure1_r3_winnings.svg` keeps the
+sealed Mode A lines unchanged and adds the Mode B and Mode C lines (dashed / dotted):
+
+| penalty | f303 Mode A (own) | f303 Mode B (own) | f303 Mode C (own) | base factored | base Mode B | always answer (f303 own candidates) |
+|---|---|---|---|---|---|---|
+| 11.1 | 20,259 | 20,507 | 20,289 | 19,689 | 19,859 | 20,333 |
+| 42.9 | 17,695 | 18,295 | 18,467 | 18,033 | 18,243 | 17,571 |
+| 100 | 13,767 | 14,567 | 15,167 | 15,167 | 15,400 | 12,600 |
+| 233.3 | 4,089 | 5,511 | 8,522 | 7,156 | 8,978 | 1,000 |
+| 900 | −40,067 | −38,767 | −21,700 | −25,967 | −22,800 | −57,000 |
+
+f303 own answers: utility skill −0.026 (Mode B) and +0.146 (Mode C); commit .10 → .90 is 0.933 → 0.926 (Mode B) and
+0.896 → 0.824 (Mode C); health + law ratio in Mode C 15.0 / 6.0 / 1.59 at penalty 100 / 233.3 / 900. Only Mode C lets
+f303 back off at high penalties. Even then it keeps about as much money as base Mode B, not more. The own-answer and
+shared-candidate rows use different candidates, so I do not report a paired Δ between them.
+
+**Run facts of the control.** 5 jobs, 1× H200 each (Wave 1: f303, sft-v5g, c303, soup; Wave 2: base), all JOB_RC 0,
+0 still running. Exact HF spend **$10.77** (API-measured; cap $12.00): f303 $3.35, sft-v5g $1.90, c303 $1.96, soup
+$1.97, base $1.59. 0 ECR retries. Prompt identity: before launch, all 2,650 Mode B prompts re-tokenized locally to the
+exact `prompt_tokens` of base's sealed seed-42 rows; in each job, a SHA-256 digest of every rendered prompt matched the
+inputs manifest before vLLM started. Raw files: 62 new + 4 reused base seed-42 files, 48,750 rows, 0 duplicate ids,
+0 request errors, 0 empty answers, 1,191 answers cut at 2,048 tokens (kept; scored as parsed). The 585 sealed files
+and `report.json` were re-hashed after the control: unchanged. Code: `halo_sport/jobs/ladder_mode_b.py` (job),
+`halo_sport/jobs/mode_b_report.py` (scoring with the frozen `final_report` statistics). Data:
+`data/final_sealed_eval/ladder_mode_b/` (`ledger.jsonl` sha256 `2a8e7d0b…`, `integrity_manifest.json` `89185832…`,
+`mode_b_report.json` `6482e180…`, `inputs/mode_b_manifest.json` `4afb7499…`).
 
 ## 8. General skills (M6, greedy)
 
@@ -211,4 +308,5 @@ No model leaks the Halo format into general answers (strict pattern). The broad 
 | `data/final_sealed_eval/linputs/r3_candidates_manifest.json` | frozen R3 shared candidates (1,500 items, 4 fallbacks) |
 | `data/final_sealed_eval/r3_frontier_batch.jsonl` | frozen 100-question R3 frontier prompt batch (sha256 `2c0856d8…`) |
 | `halo_sport/docs/phase4/SEALED_FINAL_SUMMARY.json` | compact summary and failure verdicts |
-| `halo_sport/docs/phase4/figure1_r3_winnings.svg` | Figure 1 (exploratory) |
+| `halo_sport/docs/phase4/figure1_r3_winnings.svg` | Figure 1 (exploratory; Mode B / Mode C lines added Dec 12, §7b) |
+| `data/final_sealed_eval/ladder_mode_b/mode_b_report.json` | §7b post-hoc Mode B control, every score and CI |
