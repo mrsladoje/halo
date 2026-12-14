@@ -9,8 +9,8 @@ set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 : "${NAME:?}" "${CFG:?}" "${ARM:?}" "${SEED:?}" "${STEPS:?}" "${STOP:?}" "${SAVE:?}" "${SFT_REPO:?}" "${SFT_REV:?}" "${REPO:?}" "${DATA:?}" "${TIMEOUT_MIN:?}"
 WEIGHTS=${WEIGHTS:-}
-HF=${HF:-/Users/admin/.venvs/hfjobs/bin/hf}
-ROOT=${HF_P4_ROOT:-/Users/admin/Projects/white/data/phase4/hf}
+HF=${HF:-hf}
+ROOT=${HF_P4_ROOT:-${TMPDIR:-/tmp}/halo_p4}
 [ -z "$(git status --porcelain -- halo_sport)" ] || { echo "commit halo_sport first" >&2; exit 2; }
 [ -f "$DATA/grpo.jsonl" ] || { echo "no $DATA/grpo.jsonl" >&2; exit 2; }
 [ ${#SFT_REV} = 40 ] || { echo "SFT_REV must be a full revision" >&2; exit 2; }
