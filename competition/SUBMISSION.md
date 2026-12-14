@@ -30,7 +30,7 @@ M1 option skill on 1,000 decisions from 6 held-out matches (1 = the simulator's 
 | Point | Values |
 |---|---|
 | M1 top-1 / valid / alternate layouts / plain words | 0.136 / 0.735; 0.999 / 0.994; 0.022 / 0.698; 0.015 / 0.090 |
-| M1 vs Schema-SFT, GBDT specialist; 6-Run Model Soup (not submitted) | 0.698, 0.694 vs 0.744; soup 0.748 |
+| M1 vs Schema-SFT, GBDT specialist; 3-Run Model Soup (not submitted) | 0.698, 0.694 vs 0.744; soup 0.748 |
 | M2 Brier (lower is better) / AUC on real passes | 0.224 / 0.119; 0.656 / 0.847 |
 | M3 SportD all / men's / women's; Schema-SFT | 0.016 / 0.474; 0.014 / 0.487; 0.019 / 0.460; 0.423 |
 | M4 rho(p, EV), target -0.16 to 0.00 | 0.690 / 0.493 (failure) |
@@ -65,8 +65,10 @@ SportD M3/M4 come from StatsBomb data, which may not be redistributed: rebuild t
 
 ## What it builds on
 
-Halo at base_commit; SportD (options tables, skill rule, published frontier scores); GEPA (reimplemented); SkillCorner
-Open Data and IDSSE tracking; UltraChat 200k prompts; MMLU, IFEval, GSM8K and Dolly 15k items. Same as `builds_on`.
+Halo at base_commit; Gemma 4 (base model); SportD (options tables, skill rule, published frontier scores) and the
+StatsBomb open data behind its items; GEPA (reimplemented); SkillCorner Open Data and IDSSE tracking; Wyscout open
+events (expected-threat grid); UltraChat 200k prompts; MMLU, IFEval, GSM8K and Dolly 15k items; choices13k and
+MMLU-Pro (transfer tests). Same as `builds_on`.
 
 ## Limits
 
