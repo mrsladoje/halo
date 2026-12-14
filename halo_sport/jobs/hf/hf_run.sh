@@ -9,7 +9,7 @@
 # Weights never go through the bucket: adapters go to private model repos with hub_sync (upload, list, SHA-256, seal).
 #
 #   NAME=<name> TIMEOUT_MIN=<n> [FLAVOR=h200] [IMAGE=train|vllm] [MOUNTS=...] [ENVS="K=V,..."] [LABEL=k=v]
-#     [SUBMIT=1] hf_run.sh <job.sh>
+#     [SUBMIT=1] HF_NAMESPACE=<your HF user or org> hf_run.sh <job.sh>
 # Dry run by default (hf jobs run --dry-run: nothing submitted, no cost). SUBMIT=1 submits and records the job id,
 # flavor and submit time in $LEDGER (spend ledger: halo_sport/jobs/hf/hf_spend.py).
 # The body runs under `timeout` 3 minutes before the hard HF timeout, so _exit.txt and the outputs still get written.
@@ -19,10 +19,10 @@ NAME=${NAME:?NAME}
 TIMEOUT_MIN=${TIMEOUT_MIN:?TIMEOUT_MIN: every GPU job needs a hard timeout}
 FLAVOR=${FLAVOR:-h200}
 IMAGE=${IMAGE:-train}
-HF=${HF:-/Users/admin/.venvs/hfjobs/bin/hf}
-NS=${HF_NAMESPACE:-mrsladoje}
+HF=${HF:-hf}
+NS=${HF_NAMESPACE:?HF_NAMESPACE: the Hugging Face user or org that owns the run bucket}
 BUCKET="hf://buckets/$NS/halo-runs"
-ROOT=${HF_P4_ROOT:-/Users/admin/Projects/white/data/phase4/hf}
+ROOT=${HF_P4_ROOT:-${TMPDIR:-/tmp}/halo_p4}
 LEDGER=$ROOT/ledger.jsonl
 case "$IMAGE" in
   train) IMG=public.ecr.aws/whitecircle/halo:hopper-1.3.0 ;;
@@ -62,6 +62,7 @@ tar czf /tmp/out.tgz -C /tmp/out $RUN && hf buckets cp /tmp/out.tgz $BUCKET/p4/$
 echo HALO_JOB_END run=$RUN rc=\$RC \$(date +%T); exit \$RC"
 MODE=--dry-run
 [ "${SUBMIT:-0}" = 1 ] && MODE=--detach
+[ "$MODE" = --detach ] && "$HF" buckets create "$NS/halo-runs" --private --exist-ok >/dev/null
 OUT=$("$HF" jobs run "$MODE" --name "$NAME" --flavor "$FLAVOR" --timeout "${TIMEOUT_MIN}m" --secrets HF_TOKEN \
   --label "phase=p4" ${LABEL:+--label "$LABEL"} ${HF_EXTRA:-} "${ENV_ARGS[@]}" "${VOLS[@]}" "$IMG" -- bash -lc "$CMD")
 echo "$OUT"
